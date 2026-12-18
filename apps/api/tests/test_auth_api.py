@@ -1,0 +1,349 @@
+"""Authentication, session cookie, TOTP, RBAC, and API error contract tests."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Coroutine
+from typing import Any
+
+import httpx
+import pyotp
+import pytest
+from sqlalchemy import text
+
+from sekira.config import Settings
+from sekira.db import Database
+from sekira.main import create_app
+from sekira.users import CreatedUser
+
+
+def _cookie_attrs(response: httpx.Response) -> str:
+    return response.headers.get("set-cookie", "").lower()
+
+
+async def _login(
+    client: httpx.AsyncClient,
+    account: CreatedUser,
+    password: str = "correct-horse-battery",
+    totp_code: str | None = None,
+) -> httpx.Response:
+    return await client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": account.user.email,
+            "password": password,
+            "totp_code": totp_code or pyotp.TOTP(account.totp_secret).now(),
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_login_me_refresh_and_logout_cookie_flow(
+    api_client: httpx.AsyncClient,
+    app: Any,
+    create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
+    settings: Settings,
+    database: Database,
+) -> None:
+    account = await create_account()
+    response = await _login(api_client, account)
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["user"]["email"] == "admin@example.com"
+    assert payload["user"]["roles"] == ["admin"]
+    cookie = _cookie_attrs(response)
+    assert "httponly" in cookie
+    assert "samesite=lax" in cookie
+    assert "path=/" in cookie
+    assert "; secure" not in cookie  # test settings disable Secure for http
+
+    me = await api_client.get("/api/v1/me")
+    assert me.status_code == 200
+    assert me.json()["email"] == "admin@example.com"
+    assert me.headers["cache-control"] == "no-store"
+
+    old_token = api_client.cookies.get(settings.session_cookie_name)
+    assert old_token
+    refreshed = await api_client.post("/api/v1/auth/refresh")
+    assert refreshed.status_code == 200
+    new_token = api_client.cookies.get(settings.session_cookie_name)
+    assert new_token and new_token != old_token
+    assert (await api_client.get("/api/v1/me")).status_code == 200
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"cookie": f"{settings.session_cookie_name}={old_token}"},
+    ) as stale_client:
+        assert (await stale_client.get("/api/v1/me")).status_code == 401
+
+    logout = await api_client.post("/api/v1/auth/logout")
+    assert logout.status_code == 204
+    assert "max-age=0" in _cookie_attrs(logout)
+    assert (await api_client.get("/api/v1/me")).status_code == 401
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"cookie": f"{settings.session_cookie_name}={new_token}"},
+    ) as stale_client:
+        assert (await stale_client.get("/api/v1/me")).status_code == 401
+
+    async with database.sessionmaker() as session:
+        assert (await session.execute(text("SELECT count(*) FROM sessions"))).scalar_one() == 0
+
+
+@pytest.mark.asyncio
+async def test_wrong_password_wrong_totp_and_unknown_account_are_indistinguishable(
+    api_client: httpx.AsyncClient,
+    create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
+) -> None:
+    account = await create_account()
+    responses = [
+        await _login(api_client, account, password="wrong-password-123"),
+        await _login(api_client, account, totp_code="000000"),
+        await api_client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "nobody@example.com",
+                "password": "correct-horse-battery",
+                "totp_code": "123456",
+            },
+        ),
+    ]
+    for response in responses:
+        assert response.status_code == 401
+        assert response.json()["error"]["code"] == "invalid_credentials"
+        assert response.json()["error"]["message"] == "invalid email, password, or TOTP code"
+
+
+@pytest.mark.asyncio
+async def test_inactive_user_and_expired_session_are_rejected(
+    api_client: httpx.AsyncClient,
+    create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
+    database: Database,
+) -> None:
+    account = await create_account()
+    async with database.sessionmaker() as session:
+        await session.execute(
+            text("UPDATE users SET is_active = false WHERE id = :id"), {"id": account.user.id}
+        )
+        await session.commit()
+    assert (await _login(api_client, account)).status_code == 401
+
+    async with database.sessionmaker() as session:
+        await session.execute(
+            text("UPDATE users SET is_active = true WHERE id = :id"), {"id": account.user.id}
+        )
+        await session.commit()
+    assert (await _login(api_client, account)).status_code == 200
+    async with database.sessionmaker() as session:
+        await session.execute(text("UPDATE sessions SET expires_at = now() - interval '1 second'"))
+        await session.commit()
+    assert (await api_client.get("/api/v1/me")).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_secure_cookie_attribute_when_configured(
+    settings: Settings,
+    create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
+) -> None:
+    secure_settings = settings.model_copy(update={"session_cookie_secure": True})
+    application = create_app(secure_settings)
+    account = await create_account()
+    async with application.router.lifespan_context(application):
+        transport = httpx.ASGITransport(app=application)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await _login(client, account)
+            assert response.status_code == 200
+            assert "; secure" in _cookie_attrs(response)
+
+
+@pytest.mark.asyncio
+async def test_rbac_admin_only_user_management_and_totp_provisioning(
+    api_client: httpx.AsyncClient,
+    create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
+) -> None:
+    viewer = await create_account(email="viewer@example.com", roles=["viewer"])
+    operator = await create_account(email="operator@example.com", roles=["operator"])
+    auditor = await create_account(email="auditor@example.com", roles=["auditor"])
+    admin = await create_account(email="admin@example.com", roles=["admin"])
+
+    for account in (viewer, operator, auditor):
+        assert (await _login(api_client, account)).status_code == 200
+        assert (await api_client.get("/api/v1/users")).status_code == 403
+        assert (await api_client.get("/api/v1/me")).status_code == 200
+
+    assert (await _login(api_client, admin)).status_code == 200
+    users = await api_client.get("/api/v1/users")
+    assert users.status_code == 200
+    assert {user["email"] for user in users.json()} == {
+        "viewer@example.com",
+        "operator@example.com",
+        "auditor@example.com",
+        "admin@example.com",
+    }
+
+    created = await api_client.post(
+        "/api/v1/users",
+        json={
+            "email": "new.operator@example.com",
+            "password": "another-long-password",
+            "roles": ["operator"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    payload = created.json()
+    assert payload["user"]["roles"] == ["operator"]
+    assert payload["totp_secret"]
+    assert payload["otpauth_uri"].startswith("otpauth://totp/")
+
+    # The newly provisioned account can complete TOTP login.
+    code = pyotp.TOTP(payload["totp_secret"]).now()
+    login = await api_client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "new.operator@example.com",
+            "password": "another-long-password",
+            "totp_code": code,
+        },
+    )
+    assert login.status_code == 200
+
+    # Switch back to the admin and exercise the update path.
+    assert (await _login(api_client, admin)).status_code == 200
+    viewer_id = viewer.user.id
+    promoted = await api_client.patch(f"/api/v1/users/{viewer_id}", json={"roles": ["operator"]})
+    assert promoted.status_code == 200
+    assert promoted.json()["roles"] == ["operator"]
+    deactivated = await api_client.patch(f"/api/v1/users/{viewer_id}", json={"is_active": False})
+    assert deactivated.status_code == 200
+    assert deactivated.json()["is_active"] is False
+    assert (
+        await api_client.patch(
+            "/api/v1/users/00000000-0000-0000-0000-000000000000", json={"is_active": False}
+        )
+    ).status_code == 404
+    self_deactivate = await api_client.patch(
+        f"/api/v1/users/{admin.user.id}", json={"is_active": False}
+    )
+    assert self_deactivate.status_code == 409
+    self_demote = await api_client.patch(
+        f"/api/v1/users/{admin.user.id}", json={"roles": ["viewer"]}
+    )
+    assert self_demote.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_user_input_validation_and_conflicts(
+    api_client: httpx.AsyncClient,
+    create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
+) -> None:
+    admin = await create_account()
+    assert (await _login(api_client, admin)).status_code == 200
+
+    duplicate = await api_client.post(
+        "/api/v1/users",
+        json={
+            "email": "admin@example.com",
+            "password": "another-long-password",
+            "roles": ["viewer"],
+        },
+    )
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "conflict"
+
+    weak = await api_client.post(
+        "/api/v1/users",
+        json={"email": "weak@example.com", "password": "short", "roles": ["viewer"]},
+    )
+    assert weak.status_code == 422
+    assert weak.json()["error"]["code"] == "validation_error"
+
+    bad_role = await api_client.post(
+        "/api/v1/users",
+        json={
+            "email": "badrole@example.com",
+            "password": "another-long-password",
+            "roles": ["root"],
+        },
+    )
+    assert bad_role.status_code == 422
+    bad_email = await api_client.post(
+        "/api/v1/users",
+        json={"email": "not-an-email", "password": "another-long-password", "roles": ["viewer"]},
+    )
+    assert bad_email.status_code == 422
+    extra = await api_client.post(
+        "/api/v1/users",
+        json={
+            "email": "extra@example.com",
+            "password": "another-long-password",
+            "roles": ["viewer"],
+            "is_active": True,
+        },
+    )
+    assert extra.status_code == 422
+    assert extra.json()["error"]["code"] == "validation_error"
+
+
+@pytest.mark.asyncio
+async def test_origin_csrf_guard_and_security_headers(
+    api_client: httpx.AsyncClient,
+    create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
+) -> None:
+    account = await create_account()
+    response = await _login(api_client, account)
+    assert response.status_code == 200
+
+    # A hostile Origin is rejected before the route runs.
+    hostile = await api_client.post(
+        "/api/v1/auth/logout",
+        headers={"origin": "https://evil.example"},
+    )
+    assert hostile.status_code == 403
+    assert hostile.json()["error"]["code"] == "csrf_origin_denied"
+
+    same_origin = await api_client.post(
+        "/api/v1/auth/login",
+        headers={"origin": "http://testserver"},
+        json={
+            "email": account.user.email,
+            "password": "correct-horse-battery",
+            "totp_code": pyotp.TOTP(account.totp_secret).now(),
+        },
+    )
+    assert same_origin.status_code == 200
+
+    assert (await api_client.post("/api/v1/auth/logout")).status_code == 204
+    unauth = await api_client.get("/api/v1/me")
+    assert unauth.status_code == 401
+    assert unauth.json() == {
+        "error": {
+            "code": "unauthenticated",
+            "message": "a valid session is required",
+            "details": None,
+        }
+    }
+
+    live = await api_client.get("/api/v1/health/live")
+    assert live.status_code == 200
+    assert live.headers["x-content-type-options"] == "nosniff"
+    assert live.headers["x-frame-options"] == "DENY"
+    assert live.headers["referrer-policy"] == "no-referrer"
+
+    not_found = await api_client.get("/api/v1/does-not-exist")
+    assert not_found.status_code == 404
+    assert not_found.json()["error"]["code"] == "not_found"
+    method = await api_client.delete("/api/v1/me")
+    assert method.status_code == 405
+    assert method.json()["error"]["code"] == "method_not_allowed"
+
+
+@pytest.mark.asyncio
+async def test_login_validation_error_shape(api_client: httpx.AsyncClient) -> None:
+    response = await api_client.post("/api/v1/auth/login", json={"email": "nope"})
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"]["code"] == "validation_error"
+    assert isinstance(body["error"]["details"], list)
+    assert any(entry["loc"][-1] == "password" for entry in body["error"]["details"])

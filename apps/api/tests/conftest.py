@@ -1,0 +1,198 @@
+"""Shared fixtures for API integration tests (real PostgreSQL 16)."""
+
+from __future__ import annotations
+
+import os
+
+# Ensure the test environment is configured even when this directory is the
+# pytest root (e.g. ``pytest apps/api/tests`` from the repository root).
+os.environ.setdefault("SEKIRA_ENV", "test")
+os.environ["SEKIRA_SECRET_KEY"] = "test-secret-key-0123456789abcdef0123456789abcdef"
+os.environ.setdefault(
+    "SEKIRA_DATABASE_URL",
+    os.environ.get(
+        "SEKIRA_TEST_DATABASE_URL",
+        "postgresql+asyncpg://sekira:sekira@127.0.0.1:55432/sekira_test",
+    ),
+)
+os.environ["SEKIRA_REDIS_URL"] = "redis://127.0.0.1:56379/0"
+os.environ["SEKIRA_MINIO_ENDPOINT"] = "http://127.0.0.1:59000"
+os.environ["SEKIRA_OPENBAO_ADDR"] = "http://127.0.0.1:58200"
+os.environ["SEKIRA_SESSION_COOKIE_SECURE"] = "false"
+os.environ["SEKIRA_SSE_HEARTBEAT_SECONDS"] = "1"
+os.environ["SEKIRA_LOG_LEVEL"] = "WARNING"
+
+import asyncio
+import socket
+from collections.abc import AsyncIterator, Callable, Coroutine
+from pathlib import Path
+from typing import Any
+
+import asyncpg
+import httpx
+import pytest
+import uvicorn
+from alembic import command as alembic_command
+from alembic.config import Config as AlembicConfig
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sse_starlette.sse import AppStatus
+
+from sekira.config import Settings, get_settings
+from sekira.db import Database, create_database
+from sekira.main import create_app
+from sekira.users import CreatedUser, create_user
+
+API_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _asyncpg_url(url: str, database: str | None = None) -> str:
+    parsed = make_url(url)
+    if database is not None:
+        parsed = parsed.set(database=database)
+    return parsed.set(drivername="postgresql").render_as_string(hide_password=False)
+
+
+async def _ensure_database(url: str) -> None:
+    target = make_url(url).database
+    assert target is not None
+    admin = await asyncpg.connect(_asyncpg_url(url, database="postgres"))
+    try:
+        exists = await admin.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", target)
+        if exists:
+            await admin.execute(f'DROP DATABASE "{target}" WITH (FORCE)')
+        await admin.execute(f'CREATE DATABASE "{target}"')
+    finally:
+        await admin.close()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def migrated_database() -> None:
+    """Recreate the test database and run Alembic migrations once per session."""
+
+    settings = get_settings()
+    asyncio.run(_ensure_database(settings.database_url))
+    config = AlembicConfig(str(API_ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(API_ROOT / "migrations"))
+    alembic_command.upgrade(config, "head")
+
+
+@pytest.fixture
+def settings() -> Settings:
+    return get_settings()
+
+
+@pytest.fixture
+async def database(settings: Settings) -> AsyncIterator[Database]:
+    db = create_database(settings)
+    try:
+        yield db
+    finally:
+        await db.dispose()
+
+
+@pytest.fixture(autouse=True)
+async def clean_database(database: Database) -> AsyncIterator[None]:
+    async with database.sessionmaker() as session:
+        await session.execute(
+            text(
+                "TRUNCATE TABLE events, sessions, users, user_roles, secret_refs "
+                "RESTART IDENTITY CASCADE"
+            )
+        )
+        await session.commit()
+    yield
+
+
+@pytest.fixture
+async def app(settings: Settings) -> AsyncIterator[Any]:
+    application = create_app(settings)
+    async with application.router.lifespan_context(application):
+        yield application
+
+
+@pytest.fixture
+async def api_client(app: Any) -> AsyncIterator[httpx.AsyncClient]:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield client
+
+
+@pytest.fixture
+def create_account(
+    database: Database, settings: Settings
+) -> Callable[..., Coroutine[Any, Any, CreatedUser]]:
+    async def _create(
+        email: str = "admin@example.com",
+        password: str = "correct-horse-battery",
+        roles: list[str] | None = None,
+    ) -> CreatedUser:
+        async with database.sessionmaker() as session:
+            created = await create_user(
+                session,
+                settings,
+                email=email,
+                password=password,
+                roles=roles or ["admin"],
+            )
+            await session.commit()
+            return created
+
+    return _create
+
+
+@pytest.fixture
+async def live_server_factory(
+    settings: Settings,
+) -> AsyncIterator[Callable[[Any | None], Coroutine[Any, Any, tuple[str, Any]]]]:
+    running: list[tuple[uvicorn.Server, asyncio.Task[None]]] = []
+
+    async def _start(application: Any | None = None) -> tuple[str, Any]:
+        resolved_app = application or create_app(settings)
+        # sse-starlette keeps a process-wide shutdown Event; rebind it to this
+        # test's event loop so each uvicorn test server starts cleanly.
+        AppStatus.should_exit_event = asyncio.Event()
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        config = uvicorn.Config(
+            resolved_app,
+            host="127.0.0.1",
+            port=port,
+            log_level="warning",
+            lifespan="on",
+        )
+        server = uvicorn.Server(config)
+        task = asyncio.create_task(server.serve())
+        for _ in range(200):
+            if server.started:
+                break
+            await asyncio.sleep(0.025)
+        if not server.started:
+            raise RuntimeError("uvicorn test server failed to start")
+        running.append((server, task))
+        return f"http://127.0.0.1:{port}", resolved_app
+
+    try:
+        yield _start
+    finally:
+        for server, _task in running:
+            server.should_exit = True
+        for _server, task in running:
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.fixture
+async def live_server(
+    live_server_factory: Callable[[Any | None], Coroutine[Any, Any, tuple[str, Any]]],
+) -> tuple[str, Any]:
+    return await live_server_factory()
+
+
+async def wait_broadcaster(app: Any, timeout: float = 5.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        if app.state.broadcaster.connected:
+            return
+        await asyncio.sleep(0.025)
+    raise AssertionError("SSE broadcaster did not connect to PostgreSQL")

@@ -1,0 +1,35 @@
+{
+	admin off
+}
+
+{$SEKIRA_SITE_ADDRESS:https://localhost} {
+	tls {$SEKIRA_TLS:internal}
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# SSE and WebSocket PTY traffic. flush_interval -1 disables response buffering
+	# so SSE heartbeats and events reach the browser immediately.
+	handle /api/* {
+		reverse_proxy api:8000 {
+			flush_interval -1
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 60s
+				read_timeout 1h
+				write_timeout 1h
+			}
+		}
+	}
+
+	# Vite static build with SPA history fallback handled by the web service.
+	handle {
+		reverse_proxy web:3000
+	}
+}

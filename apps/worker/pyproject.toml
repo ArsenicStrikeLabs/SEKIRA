@@ -1,0 +1,21 @@
+[project]
+name = "sekira-worker"
+version = "0.1.0"
+description = "SEKIRA ARQ worker (execution orchestration)."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "arq==0.26.3",
+    "pydantic-settings==2.16.4",
+    "redis==5.3.1",
+    "sekira-core",
+]
+
+[tool.uv.sources]
+sekira-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sekira_worker"]

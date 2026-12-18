@@ -1,0 +1,34 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# Node / web
+node_modules/
+dist/
+.vite/
+playwright-report/
+test-results/
+coverage/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+deploy/compose/.env
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local data
+*.sqlite3
+*.log
