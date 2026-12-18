@@ -1,0 +1,244 @@
+# Features & Modules
+
+This document details SEKIRA's functional requirements. All features are subject
+to the engagement scope and the controls in
+[sandbox-and-security.md](sandbox-and-security.md). The kill-chain and objective
+model is described in [kill-chain.md](kill-chain.md).
+
+## 1. Statistics
+
+The React dashboard uses Recharts and receives SSE `stats.updated` updates.
+Fixed filters: engagement, company, time range, LLM model, kill-chain stage, and
+ATT&CK tactic.
+
+### 1.1 LLM Statistics
+- Request count per `<provider>/<model>`, successes, failures, and fallbacks.
+- Input, output, and cache tokens, plus estimated cost per model.
+- p50/p95 latency, time-to-first-token, retry rate, and error rate.
+- Tool calls per run, agent iterations, and stop reason (`completed`, `failed`,
+  `budget_exhausted`, `cancelled`).
+- Breakdown per agent role: `planner`, `executor`, `reporter`, `judge`.
+
+Data source: `llm_calls` and the `metrics_daily` rollup.
+
+### 1.2 Target Coverage (Company)
+- A `company` has `target_assets` and `scope_rules` allow/deny.
+- Coverage is computed from in-scope assets that are `discovered`, `tested`, and
+  have status `finding`, `clean`, or `not_applicable`.
+- Metrics: coverage percentage per company, per asset type, and a gap list.
+- Daily coverage history for trends.
+
+### 1.3 Finding Statistics
+- Severity and status distribution.
+- New and closed finding trends, MTTR, and engagement comparison.
+- Top CWE, OWASP, and ATT&CK technique categories.
+- Drill-down to the filtered finding list.
+
+### 1.4 Kill Chain & ATT&CK Statistics
+- Coverage per stage: `reconnaissance` through `impact`.
+- Coverage per ATT&CK tactic and technique: `tested`, `succeeded`, `failed`,
+  `not_tested`.
+- Objective ratio: `achieved`, `partially_achieved`, `not_achieved`.
+- Detection opportunities recorded per technique.
+
+## 2. Agent Chat, Shell Exec, and C2 Simulator
+
+### 2.1 Agent Chat
+- Per-engagement thread with message history, tool calls, approvals, and
+  evidence summaries.
+- The operator writes objectives and constraints in natural language.
+- The agent replies with kill-chain plans, task graphs, and approval requests.
+- Messages are stored in `agent_chat_messages`; tool calls still pass through
+  the policy guard.
+- Chat does not add permissions. RBAC and scope still apply.
+
+### 2.2 Shell Exec
+- xterm.js web terminal connected to a PTY in an ephemeral container.
+- Two modes: interactive operator and agent-driven through the `shell.exec`
+  tool.
+- Policy: command allowlist, path restriction, rate limit, timeout, output cap,
+  and approval for high-impact actions.
+- Audit records `run_id`, `session_id`, `command`, `cwd`, exit code, duration,
+  redacted stdout/stderr, and actor.
+- Containers are discarded after the session ends. A persistent workspace per
+  engagement uses a fixed-size ephemeral volume.
+
+### 2.3 C2 / Backdoor Simulator
+- `c2_listener` and `implant_simulator` run on the engagement sandbox network.
+- `c2_sessions` stores the target, simulation protocol, check-in status, and
+  last-seen time.
+- The operator can spawn a shell from an active session; the shell enters the
+  target sandbox container and is recorded in `shell_sessions`.
+- An objective can be created directly from a C2 session.
+- Persistence, beaconing, and channels are simulated in the lab with dummy data.
+- The kill switch stops the listener, simulator, and related shells.
+
+### 2.4 MCP
+- MCP server registry with `stdio` and streamable HTTP transports.
+- Each server runs in a separate container on the sandbox network.
+- Credentials are fetched from OpenBao and injected at runtime.
+- Per-tool permissions: `read`, `execute`, `network`, `write_artifact`, and a
+  target allowlist.
+- MCP output is treated as untrusted content; it cannot elevate permissions or
+  change scope.
+
+## 3. Skills & Playbook
+
+### 3.1 Skills
+- Reusable capability units: `SKILL.md` and `skill.yaml`, with scripts/tools
+  registered in the manifest.
+- Metadata: `id`, `name`, `version`, `tags`, `allowed_tools`, `risk_level`,
+  `requires_approval`, `inputs`, `outputs`, `killchain_stage`,
+  `attack_technique`.
+- Immutable versions. An engagement selects the version it uses.
+- Skills provide guidance; execution still goes through sandbox tools limited
+  by policy.
+
+### 3.2 Playbook
+- YAML step DAG validated by Pydantic.
+- Features: input variables, preconditions, success criteria, timeout, retry,
+  `approval_gate`, conditional branches, and objective, kill-chain stage, and
+  ATT&CK mapping.
+- Steps call skills, MCP tools, shells, and internal actions
+  (`create_finding`, `update_graph`, `request_approval`).
+- Run status: `pending`, `running`, `waiting_approval`, `succeeded`, `failed`,
+  `cancelled`.
+- Every status and output change is published over SSE.
+
+```yaml
+id: web-surface-check
+version: 1
+stage: discovery
+attack_technique: T1595
+inputs: [target]
+steps:
+  - id: discover
+    uses: skill:recon/http-fingerprint
+    with: { target: "{{ inputs.target }}" }
+  - id: validate
+    uses: skill:validation/safe-proof
+    depends_on: [discover]
+    approval_gate: true
+    success_criteria: "evidence.confirmed == true"
+  - id: report
+    uses: internal:create_finding
+    depends_on: [validate]
+```
+
+## 4. LLM Profile Config
+
+- A profile stores `name`, `model` in `<provider>/<model>` format, `base_url`
+  for OpenAI-compatible endpoints, `api_key_ref` in OpenBao, generation
+  parameters, timeout, and fallbacks.
+- Agent role to profile mapping: `planner`, `executor`, `reporter`, `judge`.
+- Validation on save includes model format and a "Test connection" check.
+- API keys are never returned to the frontend; the UI only shows
+  `configured: true/false`.
+- Fallbacks run in order on provider error or timeout. Every attempt is written
+  to `llm_calls`.
+- Budget guard per engagement and run: tokens, call count, cost, and duration.
+  When exhausted, the run stops with `budget_exhausted`.
+
+## 5. PostgreSQL Database
+
+- PostgreSQL 16 is the only source of truth.
+- Schema, indexes, partitions, and queries are in
+  [postgresql-data-model.md](postgresql-data-model.md).
+- Redis 7 is only the ARQ queue and cache. Losing Redis does not lose important
+  state.
+- Migrations use Alembic. Daily backups use `pg_dump` and WAL archiving.
+
+## 6. Graph: Attack Graph & Attack Path
+
+- Nodes/edges represent assets, hosts, services, vulnerabilities, credentials,
+  actions, entry points, and objectives.
+- Every node/edge has `source`, `confidence`, `evidence_ref`,
+  `killchain_stage`, `attack_technique`, `first_seen`, and `last_seen`.
+- Attack Paths are computed with recursive CTEs and displayed in React Flow.
+- The graph is updated by tools/playbooks, then the `graph.updated` event is
+  sent over SSE.
+- Model and query details: [attack-graph.md](attack-graph.md).
+
+## 7. Objective, Finding & Report
+
+### 7.1 Objective
+- An objective is the final kill-chain step set by the operator.
+- Fields: title, description, `target_stage`, `attack_tactic`,
+  `attack_technique`, success criteria, target company/assets, constraints, risk
+  level, and status.
+- Scope: engagement, finding, and access session.
+- Intake via agent chat, terminal, objective page, and C2 session.
+- The agent performs backward planning from the objective, creates a task graph,
+  then executes forward adaptively.
+- Status: `draft`, `active`, `achieved`, `partially_achieved`, `not_achieved`,
+  `cancelled`.
+
+### 7.2 Finding
+- Fields: title, severity, CVSS, CWE/OWASP, ATT&CK technique, kill-chain stage,
+  target, description, impact, evidence artifact, redacted reproduction steps,
+  remediation, status, and owner.
+- Findings link to graph nodes, tool calls, objectives, and C2 sessions.
+- A `confirmed` finding requires validated evidence.
+- False positives are stored with their reason.
+
+### 7.3 Report
+- Fixed formats: Markdown, PDF (WeasyPrint), and JSON.
+- Sections: executive summary, scope and RoE, methodology, attack path, ATT&CK
+  coverage, findings, detection opportunities, recommendations, and evidence
+  appendices.
+- Automatic secret and sensitive-data redaction.
+- Reports are stored in MinIO as versioned artifacts with hashes.
+- Report generation is written to the audit log.
+
+## 8. Logs, Traffic & Terminal
+
+### 8.1 Logs
+- Structured JSON logs: `ts`, `level`, `engagement_id`, `run_id`, `agent_id`,
+  `tool`, `message`, `attrs`.
+- Sources: API, worker, agent loop, tools/MCP, sandbox, and audit.
+- Live tail uses SSE. Filter by level, source, run, stage, and technique.
+- Search uses PostgreSQL full-text search and `pg_trgm`.
+- Operational log retention is separate from the audit log.
+
+### 8.2 Traffic
+- mitmproxy 11 records HTTP(S) requests/responses: method, host, path, status,
+  size, timing, and limited redacted bodies.
+- tcpdump 4.99 records PCAP for labs covered by scope.
+- The SPA viewer displays tables, filters, request/response details, a timeline,
+  and correlations to `run_id`, `finding_id`, and `c2_session_id`.
+- Live traffic is sent over SSE `traffic.record`.
+- `Authorization`, `Cookie`, tokens, and secret patterns are redacted before
+  storage and display.
+
+### 8.3 Terminal
+- xterm.js connects to WebSocket `/api/v1/sessions/{id}/pty`.
+- Features: attach/detach, resize, copy output, recording indicator, and spawn
+  from a C2 session.
+- Operator input passes through the same policy guard as the agent.
+- Transcripts are stored in MinIO; command summaries are stored in
+  `shell_sessions` and `command_logs`.
+- Kill switches per session and per engagement stop the PTY, containers, and
+  related C2 sessions.
+
+## 9. SPA Page Map
+
+| Route | Page |
+| --- | --- |
+| `/login` | Local auth and TOTP |
+| `/` | Statistics dashboard |
+| `/engagements` | Engagement list and creation |
+| `/engagements/:id` | Overview, objectives, coverage, findings |
+| `/engagements/:id/chat` | Agent chat |
+| `/engagements/:id/killchain` | Kill chain board and ATT&CK coverage |
+| `/engagements/:id/graph` | Attack Graph and Attack Path |
+| `/engagements/:id/runs` | Agent runs and playbook runs |
+| `/engagements/:id/sessions` | C2 sessions and shell sessions |
+| `/engagements/:id/terminal` | PTY terminal |
+| `/engagements/:id/traffic` | Traffic viewer |
+| `/engagements/:id/logs` | Live logs and audit |
+| `/engagements/:id/reports` | Reports and artifacts |
+| `/skills` | Skill library |
+| `/playbooks` | Playbook library |
+| `/settings/llm` | LLM profiles |
+| `/settings/mcp` | MCP server registry |
+| `/settings/users` | Users and RBAC |
