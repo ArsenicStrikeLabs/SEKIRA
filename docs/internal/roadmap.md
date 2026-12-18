@@ -1,0 +1,71 @@
+# Implementation Roadmap
+
+The order is arranged so the security, data, and kill-chain foundations are
+completed before risky automated execution. The stack follows
+[tech-stack.md](tech-stack.md) without alternatives.
+
+## Phase 0 — Foundations (1–2 weeks)
+
+- Repo structure: `apps/web` (React 19 + Vite 7), `apps/api` (FastAPI),
+  `apps/worker` (ARQ), `packages/`, `deploy/compose`.
+- PostgreSQL 16 + Alembic, Redis 7, MinIO, OpenBao.
+- Local auth with Argon2id + TOTP, session cookie, RBAC.
+- Podman 5 + podman-compose + Caddy 2: `web`, `api`, `worker`, `postgres`,
+  `redis`, `minio`, `openbao`, `sandbox-runner`, `otel-collector`.
+- API v1 contract, basic SSE hub (`events`, heartbeat, replay), SPA shell, login
+  page, and empty dashboard.
+- `attack_techniques` catalog and kill-chain stage enum.
+
+## Phase 1 — Engagement, Objective & LLM (2–3 weeks)
+
+- CRUD for engagements, companies, target assets, and allow/deny scope rules.
+- LLM profile `<provider>/<model>` with LiteLLM, fallback, test connection, and
+  `llm_calls` recording.
+- Objective CRUD with `target_stage`, ATT&CK tactic/technique, success criteria,
+  and risk level.
+- Minimal planner–executor agent loop with read-only tools.
+- LLM statistics and live logs over SSE.
+
+## Phase 2 — Sandbox, Shell, MCP & C2 (2–3 weeks)
+
+- Shell exec in gVisor containers + PTY WebSocket + xterm.js.
+- Scope guard in tool middleware + WireGuard egress.
+- Append-only audit log + hash chain + secret redaction.
+- MCP registry, sandbox MCP servers, per-tool permissions.
+- C2 listener and implant simulator on the sandbox network, `c2_sessions`,
+  `c2_events`, and shell spawning.
+- Kill switch for sessions, C2 sessions, and engagements.
+
+## Phase 3 — Chat, Skill, Playbook & Traffic (2–3 weeks)
+
+- Agent chat: threads, messages, tool calls, approvals, and objective intake.
+- Skill loader + versioning with stage and ATT&CK metadata.
+- YAML playbook engine with approval gates and kill-chain transitions.
+- Finding CRUD + MinIO evidence artifacts.
+- mitmproxy 11 and tcpdump 4.99 for traffic records, viewer, and live SSE.
+
+## Phase 4 — Graph, Kill Chain & ATT&CK (2 weeks)
+
+- Node/edge graph with stage and technique.
+- Recursive CTE attack paths, snapshots, and diffs.
+- React Flow + dagre viewer with filters and path highlighting.
+- Adaptive kill-chain board and ATT&CK coverage matrix.
+- Objective-driven backward planning and forward execution.
+
+## Phase 5 — Report & Hardening (2 weeks)
+
+- Markdown, WeasyPrint PDF, and JSON reports with redaction.
+- gVisor isolation tests, escape tests, scope guard tests, and prompt-injection
+  evaluation.
+- Budget guard, rate limit, OpenTelemetry, Prometheus, Grafana, and Loki.
+- Backup and restore for PostgreSQL, MinIO, and OpenBao.
+- Security checklist in [sandbox-and-security.md](sandbox-and-security.md) is
+  satisfied.
+
+## Post-v1
+
+- Worker capacity and table partition improvements.
+- Detection engineering: export ATT&CK coverage to SIEM formats.
+- Operator collaboration on the graph and kill-chain board.
+- Stack re-evaluation through an ADR. Component changes are not made without a
+  new ADR.
