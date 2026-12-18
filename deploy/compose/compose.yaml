@@ -1,0 +1,275 @@
+# SEKIRA single-node self-hosted stack (Podman 5 rootless + podman-compose).
+#
+# Run from the repository root:
+#   cp .env.example deploy/compose/.env
+#   podman-compose --env-file deploy/compose/.env -f deploy/compose/compose.yaml up -d --build
+#
+# Images are pinned by digest. The local OpenBao service is dev-mode only; see
+# deploy/README.md before storing real secrets.
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    ports:
+      - "${SEKIRA_HTTP_PORT:-80}:80"
+      - "${SEKIRA_HTTPS_PORT:-443}:443"
+      - "${SEKIRA_HTTPS_PORT:-443}:443/udp"
+    environment:
+      SEKIRA_SITE_ADDRESS: ${SEKIRA_SITE_ADDRESS:-https://localhost}
+      SEKIRA_TLS: ${SEKIRA_TLS:-internal}
+    volumes:
+      - ../caddy/Caddyfile:/etc/caddy/Caddyfile:ro,Z
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_started
+      web:
+        condition: service_healthy
+    networks:
+      - edge
+
+  web:
+    build:
+      context: ../..
+      dockerfile: deploy/containers/web.Containerfile
+    image: sekira-web:local
+    restart: unless-stopped
+    expose:
+      - "3000"
+    networks:
+      - edge
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/containers/api.Containerfile
+    image: sekira-api:local
+    restart: unless-stopped
+    environment:
+      SEKIRA_ENV: ${SEKIRA_ENV:-development}
+      SEKIRA_SECRET_KEY: ${SEKIRA_SECRET_KEY:?SEKIRA_SECRET_KEY must be set}
+      SEKIRA_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-sekira}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-sekira}
+      SEKIRA_REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
+      SEKIRA_MINIO_ENDPOINT: http://minio:9000
+      SEKIRA_OPENBAO_ADDR: http://openbao:8200
+      SEKIRA_OPENBAO_TOKEN: ${OPENBAO_DEV_ROOT_TOKEN:-}
+      SEKIRA_SESSION_COOKIE_SECURE: ${SEKIRA_SESSION_COOKIE_SECURE:-true}
+      SEKIRA_TRUSTED_ORIGINS: ${SEKIRA_TRUSTED_ORIGINS:-}
+      SEKIRA_OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+      SEKIRA_LOG_LEVEL: ${SEKIRA_LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      openbao:
+        condition: service_started
+    expose:
+      - "8000"
+    networks:
+      - edge
+      - control
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=5)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  worker:
+    build:
+      context: ../..
+      dockerfile: deploy/containers/worker.Containerfile
+    image: sekira-worker:local
+    restart: unless-stopped
+    environment:
+      SEKIRA_ENV: ${SEKIRA_ENV:-development}
+      SEKIRA_REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
+      SEKIRA_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-sekira}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-sekira}
+      SEKIRA_OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+      SEKIRA_LOG_LEVEL: ${SEKIRA_LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_started
+    networks:
+      - control
+    healthcheck:
+      test: ["CMD", "python", "-m", "sekira_worker.healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  postgres:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sekira}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-sekira}
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - control
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+    command:
+      [
+        "sh",
+        "-c",
+        'exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"',
+      ]
+    volumes:
+      - redis_data:/data
+    networks:
+      - control
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'redis-cli --no-auth-warning -a "$$REDIS_PASSWORD" ping | grep -q PONG',
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  minio:
+    # Pinned MinIO distribution; replace with a locally mirrored official
+    # quay.io/minio/minio digest when available in your environment.
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-sekira}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
+      MINIO_DATA_DIR: /bitnami/minio/data
+      MINIO_DEFAULT_BUCKETS: ${MINIO_DEFAULT_BUCKETS:-sekira-artifacts}
+      MINIO_SERVER_URL: http://minio:9000
+    volumes:
+      - minio_data:/bitnami/minio/data
+    networks:
+      - control
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  openbao:
+    image: openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+    restart: unless-stopped
+    environment:
+      BAO_DEV_ROOT_TOKEN_ID: ${OPENBAO_DEV_ROOT_TOKEN:?OPENBAO_DEV_ROOT_TOKEN must be set}
+      BAO_ADDR: http://127.0.0.1:8200
+    entrypoint: ["/bin/sh", "/openbao/dev-entrypoint.sh"]
+    volumes:
+      - ../openbao/dev-entrypoint.sh:/openbao/dev-entrypoint.sh:ro,Z
+    cap_add:
+      - IPC_LOCK
+    networks:
+      - control
+    healthcheck:
+      test: ["CMD", "bao", "status"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  sandbox-runner:
+    build:
+      context: ../..
+      dockerfile: deploy/containers/sandbox-runner.Containerfile
+    image: sekira-sandbox-runner:local
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 128m
+    cpus: 0.5
+    networks:
+      - sandbox
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.119.0@sha256:36c35cc213c0f3b64d6e8a3e844dc90822f00725e0e518eaed5b08bcc2231e72
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ../otel/collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro,Z
+    networks:
+      - control
+    expose:
+      - "4317"
+      - "4318"
+      - "13133"
+
+networks:
+  edge:
+    driver: bridge
+  control:
+    driver: bridge
+  sandbox:
+    driver: bridge
+    internal: true
+
+volumes:
+  caddy_data:
+  caddy_config:
+  postgres_data:
+  redis_data:
+  minio_data:

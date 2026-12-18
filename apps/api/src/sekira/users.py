@@ -1,0 +1,139 @@
+"""User and role management services."""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+
+from email_validator import EmailNotValidError, validate_email
+from sekira_core.roles import Role, normalize_roles
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from sekira.auth import normalize_email
+from sekira.config import Settings
+from sekira.errors import AppError
+from sekira.models import Role as RoleModel
+from sekira.models import User
+from sekira.security import (
+    encrypt_totp_secret,
+    generate_totp_secret,
+    hash_password,
+    totp_provisioning_uri,
+    validate_password_strength,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CreatedUser:
+    user: User
+    totp_secret: str
+    otpauth_uri: str
+
+
+def validate_email_address(email: str) -> str:
+    try:
+        normalized = validate_email(email, check_deliverability=False).normalized
+    except EmailNotValidError as exc:
+        raise AppError("validation_error", "invalid email address", status_code=422) from exc
+    return normalize_email(normalized)
+
+
+async def _roles_by_name(db: AsyncSession, roles: frozenset[Role]) -> list[RoleModel]:
+    result = await db.execute(select(RoleModel).where(RoleModel.name.in_([r.value for r in roles])))
+    records = list(result.scalars())
+    missing = roles - {Role(record.name) for record in records}
+    if missing:
+        raise AppError(
+            "validation_error",
+            "one or more roles do not exist",
+            status_code=422,
+            details={"unknown_roles": sorted(role.value for role in missing)},
+        )
+    return records
+
+
+async def create_user(
+    db: AsyncSession,
+    settings: Settings,
+    *,
+    email: str,
+    password: str,
+    roles: list[str] | list[Role],
+) -> CreatedUser:
+    normalized_email = validate_email_address(email)
+    try:
+        role_set = normalize_roles(roles)
+    except ValueError as exc:
+        raise AppError("validation_error", str(exc), status_code=422) from exc
+    if not role_set:
+        raise AppError("validation_error", "at least one role is required", status_code=422)
+    try:
+        validate_password_strength(password)
+    except ValueError as exc:
+        raise AppError("validation_error", str(exc), status_code=422) from exc
+
+    existing = await db.execute(select(User.id).where(User.email == normalized_email))
+    if existing.scalar_one_or_none() is not None:
+        raise AppError("conflict", "email already registered", status_code=409)
+
+    secret = generate_totp_secret()
+    user = User(
+        id=uuid.uuid4(),
+        email=normalized_email,
+        password_hash=hash_password(password),
+        totp_secret_enc=encrypt_totp_secret(secret, settings.secret_key),
+        is_active=True,
+    )
+    user.roles = await _roles_by_name(db, role_set)
+    db.add(user)
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        raise AppError("conflict", "email already registered", status_code=409) from exc
+    return CreatedUser(
+        user=user,
+        totp_secret=secret,
+        otpauth_uri=totp_provisioning_uri(secret, user.email, settings.totp_issuer),
+    )
+
+
+async def list_users(db: AsyncSession) -> list[User]:
+    result = await db.execute(select(User).options(selectinload(User.roles)).order_by(User.email))
+    return list(result.scalars())
+
+
+async def get_user(db: AsyncSession, user_id: uuid.UUID) -> User | None:
+    result = await db.execute(
+        select(User).options(selectinload(User.roles)).where(User.id == user_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def update_user(
+    db: AsyncSession,
+    user: User,
+    *,
+    actor_id: uuid.UUID,
+    is_active: bool | None = None,
+    roles: list[str] | list[Role] | None = None,
+) -> User:
+    if user.id == actor_id and is_active is False:
+        raise AppError("conflict", "you cannot deactivate your own account", status_code=409)
+    if is_active is not None:
+        user.is_active = is_active
+    if roles is not None:
+        try:
+            role_set = normalize_roles(roles)
+        except ValueError as exc:
+            raise AppError("validation_error", str(exc), status_code=422) from exc
+        if not role_set:
+            raise AppError("validation_error", "at least one role is required", status_code=422)
+        if user.id == actor_id and Role.ADMIN not in role_set:
+            raise AppError("conflict", "you cannot remove your own admin role", status_code=409)
+        user.roles = await _roles_by_name(db, role_set)
+    await db.flush()
+    await db.refresh(user, attribute_names=["roles"])
+    return user

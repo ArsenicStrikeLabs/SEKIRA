@@ -1,0 +1,212 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "22"
+  UV_VERSION: "0.13.16"
+
+jobs:
+  backend:
+    name: Backend (ruff, mypy, pytest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+        env:
+          POSTGRES_USER: sekira
+          POSTGRES_PASSWORD: sekira
+          POSTGRES_DB: sekira
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sekira -d sekira"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      SEKIRA_ENV: test
+      SEKIRA_SECRET_KEY: ci-secret-key-0123456789abcdef0123456789abcdef
+      SEKIRA_TEST_DATABASE_URL: postgresql+asyncpg://sekira:sekira@127.0.0.1:5432/sekira_test
+      SEKIRA_DATABASE_URL: postgresql+asyncpg://sekira:sekira@127.0.0.1:5432/sekira_test
+      SEKIRA_SESSION_COOKIE_SECURE: "false"
+      SEKIRA_LOG_LEVEL: WARNING
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install "$PYTHON_VERSION"
+
+      - name: Sync Python workspace
+        run: uv sync --all-packages --frozen
+
+      - name: Ruff format check
+        run: uv run ruff format --check apps packages conftest.py
+
+      - name: Ruff lint
+        run: uv run ruff check apps packages conftest.py
+
+      - name: mypy
+        run: uv run mypy apps/api/src apps/worker/src packages/sekira-core/src
+
+      - name: pytest (real PostgreSQL 16)
+        run: uv run pytest -q
+
+  web:
+    name: Web (typecheck, vitest, build, audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: apps/web
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
+
+      - name: Static server syntax check
+        run: node --check server.mjs
+
+      - name: Runtime dependency audit
+        run: npm audit --omit=dev --audit-level=high
+
+  web-e2e:
+    name: Web E2E (Playwright Chromium)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    defaults:
+      run:
+        working-directory: apps/web
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright specs
+        run: npm run test:e2e
+
+  deploy-config:
+    name: Deployment config validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate compose model
+        run: docker compose --env-file .env.example -f deploy/compose/compose.yaml config >/dev/null
+
+      - name: Check shell scripts
+        run: |
+          sh -n deploy/containers/api-entrypoint.sh
+          sh -n deploy/openbao/dev-entrypoint.sh
+
+      - name: Validate Caddyfile
+        run: |
+          docker run --rm --entrypoint caddy \
+            -e SEKIRA_SITE_ADDRESS=https://localhost \
+            -e SEKIRA_TLS=internal \
+            -v "$PWD/deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 \
+            validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+      - name: Validate OTel collector config
+        run: |
+          docker run --rm \
+            -v "$PWD/deploy/otel/collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro" \
+            otel/opentelemetry-collector-contrib:0.119.0@sha256:36c35cc213c0f3b64d6e8a3e844dc90822f00725e0e518eaed5b08bcc2231e72 \
+            validate --config=/etc/otelcol-contrib/config.yaml
+
+  containers:
+    name: Container build (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            dockerfile: deploy/containers/api.Containerfile
+          - name: worker
+            dockerfile: deploy/containers/worker.Containerfile
+          - name: web
+            dockerfile: deploy/containers/web.Containerfile
+          - name: sandbox-runner
+            dockerfile: deploy/containers/sandbox-runner.Containerfile
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build ${{ matrix.name }} image
+        run: docker build -f "${{ matrix.dockerfile }}" -t "sekira-${{ matrix.name }}:ci" .

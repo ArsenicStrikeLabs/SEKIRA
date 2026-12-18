@@ -1,0 +1,18 @@
+# Production-oriented OpenBao configuration reference (single node).
+# The local compose stack runs OpenBao in dev mode; replace the `openbao`
+# service command/volumes with this configuration before handling real secrets.
+
+ui = true
+disable_mlock = false
+
+storage "file" {
+  path = "/openbao/data"
+}
+
+listener "tcp" {
+  address     = "0.0.0.0:8200"
+  tls_disable = true # terminate TLS at Caddy/ingress in production
+}
+
+api_addr     = "http://openbao:8200"
+cluster_addr = "http://openbao:8201"

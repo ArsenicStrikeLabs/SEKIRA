@@ -1,6 +1,7 @@
 # SEKIRA — Synthetic Entity for Kill-chain Reasoning & Attack
 
-> Status: architecture draft (not yet implemented)  
+> Status: Phase 0 foundations implemented; phases 1–5 planned. See
+> [../implementation/phase-0-foundations.md](../implementation/phase-0-foundations.md).
 > Scope: **authorized adversary simulation / red team**  
 > Principles: model-agnostic, self-hosted, SPA, real-time SSE, adaptive kill
 > chain, MITRE ATT&CK Matrix reference.

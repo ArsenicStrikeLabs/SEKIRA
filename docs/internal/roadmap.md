@@ -4,7 +4,10 @@ The order is arranged so the security, data, and kill-chain foundations are
 completed before risky automated execution. The stack follows
 [tech-stack.md](tech-stack.md) without alternatives.
 
-## Phase 0 — Foundations (1–2 weeks)
+## Phase 0 — Foundations (1–2 weeks) — implemented
+
+Implementation and audit evidence:
+[../implementation/phase-0-foundations.md](../implementation/phase-0-foundations.md).
 
 - Repo structure: `apps/web` (React 19 + Vite 7), `apps/api` (FastAPI),
   `apps/worker` (ARQ), `packages/`, `deploy/compose`.
