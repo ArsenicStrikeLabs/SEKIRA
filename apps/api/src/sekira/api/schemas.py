@@ -45,7 +45,7 @@ class LoginRequest(BaseModel):
 
     email: EmailStr
     password: SecretStr = Field(min_length=1, max_length=128)
-    totp_code: str = Field(min_length=1, max_length=16)
+    totp_code: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
 
 
 class LoginResponse(BaseModel):

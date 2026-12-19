@@ -141,7 +141,7 @@ def test_stream_scope_matching() -> None:
     assert scope.matches(other) is False
     filtered = StreamScope(engagement_id=engagement_a, event_types=frozenset({EventType.TOOL_CALL}))
     assert filtered.matches(event) is False
-    global_scope = StreamScope(engagement_id=None)
+    global_scope = StreamScope(engagement_id=None, allow_global_notifications=True)
     global_event = EventRecord(
         id=3,
         engagement_id=None,
@@ -200,18 +200,34 @@ def test_password_and_totp_primitives() -> None:
 
 
 def test_settings_validate_secret_and_production_cookie() -> None:
+    totp_key = "t" * 40
     with pytest.raises(ValidationError):
-        Settings(secret_key="too-short")
+        Settings(secret_key="too-short", totp_encryption_key=totp_key)
     with pytest.raises(ValidationError):
-        Settings(secret_key="x" * 32, env="production", session_cookie_secure=False)
-    http_settings = Settings(secret_key="x" * 32, session_cookie_secure=False)
+        Settings(
+            secret_key="x" * 32,
+            totp_encryption_key=totp_key,
+            env="production",
+            session_cookie_secure=False,
+        )
+    http_settings = Settings(
+        secret_key="x" * 32,
+        totp_encryption_key=totp_key,
+        session_cookie_secure=False,
+        trusted_origins="",
+    )
     assert http_settings.trusted_origin_set == frozenset()
     trusted = Settings(
         secret_key="x" * 32,
+        totp_encryption_key=totp_key,
         trusted_origins="https://a.test, https://b.test/",
     )
     assert trusted.trusted_origin_set == frozenset({"https://a.test", "https://b.test"})
     with pytest.raises(ValidationError):
-        Settings(secret_key="x" * 32, api_prefix="api/v1")
+        Settings(secret_key="x" * 32, totp_encryption_key=totp_key, api_prefix="api/v1")
     with pytest.raises(ValidationError):
-        Settings(secret_key="x" * 32, session_ttl_seconds=10)
+        Settings(
+            secret_key="x" * 32,
+            totp_encryption_key=totp_key,
+            session_ttl_seconds=10,
+        )

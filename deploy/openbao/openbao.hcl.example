@@ -1,12 +1,12 @@
 # Production-oriented OpenBao configuration reference (single node).
-# The local compose stack runs OpenBao in dev mode; replace the `openbao`
-# service command/volumes with this configuration before handling real secrets.
+# The local compose stack uses the same raft storage layout with generated
+# init/unseal material persisted in the openbao_data volume.
 
 ui = true
-disable_mlock = false
 
-storage "file" {
-  path = "/openbao/data"
+storage "raft" {
+  path    = "/openbao/file/data"
+  node_id = "sekira-openbao-1"
 }
 
 listener "tcp" {

@@ -1,32 +1,35 @@
 # Deployment (Phase 0)
 
 SEKIRA runs as a single-node, self-hosted stack on **rootless Podman 5** with
-`podman-compose`. Caddy 2 is the only public entrypoint; PostgreSQL, Redis,
-MinIO, and OpenBao are reachable only on the `control` bridge network.
+`podman-compose`. Caddy 2 is the only public entrypoint. The `web` service is
+only on the `edge` network; the `api` service is only on the `control` network,
+so a compromised web container cannot bypass Caddy to reach `api:8000`.
 
 ## Required services
 
 | Service | Purpose | Networks |
 | --- | --- | --- |
-| `caddy` | TLS, SPA, API, SSE/WebSocket proxy | `edge` |
-| `web` | Vite static build + SPA fallback | `edge` |
-| `api` | FastAPI control plane | `edge`, `control` |
+| `caddy` | TLS, SPA/API proxy, server-side route auth gate | `edge`, `control` |
+| `web` | Vite static build + SPA fallback + shell route gate | `edge` |
+| `api` | FastAPI control plane (runtime role `sekira_app`) | `control` |
 | `worker` | ARQ worker | `control` |
-| `postgres` | PostgreSQL 16 source of truth | `control` |
-| `redis` | ARQ queue/cache | `control` |
-| `minio` | Artifact/evidence store (bucket `sekira-artifacts`) | `control` |
-| `openbao` | KV v2 secret store (dev-mode local bootstrap) | `control` |
-| `sandbox-runner` | Execution-plane placeholder; sandbox only | `sandbox` (internal) |
+| `postgres` | PostgreSQL 16 source of truth; runs as UID 70 | `control` |
+| `redis` | ARQ queue/cache; runs as UID 999 | `control` |
+| `objectstore` | S3-compatible artifact/evidence store (SeaweedFS mini) | `control` |
+| `openbao` | Raft-backed KV v2 secret store with generated init/unseal material | `control` |
+| `sandbox-runner` | Hardened execution boundary (internal sandbox network) | `sandbox` (internal) |
 | `otel-collector` | OTLP collector; Phase 5 adds exporters/dashboards | `control` |
 
-Prometheus, Grafana, and Loki are intentionally deferred to Phase 5 by the
-roadmap.
+All services run with a read-only root filesystem, dropped capabilities,
+`no-new-privileges`, non-root users, and PID/memory/CPU limits. Only `caddy`
+publishes host ports.
 
 ## Quickstart
 
 ```bash
 cp .env.example deploy/compose/.env
-# Edit every "change-me" value, especially SEKIRA_SECRET_KEY and database passwords.
+# Edit every "change-me" value, especially SEKIRA_SECRET_KEY,
+# SEKIRA_TOTP_ENCRYPTION_KEY, POSTGRES_APP_PASSWORD, and service passwords.
 
 podman-compose -p sekira --env-file deploy/compose/.env \
   -f deploy/compose/compose.yaml up -d --build
@@ -35,6 +38,13 @@ podman-compose -p sekira --env-file deploy/compose/.env \
   -f deploy/compose/compose.yaml ps
 ```
 
+The PostgreSQL init script creates the least-privilege runtime role
+`sekira_app` from `POSTGRES_APP_PASSWORD`; Alembic migrations run with the owner
+connection from `SEKIRA_MIGRATION_DATABASE_URL`, while the API uses
+`SEKIRA_DATABASE_URL` as `sekira_app`. The API entrypoint bootstraps the runtime
+role login for upgraded volumes, then unsets the owner URL and app-role password
+before serving so the long-running process cannot read owner credentials.
+
 Create the first admin account (TOTP secret is printed exactly once):
 
 ```bash
@@ -42,80 +52,82 @@ podman exec -it sekira-api-1 sekira create-user \
   --email admin@example.com --role admin
 ```
 
-If you use a different project name, inspect `podman ps` for the API container
-name. In Docker Compose the equivalent is `docker compose exec api sekira ...`.
-
 Open `https://localhost` and accept Caddy's internal CA certificate for local
 development. The default `.env.example` maps host ports 80/443; change
-`SEKIRA_HTTP_PORT` / `SEKIRA_HTTPS_PORT` when they are already in use, then browse
-to the mapped HTTPS port.
+`SEKIRA_HTTP_PORT` / `SEKIRA_HTTPS_PORT` when they are already in use.
 
-For a public domain, set:
+For a public domain, set `SEKIRA_SITE_ADDRESS`, `SEKIRA_TLS`,
+`SEKIRA_TRUSTED_ORIGINS=https://your.domain`, and
+`SEKIRA_SESSION_COOKIE_SECURE=true`. Production mode rejects placeholder
+secrets, missing trusted origins, and insecure cookies.
 
-```dotenv
-SEKIRA_SITE_ADDRESS=sekira.example.com
-SEKIRA_TLS=admin@example.com   # ACME account email; omit to use internal TLS
-SEKIRA_SESSION_COOKIE_SECURE=true
-```
+## Secrets and key rotation
 
-## Image pinning
+- `SEKIRA_SECRET_KEY` signs JWTs; `SEKIRA_TOTP_ENCRYPTION_KEY` independently
+  encrypts TOTP secrets at rest. They must be different.
+- To rotate TOTP encryption, set the new key as `SEKIRA_TOTP_ENCRYPTION_KEY`,
+  put the old key in `SEKIRA_TOTP_ENCRYPTION_PREVIOUS_KEYS`, then run
+  `sekira rotate-totp-keys` and remove the previous key.
+- To rotate JWT signing keys, move the old key to
+  `SEKIRA_JWT_PREVIOUS_SECRET_KEYS` while issuing new sessions with the new key.
 
-All container images in `compose.yaml` and all `FROM` lines are pinned by
-SHA-256 digest. Update tags and digests together through a reviewed change.
+## Image pinning and supply chain
 
-The MinIO image is the pinned Bitnami Legacy packaging of MinIO
-(`2025.7.23`) because the official Docker Hub/Quay repositories were not
-anonymously available in this environment. It is still MinIO, exposes the same
-health endpoint, and creates the `sekira-artifacts` bucket. Before production,
-mirror the official MinIO release to your own registry and update the digest.
+All container images and `FROM` lines are pinned by SHA-256 digest. The object
+store uses the pinned Apache-2.0 SeaweedFS mini image because the official MinIO
+image repositories were unavailable and the Bitnami Legacy packaging is
+deprecated. It exposes an S3-compatible endpoint on port 8333 and creates the
+`sekira-artifacts` bucket from environment variables. Its entrypoint generates
+the S3 identity from those variables, creates the bucket, disables the
+unauthenticated admin UI, and the healthcheck verifies a signed S3 request.
 
-## OpenBao in local compose
+`make sbom`, `make cve-scan`, and `make pip-audit` generate a CycloneDX SBOM and
+check dependencies; the same checks run in CI.
 
-The `openbao` service runs **dev mode** (in-memory storage, unsealed, known root
-token) and bootstraps a KV v2 mount at `kv/` matching the documented
-`openbao://kv/...` references. It is for local development only.
+## OpenBao
 
-For production:
-
-1. Replace the service with file/Raft storage using
-   `deploy/openbao/openbao.hcl.example` as the reference.
-2. Initialize/unseal using an offline procedure and store unseal material
-   outside the repository.
-3. Terminate TLS with Caddy or a trusted ingress; do not expose OpenBao directly.
-4. Rotate the dev root token and remove `OPENBAO_DEV_ROOT_TOKEN` from the
-   environment.
-5. Add a backup/restore test before storing real LLM/MCP credentials.
+The compose service runs OpenBao with raft storage in the `openbao_data`
+volume. On first boot `deploy/openbao/entrypoint.sh` initializes OpenBao,
+unseals it, enables KV v2 at `kv/`, and stores the generated init material in
+the volume (never in the repository or environment). It is reachable only on
+the `control` network. For production, back up the volume and keep unseal
+material outside the application host; see `deploy/openbao/openbao.hcl.example`.
 
 ## Security boundaries in this stack
 
 - `sandbox-runner` is on an `internal: true` network, has no database, Redis,
-  MinIO, OpenBao, or host filesystem access, runs as UID 65532 with a read-only
-  root filesystem, drops all capabilities, and sets `no-new-privileges`.
-- PostgreSQL, Redis, MinIO, OpenBao, Redis, and the worker publish no host ports.
-- Caddy disables response buffering for `/api/*` (`flush_interval -1`) so SSE
-  events and heartbeats are delivered immediately, and sets a one-hour stream
-  timeout matching the API's SSE maximum.
-- API, worker, and sandbox images run as non-root users.
-- The API `healthcheck` uses `/api/v1/health/ready`, which verifies PostgreSQL,
-  Redis, MinIO, and OpenBao.
-- OpenTelemetry traffic is currently exported with the collector's `debug`
-  exporter only; Phase 5 adds the Prometheus/Grafana/Loki pipeline.
+  object-store, OpenBao, or host filesystem access, runs as UID 65532 with a
+  read-only root filesystem, drops all capabilities, and sets
+  `no-new-privileges`. Execution is disabled by default; enabling it requires
+  `SEKIRA_SANDBOX_EXEC_ENABLED=1` plus `SEKIRA_SANDBOX_EXEC_TOKEN` (sent as an
+  `Authorization: Bearer <token>` header), and still enforces rate limits,
+  bounded workers, output file limits, timeouts, and structured audit logs.
+- PostgreSQL, Redis, SeaweedFS, OpenBao, worker, API, web, and OTel collector
+  publish no host ports.
+- Caddy adds CSP/security headers, limits request bodies to 1 MB, omits HSTS on
+  localhost, disables response buffering for `/api/*` (`flush_interval -1`),
+  and verifies SPA routes via `forward_auth /api/v1/me` before serving the shell.
+- Rate limiting is enforced in the API middleware (per client IP) and in the
+  Node static server for shell routes; login throttling is additionally
+  database-backed.
+- `/api/v1/health/ready` requires authentication and caches dependency checks;
+  container healthchecks use unauthenticated liveness endpoints.
+- OpenTelemetry traffic is exported with the collector's `debug` exporter only;
+  Phase 5 adds the Prometheus/Grafana/Loki pipeline.
 
 ## Operations
 
 ```bash
-# Validate the compose model without starting it
-podman-compose --env-file deploy/compose/.env -f deploy/compose/compose.yaml config
+# Validate deployment configuration without starting it
+make validate-deploy
 
 # Inspect logs
 podman-compose -p sekira --env-file deploy/compose/.env -f deploy/compose/compose.yaml logs -f api worker caddy
 
-# Migrations run automatically in the API entrypoint; manual run:
-podman exec -it sekira-api-1 alembic upgrade head
+# Migrations run automatically in the API entrypoint (owner credentials are
+# dropped from the serving process); for a manual run use an owner database
+# connection from the deployment environment.
 
 # Check foundation tables and catalog counts
 podman exec -it sekira-api-1 sekira check
 ```
-
-Backups for PostgreSQL, MinIO, and OpenBao are required before Phase 5 security
-sign-off; see `docs/internal/postgresql-data-model.md`.

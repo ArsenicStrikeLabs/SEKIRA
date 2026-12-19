@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 import httpx
@@ -12,7 +13,8 @@ from redis.asyncio import Redis
 from sqlalchemy import text
 
 from sekira import __version__
-from sekira.api.deps import get_settings
+from sekira.api.deps import get_current_auth, get_settings
+from sekira.auth import AuthContext
 from sekira.config import Settings
 from sekira.db import Database
 from sekira.errors import AppError
@@ -69,10 +71,13 @@ async def collect_readiness(settings: Settings, database: Database) -> dict[str,
         async def http_check(url: str) -> bool:
             return await _check_http(client, url)
 
+        minio_health_url = (
+            settings.minio_health_url or f"{settings.minio_endpoint.rstrip('/')}/minio/health/live"
+        )
         db_ok, redis_ok, minio_ok, openbao_ok = await asyncio.gather(
             _check_database(database),
             _check_redis(settings),
-            http_check(f"{settings.minio_endpoint.rstrip('/')}/minio/health/live"),
+            http_check(minio_health_url),
             http_check(f"{settings.openbao_addr.rstrip('/')}/v1/sys/health"),
         )
     return {
@@ -83,13 +88,38 @@ async def collect_readiness(settings: Settings, database: Database) -> dict[str,
     }
 
 
+async def _cached_readiness(
+    request: Request, settings: Settings, database: Database
+) -> dict[str, str]:
+    now = time.monotonic()
+    cached = request.app.state.readiness_cache
+    if cached is not None and cached[0] > now:
+        return dict(cached[1])
+    lock: asyncio.Lock | None = request.app.state.readiness_lock
+    if lock is None:
+        lock = asyncio.Lock()
+        request.app.state.readiness_lock = lock
+    async with lock:
+        now = time.monotonic()
+        cached = request.app.state.readiness_cache
+        if cached is not None and cached[0] > now:
+            return dict(cached[1])
+        checks = await collect_readiness(settings, database)
+        request.app.state.readiness_cache = (
+            now + settings.health_cache_ttl_seconds,
+            checks,
+        )
+        return checks
+
+
 @router.get("/ready")
 async def ready(
     request: Request,
+    _context: AuthContext = Depends(get_current_auth),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
     database: Database = request.app.state.db
-    checks = await collect_readiness(settings, database)
+    checks = await _cached_readiness(request, settings, database)
     if any(status != "ok" for status in checks.values()):
         raise AppError(
             "service_unavailable",

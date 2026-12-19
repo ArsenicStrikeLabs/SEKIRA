@@ -1,4 +1,10 @@
+import { existsSync } from "node:fs";
+
 import { defineConfig, devices } from "@playwright/test";
+
+const systemChromium =
+  process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ??
+  (existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : undefined);
 
 export default defineConfig({
   testDir: "./e2e",
@@ -9,6 +15,7 @@ export default defineConfig({
   use: {
     baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:5173",
     trace: "on-first-retry",
+    ...(systemChromium ? { launchOptions: { executablePath: systemChromium } } : {}),
   },
   projects: [
     {
@@ -19,11 +26,19 @@ export default defineConfig({
   ...(process.env.PLAYWRIGHT_BASE_URL
     ? {}
     : {
-        webServer: {
-          command: "npm run dev -- --port 5173 --strictPort",
-          url: "http://127.0.0.1:5173/login",
-          reuseExistingServer: !process.env.CI,
-          timeout: 60_000,
-        },
+        webServer: [
+          {
+            command: "node e2e/mock-api.mjs",
+            url: "http://127.0.0.1:8000/healthz",
+            reuseExistingServer: true,
+            timeout: 30_000,
+          },
+          {
+            command: "npm run dev -- --port 5173 --strictPort",
+            url: "http://127.0.0.1:5173/login",
+            reuseExistingServer: !process.env.CI,
+            timeout: 60_000,
+          },
+        ],
       }),
 });

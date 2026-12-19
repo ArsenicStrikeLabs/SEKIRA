@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent
 
 os.environ.setdefault("SEKIRA_ENV", "test")
 os.environ["SEKIRA_SECRET_KEY"] = "test-secret-key-0123456789abcdef0123456789abcdef"
+os.environ["SEKIRA_TOTP_ENCRYPTION_KEY"] = "test-totp-key-0123456789abcdef0123456789abcdef0123"
 os.environ.setdefault(
     "SEKIRA_DATABASE_URL",
     os.environ.get(
@@ -26,3 +27,6 @@ os.environ["SEKIRA_OPENBAO_ADDR"] = "http://127.0.0.1:58200"
 os.environ["SEKIRA_SESSION_COOKIE_SECURE"] = "false"
 os.environ["SEKIRA_SSE_HEARTBEAT_SECONDS"] = "1"
 os.environ["SEKIRA_LOG_LEVEL"] = "WARNING"
+os.environ["SEKIRA_TRUSTED_ORIGINS"] = (
+    "http://testserver,http://localhost:5173,http://127.0.0.1:5173"
+)

@@ -187,7 +187,7 @@ steps:
   coverage, findings, detection opportunities, recommendations, and evidence
   appendices.
 - Automatic secret and sensitive-data redaction.
-- Reports are stored in MinIO as versioned artifacts with hashes.
+- Reports are stored in the S3-compatible object store as versioned artifacts with hashes.
 - Report generation is written to the audit log.
 
 ## 8. Logs, Traffic & Terminal
@@ -215,7 +215,7 @@ steps:
 - Features: attach/detach, resize, copy output, recording indicator, and spawn
   from a C2 session.
 - Operator input passes through the same policy guard as the agent.
-- Transcripts are stored in MinIO; command summaries are stored in
+- Transcripts are stored in the S3-compatible object store; command summaries are stored in
   `shell_sessions` and `command_logs`.
 - Kill switches per session and per engagement stop the PTY, containers, and
   related C2 sessions.

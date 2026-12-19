@@ -42,7 +42,7 @@ seccomp, AppArmor, and **WireGuard**.
   Artifacts are collected through controlled volumes.
 - **Network**: isolated network namespace. Egress only goes through the
   WireGuard gateway that enforces destination and DNS allowlists. Access to
-  cloud metadata, link-local, databases, Redis, MinIO, and OpenBao is blocked.
+  cloud metadata, link-local, databases, Redis, the object store, and OpenBao are blocked.
 - **MCP servers**: separate containers. Target output must not become execution
   directives. Tool permissions are explicit.
 - **C2 simulator**: listener and implant simulator run on the engagement sandbox
@@ -58,7 +58,7 @@ seccomp, AppArmor, and **WireGuard**.
    and rejection of unauthorized internal IPs.
 3. **Network layer**: the WireGuard gateway only allows destinations that pass
    scope. Link-local, metadata endpoints, and the control plane are blocked.
-4. **Sandbox layer**: no access to the database, Redis, MinIO, OpenBao, or
+4. **Sandbox layer**: no access to the database, Redis, the object store, OpenBao, or
    control-plane secrets.
 
 Guard decisions are written to the audit log with allow/deny reasons.
@@ -108,7 +108,7 @@ Guard decisions are written to the audit log with allow/deny reasons.
   an operator or admin through a validated API.
 - Tool arguments are validated with Pydantic and JSON Schema. Unknown arguments
   and path traversal are rejected.
-- Output size is limited. Full content is stored in MinIO; a redacted summary is
+- Output size is limited. Full content is stored in the S3-compatible object store; a redacted summary is
   sent to the LLM.
 
 ## Kill Switch
@@ -128,7 +128,7 @@ Guard decisions are written to the audit log with allow/deny reasons.
 - The hash chain `hash = sha256(prev_hash || canonical(row))` detects tampering.
   Verification runs periodically.
 - Audit read access is limited to `auditor` and `admin` roles.
-- Audit exports use MinIO artifacts with hashes.
+- Audit exports use object-store artifacts with hashes.
 
 ## Budget & Rate Limit
 
@@ -143,7 +143,7 @@ Guard decisions are written to the audit log with allow/deny reasons.
 
 - [ ] All endpoints require auth and RBAC. SSE does not leak data across
       engagements.
-- [ ] Sandbox containers have no access to the host, database, Redis, MinIO, or
+- [ ] Sandbox containers have no access to the host, database, Redis, object store, or
       OpenBao.
 - [ ] The scope guard is tested with targets outside the allowlist and must
       reject them.
@@ -152,4 +152,4 @@ Guard decisions are written to the audit log with allow/deny reasons.
 - [ ] Secret redaction is tested on logs, traffic, and reports.
 - [ ] The audit log cannot be modified through the API and the hash chain is
       validated.
-- [ ] Backup and restore for PostgreSQL, MinIO, and OpenBao are tested.
+- [ ] Backup and restore for PostgreSQL, the object store, and OpenBao are tested.

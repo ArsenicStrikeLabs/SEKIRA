@@ -6,6 +6,8 @@ implementation fallbacks, and no multiple options at the stack level.
 
 Stack changes may only happen through a new ADR (Architecture Decision Record)
 approved by the maintainers. Until that ADR exists, this document is binding.
+See [ADR 0001](../adr/0001-phase0-stack-deviations.md) for the approved Phase 0
+object-store and backend dependency updates.
 
 ## Fixed Principles
 
@@ -16,8 +18,8 @@ approved by the maintainers. Until that ADR exists, this document is binding.
 - **WebSocket only for PTY**: the bidirectional terminal uses WebSocket.
 - **Separate control plane and execution plane**: the sandbox does not touch
   the database, Redis, OpenBao, or host filesystem.
-- **PostgreSQL is the only source of truth**: Redis is only a queue; MinIO is
-  only for artifacts.
+- **PostgreSQL is the only source of truth**: Redis is only a queue; the
+  S3-compatible object store is only for artifacts.
 - **One sandbox runtime**: rootless Podman with the gVisor OCI runtime.
 
 ## 1. Frontend
@@ -48,7 +50,7 @@ Design, and ELK layout.
 | Component | Fixed Version | Purpose |
 | --- | --- | --- |
 | Python | 3.12 | Backend, agent, and worker runtime |
-| FastAPI | 0.115.x | Async REST API, dependency injection, WebSocket PTY |
+| FastAPI | 0.168.x | Async REST API, dependency injection, WebSocket PTY |
 | Uvicorn | 0.34.x | ASGI server |
 | Pydantic | 2.x | Request, event, playbook, and LLM profile validation |
 | SQLAlchemy | 2.0.x (async) | ORM and PostgreSQL queries |
@@ -61,7 +63,7 @@ Design, and ELK layout.
 | pyotp | 2.x | TOTP two-factor authentication |
 | WeasyPrint | 63.x | Render PDF reports from HTML |
 | Jinja2 | 3.x | Report and prompt templates |
-| pytest | 8.x | Unit and integration tests |
+| pytest | 9.x | Unit and integration tests |
 | Ruff | 0.9.x | Python linting and formatting |
 | mypy | 1.x | Python type checking |
 
@@ -115,7 +117,7 @@ OpenAI-compatible endpoints.
 | PostgreSQL `LISTEN/NOTIFY` | PostgreSQL 16 | Event fan-out to API processes |
 | `events` table | PostgreSQL 16 | SSE replay using `Last-Event-ID` |
 | sse-starlette | 2.x | One-way SSE stream |
-| FastAPI WebSocket | 0.115.x | Bidirectional PTY terminal |
+| FastAPI WebSocket | 0.168.x | Bidirectional PTY terminal |
 
 **Not used:** Kafka, RabbitMQ, NATS, Redis Streams, Socket.IO, and WebSocket
 for dashboards.
@@ -137,7 +139,7 @@ Realtime rules:
 | Recursive CTE | PostgreSQL 16 | Attack Path and reachability queries |
 | Full-text search (`tsvector`) | PostgreSQL 16 | Log and finding search |
 | `pg_trgm` | PostgreSQL 16 | Substring and fuzzy search |
-| MinIO | release pinned in compose | Artifacts, evidence, reports, PCAP |
+| S3-compatible object store | pinned in compose (SeaweedFS mini) | Artifacts, evidence, reports, PCAP |
 | `pg_dump` + WAL archiving | PostgreSQL 16 | Backup and point-in-time recovery |
 
 The graph schema uses relational tables `graph_nodes` and `graph_edges` in
@@ -220,7 +222,7 @@ Kubernetes, Helm, Docker Swarm, and Nomad are not used.
 Required services in compose:
 
 ```text
-caddy, web, api, worker, postgres, redis, minio, openbao,
+caddy, web, api, worker, postgres, redis, objectstore, openbao,
 otel-collector, prometheus, grafana, loki, sandbox-runner
 ```
 
@@ -231,5 +233,5 @@ otel-collector, prometheus, grafana, loki, sandbox-runner
 - Container images are pinned by digest, not the `latest` tag.
 - Minor upgrades happen per sprint with regression tests.
 - Major upgrades require an ADR and migration notes.
-- PostgreSQL, Redis, and MinIO are not upgraded in-place without a tested
+- PostgreSQL, Redis, and the object store are not upgraded in-place without a tested
   backup.

@@ -127,6 +127,6 @@ UI features:
 - **Playbooks and agents** use graph tools. The agent does not write SQL
   directly.
 - **Reports** export the relevant Attack Path subgraph as JSON and SVG into a
-  MinIO appendix.
+  object-store appendix.
 - **ATT&CK coverage** is computed from `action` and `objective` nodes that have
   an `attack_technique`.

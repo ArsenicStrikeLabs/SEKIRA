@@ -10,6 +10,30 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["development", "test", "production"]
 
+_PLACEHOLDER_MARKERS = (
+    "change-me",
+    "changeme",
+    "change_me",
+    "replace-me",
+    "replace_me",
+    "dev-only",
+    "example-secret",
+    "insecure",
+)
+
+
+def looks_like_placeholder(value: str) -> bool:
+    lowered = value.strip().lower()
+    if not lowered:
+        return False
+    if lowered in {"secret", "password", "token", "changeme"}:
+        return True
+    return any(marker in lowered for marker in _PLACEHOLDER_MARKERS)
+
+
+def _split_csv(value: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in value.split(",") if part.strip())
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -26,31 +50,48 @@ class Settings(BaseSettings):
 
     # PostgreSQL is the only source of truth.
     database_url: str = "postgresql+asyncpg://sekira:sekira@postgres:5432/sekira"
+    # Optional owner/migration connection; runtime uses the least-privilege role.
+    migration_database_url: str = ""
 
     # Redis 7 is only the ARQ queue/cache and readiness dependency.
     redis_url: str = "redis://redis:6379/0"
 
-    # MinIO evidence/artifact health endpoint (base URL).
+    # S3-compatible artifact store endpoint (base URL) and optional health URL.
     minio_endpoint: str = "http://minio:9000"
+    minio_health_url: str = ""
 
     # OpenBao KV v2 health endpoint (base URL) and deferred app token.
     openbao_addr: str = "http://openbao:8200"
     openbao_token: str = ""
+    openbao_token_file: str = ""
 
     # Session/JWT signing secret. Must be at least 32 characters.
     secret_key: str
     jwt_algorithm: str = "HS256"
+    # Previous JWT keys accepted during rotation; new tokens use secret_key.
+    jwt_previous_secret_keys: str = ""
     session_cookie_name: str = "sekira_session"
     session_cookie_secure: bool = True
     session_ttl_seconds: int = 8 * 60 * 60
+    session_absolute_ttl_seconds: int = 7 * 24 * 60 * 60
 
-    # TOTP provisioning.
+    # TOTP provisioning and independent at-rest encryption keyring.
     totp_issuer: str = "SEKIRA"
     totp_valid_window: int = 1
+    totp_encryption_key: str
+    totp_encryption_previous_keys: str = ""
 
     # Additional browser origins allowed to make unsafe requests.
     # Comma-separated values, e.g. "https://sekira.lab,https://localhost".
     trusted_origins: str = ""
+
+    # Login throttling and request limits.
+    login_max_failures: int = 5
+    login_ip_max_failures: int = 20
+    login_failure_window_seconds: int = 900
+    max_request_body_bytes: int = 1_048_576
+    api_rate_limit_requests: int = 120
+    api_rate_limit_window_seconds: int = 60
 
     # SSE hub limits from the contract.
     sse_heartbeat_seconds: int = 15
@@ -59,18 +100,35 @@ class Settings(BaseSettings):
     sse_replay_window_seconds: int = 300
     sse_max_seconds: int = 3600
     sse_queue_size: int = 256
+    sse_dispatch_queue_size: int = 1024
+    sse_max_connections_per_user: int = 5
+    sse_max_connections_total: int = 100
+    sse_revalidate_seconds: float = 5.0
 
-    # HTTP client timeouts for dependency/readiness probes.
+    # Event partition maintenance.
+    event_partition_months_ahead: int = 12
+    event_retention_days: int = 30
+
+    # HTTP client timeouts and readiness cache for dependency probes.
     health_timeout_seconds: float = 2.0
+    health_cache_ttl_seconds: float = 5.0
 
     log_level: str = "INFO"
     otel_exporter_otlp_endpoint: str = ""
 
-    @field_validator("secret_key")
+    @field_validator("secret_key", "totp_encryption_key")
     @classmethod
     def _validate_secret_key(cls, value: str) -> str:
         if len(value) < 32:
-            raise ValueError("SEKIRA_SECRET_KEY must be at least 32 characters long")
+            raise ValueError("secret keys must be at least 32 characters long")
+        return value
+
+    @field_validator("jwt_previous_secret_keys", "totp_encryption_previous_keys")
+    @classmethod
+    def _validate_previous_keys(cls, value: str) -> str:
+        for key in _split_csv(value):
+            if len(key) < 32:
+                raise ValueError("previous secret keys must be at least 32 characters long")
         return value
 
     @field_validator("api_prefix")
@@ -93,7 +151,21 @@ class Settings(BaseSettings):
         "sse_replay_window_seconds",
         "sse_max_seconds",
         "sse_queue_size",
+        "sse_dispatch_queue_size",
+        "sse_max_connections_per_user",
+        "sse_max_connections_total",
         "health_timeout_seconds",
+        "health_cache_ttl_seconds",
+        "sse_revalidate_seconds",
+        "max_request_body_bytes",
+        "api_rate_limit_requests",
+        "api_rate_limit_window_seconds",
+        "login_max_failures",
+        "login_ip_max_failures",
+        "login_failure_window_seconds",
+        "event_partition_months_ahead",
+        "event_retention_days",
+        "session_absolute_ttl_seconds",
     )
     @classmethod
     def _validate_positive(cls, value: int | float) -> int | float:
@@ -109,18 +181,46 @@ class Settings(BaseSettings):
         return value
 
     @model_validator(mode="after")
+    def _validate_keys(self) -> Settings:
+        if self.session_absolute_ttl_seconds < self.session_ttl_seconds:
+            raise ValueError(
+                "SEKIRA_SESSION_ABSOLUTE_TTL_SECONDS must be >= SEKIRA_SESSION_TTL_SECONDS"
+            )
+        if self.secret_key == self.totp_encryption_key:
+            raise ValueError("SEKIRA_TOTP_ENCRYPTION_KEY must differ from SEKIRA_SECRET_KEY")
+        return self
+
+    @model_validator(mode="after")
     def _validate_production(self) -> Settings:
-        if self.env == "production" and not self.session_cookie_secure:
+        if self.env != "production":
+            return self
+        if not self.session_cookie_secure:
             raise ValueError("SEKIRA_SESSION_COOKIE_SECURE must be true in production")
+        for field_name in (
+            "secret_key",
+            "totp_encryption_key",
+            "openbao_token",
+            "database_url",
+            "redis_url",
+        ):
+            value = str(getattr(self, field_name))
+            if looks_like_placeholder(value):
+                raise ValueError(f"SEKIRA_{field_name.upper()} must not use a placeholder value")
+        if not self.trusted_origin_set:
+            raise ValueError("SEKIRA_TRUSTED_ORIGINS must be configured in production")
         return self
 
     @property
     def trusted_origin_set(self) -> frozenset[str]:
-        return frozenset(
-            origin.strip().rstrip("/")
-            for origin in self.trusted_origins.split(",")
-            if origin.strip()
-        )
+        return frozenset(origin.rstrip("/") for origin in _split_csv(self.trusted_origins))
+
+    @property
+    def jwt_verification_keys(self) -> tuple[str, ...]:
+        return (self.secret_key, *_split_csv(self.jwt_previous_secret_keys))
+
+    @property
+    def totp_keyring(self) -> tuple[str, ...]:
+        return (self.totp_encryption_key, *_split_csv(self.totp_encryption_previous_keys))
 
 
 @lru_cache(maxsize=1)
