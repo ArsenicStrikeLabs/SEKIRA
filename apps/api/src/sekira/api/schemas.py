@@ -27,7 +27,15 @@ from sekira_core.killchain import KillChainStage
 from sekira_core.model_ref import parse_model_ref
 from sekira_core.roles import Role
 
+from sekira.llm_runtime import (
+    MAX_BUDGET_COST_USD,
+    MAX_BUDGET_DURATION_SECONDS,
+    MAX_BUDGET_ITERATIONS,
+    MAX_BUDGET_TOKENS,
+    MAX_BUDGET_TOOL_CALLS,
+)
 from sekira.models import (
+    AgentMessage,
     AgentRun,
     Company,
     Engagement,
@@ -36,8 +44,22 @@ from sekira.models import (
     Objective,
     ScopeRule,
     TargetAsset,
+    ToolCall,
     User,
 )
+
+
+def _reject_explicit_nulls(model: BaseModel, fields: tuple[str, ...]) -> None:
+    """Reject PATCH bodies that explicitly send null for non-nullable fields.
+
+    Service update functions use ``if value is not None`` for optional fields;
+    without this validator an explicit null would silently be a no-op while the
+    audit trail still reported the field as changed.
+    """
+
+    for field in fields:
+        if field in model.model_fields_set and getattr(model, field) is None:
+            raise ValueError(f"{field} must not be null")
 
 
 class UserOut(BaseModel):
@@ -157,6 +179,7 @@ class EngagementUpdateRequest(BaseModel):
     def _at_least_one_field(self) -> Self:
         if not self.model_fields_set:
             raise ValueError("at least one field must be provided")
+        _reject_explicit_nulls(self, ("name", "status", "settings"))
         return self
 
 
@@ -192,6 +215,27 @@ class EngagementOut(BaseModel):
         )
 
 
+class EngagementMemberCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
+    role: str = Field(min_length=1, max_length=16)
+
+
+class EngagementMemberUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: str = Field(min_length=1, max_length=16)
+
+
+class EngagementMemberOut(BaseModel):
+    engagement_id: uuid.UUID
+    user_id: uuid.UUID
+    email: str
+    role: str
+    created_at: datetime
+
+
 class CompanyCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -209,6 +253,7 @@ class CompanyUpdateRequest(BaseModel):
     def _at_least_one_field(self) -> Self:
         if not self.model_fields_set:
             raise ValueError("at least one field must be provided")
+        _reject_explicit_nulls(self, ("name",))
         return self
 
 
@@ -259,6 +304,7 @@ class TargetAssetUpdateRequest(BaseModel):
     def _at_least_one_field(self) -> Self:
         if not self.model_fields_set:
             raise ValueError("at least one field must be provided")
+        _reject_explicit_nulls(self, ("company_id", "kind", "value", "status", "metadata"))
         return self
 
 
@@ -315,6 +361,7 @@ class ScopeRuleUpdateRequest(BaseModel):
     def _at_least_one_field(self) -> Self:
         if not self.model_fields_set:
             raise ValueError("at least one field must be provided")
+        _reject_explicit_nulls(self, ("action", "target_pattern", "ports", "protocols"))
         return self
 
 
@@ -379,6 +426,18 @@ class ObjectiveUpdateRequest(BaseModel):
     def _at_least_one_field(self) -> Self:
         if not self.model_fields_set:
             raise ValueError("at least one field must be provided")
+        _reject_explicit_nulls(
+            self,
+            (
+                "title",
+                "target_stage",
+                "attack_tactic",
+                "success_criteria",
+                "constraints",
+                "risk_level",
+                "status",
+            ),
+        )
         return self
 
 
@@ -427,13 +486,15 @@ class ObjectiveOut(BaseModel):
 
 
 class RunBudgetRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    max_iterations: int | None = Field(default=None, ge=1)
-    max_tokens: int | None = Field(default=None, ge=1)
-    max_cost_usd: float | None = Field(default=None, gt=0)
-    max_tool_calls: int | None = Field(default=None, ge=1)
-    max_duration_seconds: int | None = Field(default=None, ge=1)
+    # Upper bounds keep per-run budgets within operationally sane limits;
+    # non-finite floats are rejected by allow_inf_nan=False with a 422.
+    max_iterations: int | None = Field(default=None, ge=1, le=MAX_BUDGET_ITERATIONS)
+    max_tokens: int | None = Field(default=None, ge=1, le=MAX_BUDGET_TOKENS)
+    max_cost_usd: float | None = Field(default=None, gt=0, le=MAX_BUDGET_COST_USD)
+    max_tool_calls: int | None = Field(default=None, ge=1, le=MAX_BUDGET_TOOL_CALLS)
+    max_duration_seconds: int | None = Field(default=None, ge=1, le=MAX_BUDGET_DURATION_SECONDS)
 
 
 class ExecuteObjectiveRequest(BaseModel):
@@ -485,6 +546,56 @@ class AgentRunOut(BaseModel):
         )
 
 
+class AgentMessageOut(BaseModel):
+    id: int
+    run_id: uuid.UUID
+    role: str
+    content: str
+    tool_call_id: uuid.UUID | None
+    token_count: int
+    created_at: datetime
+
+    @classmethod
+    def from_message(cls, message: AgentMessage) -> Self:
+        return cls(
+            id=message.id,
+            run_id=message.run_id,
+            role=message.role,
+            content=message.content,
+            tool_call_id=message.tool_call_id,
+            token_count=message.token_count,
+            created_at=message.created_at,
+        )
+
+
+class ToolCallOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    run_id: uuid.UUID
+    tool_name: str
+    source: str
+    arguments: dict[str, Any]
+    result_summary: str | None
+    status: str
+    started_at: datetime
+    ended_at: datetime | None
+
+    @classmethod
+    def from_tool_call(cls, call: ToolCall) -> Self:
+        return cls(
+            id=call.id,
+            engagement_id=call.engagement_id,
+            run_id=call.run_id,
+            tool_name=call.tool_name,
+            source=call.source,
+            arguments=call.arguments or {},
+            result_summary=call.result_summary,
+            status=call.status,
+            started_at=call.started_at,
+            ended_at=call.ended_at,
+        )
+
+
 class LLMProfileCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -517,6 +628,7 @@ class LLMProfileUpdateRequest(BaseModel):
     def _at_least_one_field(self) -> Self:
         if not self.model_fields_set:
             raise ValueError("at least one field must be provided")
+        _reject_explicit_nulls(self, ("name", "model", "params", "fallback", "roles", "is_default"))
         return self
 
 

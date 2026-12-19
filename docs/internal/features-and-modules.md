@@ -130,8 +130,14 @@ steps:
 - A profile stores `name`, `model` in `<provider>/<model>` format, `base_url`
   for OpenAI-compatible endpoints, `api_key_ref` in OpenBao, generation
   parameters, timeout, and fallbacks.
+- `base_url` validation rejects malformed URLs and, by default, loopback,
+  private-network, link-local/metadata, multicast, and reserved addresses to
+  prevent SSRF. Set `SEKIRA_LLM_ALLOW_PRIVATE_BASE_URLS=true` to allow local or
+  private OpenAI-compatible providers (e.g. Ollama); link-local/metadata
+  endpoints remain blocked even with the flag.
 - Agent role to profile mapping: `planner`, `executor`, `reporter`, `judge`.
-- Validation on save includes model format and a "Test connection" check.
+- Validation on save includes model format, `base_url`, OpenBao `api_key_ref`
+  scope (`openbao://kv/sekira/llm/...`), and a "Test connection" check.
 - API keys are never returned to the frontend; the UI only shows
   `configured: true/false`.
 - Fallbacks run in order on provider error or timeout. Every attempt is written

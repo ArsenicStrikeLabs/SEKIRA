@@ -41,5 +41,6 @@ async def run_agent_run(ctx: dict[str, Any], run_id: str) -> dict[str, str]:
         gateway=ctx["llm_gateway"],
         secret_store=ctx["secret_store"],
         settings=ctx["config"],
+        job_try=int(ctx.get("job_try", 1)),
     )
     return {"status": "processed", "run_id": run_id}

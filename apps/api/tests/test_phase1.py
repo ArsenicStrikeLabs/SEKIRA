@@ -127,6 +127,36 @@ def _plan_json(tactic: str, stage: str, technique: str | None = None) -> str:
     return json.dumps({"summary": "read-only planning", "steps": [step]})
 
 
+async def _prepare_executable_engagement(
+    client: httpx.AsyncClient,
+    engagement_id: str,
+    *,
+    pattern: str = "dummy.lab.test",
+) -> dict[str, str]:
+    """Add the company/target/allow-rule gate prerequisites for run tests."""
+
+    company = await client.post(
+        f"/api/v1/engagements/{engagement_id}/companies",
+        headers=ORIGIN,
+        json={"name": "Execution Lab"},
+    )
+    assert company.status_code == 201, company.text
+    company_id = company.json()["id"]
+    target = await client.post(
+        f"/api/v1/engagements/{engagement_id}/targets",
+        headers=ORIGIN,
+        json={"company_id": company_id, "kind": "host", "value": "dummy.lab.test"},
+    )
+    assert target.status_code == 201, target.text
+    rule = await client.post(
+        f"/api/v1/engagements/{engagement_id}/scope-rules",
+        headers=ORIGIN,
+        json={"action": "allow", "target_pattern": pattern},
+    )
+    assert rule.status_code == 201, rule.text
+    return {"company_id": company_id, "target_id": target.json()["id"]}
+
+
 async def _create_engagement(
     client: httpx.AsyncClient, name: str = "Lab Engagement"
 ) -> dict[str, Any]:
@@ -139,6 +169,7 @@ async def _create_engagement(
             "status": "active",
             "starts_at": "2026-12-01T00:00:00Z",
             "ends_at": "2027-01-01T00:00:00Z",
+            "roe_artifact_id": str(UUID(int=99)),
         },
     )
     assert response.status_code == 201, response.text
@@ -756,6 +787,7 @@ async def test_fallback_recording_and_budget_exhaustion(
     await _login(api_client, admin)
     engagement = await _create_engagement(api_client)
     engagement_id = engagement["id"]
+    await _prepare_executable_engagement(api_client, engagement_id)
     profile = await api_client.post(
         "/api/v1/llm-profiles",
         headers=ORIGIN,
@@ -877,6 +909,7 @@ async def test_run_get_list_and_cancel_endpoints(
     await _login(api_client, admin)
     engagement = await _create_engagement(api_client)
     engagement_id = engagement["id"]
+    await _prepare_executable_engagement(api_client, engagement_id)
     profile = await api_client.post(
         "/api/v1/llm-profiles",
         headers=ORIGIN,
@@ -946,10 +979,10 @@ async def test_live_logs_over_engagement_sse_stream(
     application = create_app(settings)
     base_url, app = await live_server_factory(application)
     secret_store = FakeSecretStore()
-    tactic = "TA0040"
+    tactic = "TA0043"
     technique = _technique_for(tactic)
     gateway = FakeGateway(
-        planner_content=_plan_json(tactic, "impact", technique),
+        planner_content=_plan_json(tactic, "reconnaissance", technique),
         executor_contents=[json.dumps({"tool": None, "final": "done"})],
     )
     app.state.secret_store = secret_store
@@ -969,6 +1002,7 @@ async def test_live_logs_over_engagement_sse_stream(
         await _login(setup_client, admin)
         engagement = await _create_engagement(setup_client)
         engagement_id = engagement["id"]
+        await _prepare_executable_engagement(setup_client, engagement_id)
         profile = await setup_client.post(
             "/api/v1/llm-profiles",
             headers=ORIGIN,
@@ -985,7 +1019,7 @@ async def test_live_logs_over_engagement_sse_stream(
             headers=ORIGIN,
             json={
                 "title": "Live log stream",
-                "target_stage": "impact",
+                "target_stage": "reconnaissance",
                 "attack_technique": technique,
             },
         )

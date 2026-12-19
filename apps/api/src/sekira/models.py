@@ -368,6 +368,16 @@ class ScopeRule(Base):
             name="ck_scope_rules_action",
         ),
         CheckConstraint("length(btrim(target_pattern)) > 0", name="ck_scope_rules_target"),
+        # Identical normalized rules are rejected so scope evaluation cannot
+        # become ambiguous or accumulate duplicate allow entries.
+        UniqueConstraint(
+            "engagement_id",
+            "action",
+            "target_pattern",
+            "ports",
+            "protocols",
+            name="uq_scope_rules_identity",
+        ),
         Index("ix_scope_rules_engagement_id", "engagement_id"),
         Index("ix_scope_rules_engagement_action", "engagement_id", "action"),
     )
@@ -582,6 +592,14 @@ class AgentRun(Base):
     __table_args__ = (
         CheckConstraint(
             f"status IN ({_quoted_values(RUN_STATUS_VALUES)})", name="ck_agent_runs_status"
+        ),
+        # Database-level guarantee that at most one queued/running run exists
+        # per objective, closing the check-then-insert TOCTOU window.
+        Index(
+            "uq_agent_runs_active_objective",
+            "objective_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running') AND objective_id IS NOT NULL"),
         ),
         Index("ix_agent_runs_engagement_id", "engagement_id"),
         Index("ix_agent_runs_engagement_status", "engagement_id", "status"),

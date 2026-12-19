@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sekira.auth import AuthContext
+from sekira.auth import AuthContext, normalize_email
 from sekira.errors import AppError
 from sekira.models import (
     Company,
@@ -25,14 +25,24 @@ from sekira.models import (
     EngagementMember,
     ScopeRule,
     TargetAsset,
+    User,
+)
+from sekira.validation import (
+    ensure_json_safe,
+    ensure_no_nul,
+    normalize_utc_datetime,
+    validate_target_asset_value,
+    validate_target_pattern,
 )
 
 ALLOWED_PROTOCOLS = frozenset({"tcp", "udp", "icmp", "any"})
 MAX_TEXT_FIELD = 2_000
+TESTED_ASSET_STATUSES = frozenset({"tested", "finding", "clean"})
+UNTESTED_ASSET_STATUSES = frozenset({"new", "discovered"})
 
 
 def _clean_required(value: str, field: str, *, max_length: int = MAX_TEXT_FIELD) -> str:
-    normalized = value.strip()
+    normalized = ensure_no_nul(value, field).strip()
     if not normalized:
         raise AppError("validation_error", f"{field} must not be empty", status_code=422)
     if len(normalized) > max_length:
@@ -47,7 +57,7 @@ def _clean_required(value: str, field: str, *, max_length: int = MAX_TEXT_FIELD)
 def _clean_optional(value: str | None, *, max_length: int = MAX_TEXT_FIELD) -> str | None:
     if value is None:
         return None
-    normalized = value.strip()
+    normalized = ensure_no_nul(value, "field").strip()
     if not normalized:
         return None
     if len(normalized) > max_length:
@@ -73,6 +83,9 @@ def _validate_enum(value: str, enum_type: Any, field: str) -> str:
 def _validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise AppError("validation_error", "settings must be a JSON object", status_code=422)
+    # Recursively reject NUL bytes and NaN/Infinity before PostgreSQL sees the
+    # JSONB value; both otherwise surface as an opaque 500 DataError.
+    ensure_json_safe(value, "settings")
     try:
         json.dumps(value, allow_nan=False)
     except (TypeError, ValueError) as exc:
@@ -85,6 +98,64 @@ def _validate_settings(value: dict[str, Any]) -> dict[str, Any]:
 def _validate_period(starts_at: datetime | None, ends_at: datetime | None) -> None:
     if starts_at is not None and ends_at is not None and ends_at < starts_at:
         raise AppError("validation_error", "ends_at must be after starts_at", status_code=422)
+
+
+async def ensure_engagement_mutable(db: AsyncSession, engagement_id: uuid.UUID) -> Engagement:
+    """Reject scope/data mutations on closed, archived, or out-of-period engagements."""
+
+    engagement = await db.get(Engagement, engagement_id)
+    if engagement is None:
+        raise AppError("not_found", "engagement not found", status_code=404)
+    if engagement.status not in {
+        EngagementStatus.DRAFT.value,
+        EngagementStatus.ACTIVE.value,
+    }:
+        raise AppError(
+            "conflict",
+            "engagement is closed or archived",
+            status_code=409,
+        )
+    now = datetime.now(UTC)
+    starts_at = normalize_utc_datetime(engagement.starts_at, "starts_at")
+    ends_at = normalize_utc_datetime(engagement.ends_at, "ends_at")
+    if starts_at is not None and now < starts_at:
+        raise AppError("conflict", "engagement has not started yet", status_code=409)
+    if ends_at is not None and now > ends_at:
+        raise AppError("conflict", "engagement period has ended", status_code=409)
+    return engagement
+
+
+def _validate_asset_state(
+    *,
+    status: str,
+    discovered_at: datetime | None,
+    tested_at: datetime | None,
+) -> None:
+    """Keep coverage status and timestamps mutually consistent.
+
+    A tested/covered asset must carry ``tested_at``, an untested asset must not,
+    and testing cannot predate discovery. This prevents coverage statistics
+    from counting invalid states as completed work.
+    """
+
+    if discovered_at is not None and tested_at is not None and tested_at < discovered_at:
+        raise AppError(
+            "validation_error",
+            "tested_at must not be before discovered_at",
+            status_code=422,
+        )
+    if status in TESTED_ASSET_STATUSES and tested_at is None:
+        raise AppError(
+            "validation_error",
+            f"status {status!r} requires tested_at",
+            status_code=422,
+        )
+    if status in UNTESTED_ASSET_STATUSES and tested_at is not None:
+        raise AppError(
+            "validation_error",
+            f"status {status!r} must not have tested_at",
+            status_code=422,
+        )
 
 
 async def create_engagement(
@@ -104,6 +175,8 @@ async def create_engagement(
     normalized_name = _clean_required(name, "name", max_length=256)
     normalized_client = _clean_optional(client_name, max_length=256)
     normalized_status = _validate_enum(status, EngagementStatus, "status")
+    starts_at = normalize_utc_datetime(starts_at, "starts_at")
+    ends_at = normalize_utc_datetime(ends_at, "ends_at")
     _validate_period(starts_at, ends_at)
     normalized_settings = _validate_settings(settings or {})
     engagement_id = uuid.uuid4()
@@ -153,9 +226,9 @@ async def update_engagement(
     if status is not None:
         engagement.status = _validate_enum(status, EngagementStatus, "status")
     if starts_at_provided:
-        engagement.starts_at = starts_at
+        engagement.starts_at = normalize_utc_datetime(starts_at, "starts_at")
     if ends_at_provided:
-        engagement.ends_at = ends_at
+        engagement.ends_at = normalize_utc_datetime(ends_at, "ends_at")
     _validate_period(engagement.starts_at, engagement.ends_at)
     if roe_artifact_id_provided:
         engagement.roe_artifact_id = roe_artifact_id
@@ -168,6 +241,132 @@ async def update_engagement(
 
 async def delete_engagement(db: AsyncSession, engagement: Engagement) -> None:
     await db.delete(engagement)
+    await db.flush()
+
+
+ENGAGEMENT_MEMBER_ROLES = frozenset({"owner", "member", "viewer"})
+
+
+def _validate_member_role(role: str) -> str:
+    normalized = role.strip().lower()
+    if normalized not in ENGAGEMENT_MEMBER_ROLES:
+        raise AppError(
+            "validation_error",
+            f"invalid membership role: {role!r}",
+            status_code=422,
+            details={"allowed_roles": sorted(ENGAGEMENT_MEMBER_ROLES)},
+        )
+    return normalized
+
+
+async def _owner_count(db: AsyncSession, engagement_id: uuid.UUID) -> int:
+    owners = (
+        await db.execute(
+            select(EngagementMember.user_id).where(
+                EngagementMember.engagement_id == engagement_id,
+                EngagementMember.role == "owner",
+            )
+        )
+    ).all()
+    return len(owners)
+
+
+async def list_engagement_members(
+    db: AsyncSession, engagement_id: uuid.UUID
+) -> list[tuple[EngagementMember, str]]:
+    rows = (
+        await db.execute(
+            select(EngagementMember, User.email)
+            .join(User, User.id == EngagementMember.user_id)
+            .where(EngagementMember.engagement_id == engagement_id)
+            .order_by(User.email.asc())
+        )
+    ).all()
+    return [(member, email) for member, email in rows]
+
+
+async def get_engagement_member(
+    db: AsyncSession, engagement_id: uuid.UUID, user_id: uuid.UUID
+) -> EngagementMember:
+    member = (
+        await db.execute(
+            select(EngagementMember).where(
+                EngagementMember.engagement_id == engagement_id,
+                EngagementMember.user_id == user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if member is None:
+        raise AppError("not_found", "engagement member not found", status_code=404)
+    return member
+
+
+async def add_engagement_member(
+    db: AsyncSession,
+    *,
+    engagement_id: uuid.UUID,
+    email: str,
+    role: str,
+) -> tuple[EngagementMember, str]:
+    normalized_role = _validate_member_role(role)
+    normalized_email = normalize_email(email)
+    user = (
+        await db.execute(select(User).where(User.email == normalized_email))
+    ).scalar_one_or_none()
+    if user is None:
+        raise AppError("not_found", "user not found", status_code=404)
+    existing = (
+        await db.execute(
+            select(EngagementMember.user_id).where(
+                EngagementMember.engagement_id == engagement_id,
+                EngagementMember.user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise AppError("conflict", "user is already an engagement member", status_code=409)
+    member = EngagementMember(
+        engagement_id=engagement_id,
+        user_id=user.id,
+        role=normalized_role,
+    )
+    db.add(member)
+    await db.flush()
+    return member, user.email
+
+
+async def update_engagement_member_role(
+    db: AsyncSession,
+    *,
+    member: EngagementMember,
+    role: str,
+) -> EngagementMember:
+    normalized_role = _validate_member_role(role)
+    # Never leave an engagement without an owner; mirrors the invite/creator
+    # invariant and keeps deletion/management permissioned.
+    if (
+        member.role == "owner"
+        and normalized_role != "owner"
+        and await _owner_count(db, member.engagement_id) <= 1
+    ):
+        raise AppError(
+            "conflict",
+            "engagement must retain at least one owner",
+            status_code=409,
+        )
+    member.role = normalized_role
+    await db.flush()
+    return member
+
+
+async def remove_engagement_member(db: AsyncSession, *, member: EngagementMember) -> None:
+    if member.role == "owner" and await _owner_count(db, member.engagement_id) <= 1:
+        raise AppError(
+            "conflict",
+            "engagement must retain at least one owner",
+            status_code=409,
+        )
+    await db.delete(member)
     await db.flush()
 
 
@@ -190,6 +389,7 @@ async def create_company(
     name: str,
     notes: str | None = None,
 ) -> Company:
+    await ensure_engagement_mutable(db, engagement_id)
     company = Company(
         id=uuid.uuid4(),
         engagement_id=engagement_id,
@@ -214,6 +414,7 @@ async def update_company(
     notes: str | None = None,
     notes_provided: bool = False,
 ) -> Company:
+    await ensure_engagement_mutable(db, company.engagement_id)
     if name is not None:
         company.name = _clean_required(name, "name", max_length=256)
     if notes_provided:
@@ -229,6 +430,7 @@ async def update_company(
 
 
 async def delete_company(db: AsyncSession, company: Company) -> None:
+    await ensure_engagement_mutable(db, company.engagement_id)
     await db.delete(company)
     await db.flush()
 
@@ -258,10 +460,18 @@ async def create_target_asset(
     tested_at: datetime | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> TargetAsset:
+    await ensure_engagement_mutable(db, engagement_id)
     await _get_company_in_engagement(db, engagement_id=engagement_id, company_id=company_id)
     normalized_kind = _validate_enum(kind, TargetAssetKind, "kind")
     normalized_status = _validate_enum(status, TargetAssetStatus, "status")
-    normalized_value = _clean_required(value, "value", max_length=1_024)
+    normalized_value = validate_target_asset_value(normalized_kind, value)
+    discovered_at = normalize_utc_datetime(discovered_at, "discovered_at")
+    tested_at = normalize_utc_datetime(tested_at, "tested_at")
+    _validate_asset_state(
+        status=normalized_status,
+        discovered_at=discovered_at,
+        tested_at=tested_at,
+    )
     metadata_value = _validate_settings(metadata or {})
     asset = TargetAsset(
         id=uuid.uuid4(),
@@ -296,21 +506,46 @@ async def update_target_asset(
     tested_at_provided: bool = False,
     metadata: dict[str, Any] | None = None,
 ) -> TargetAsset:
+    await ensure_engagement_mutable(db, asset.engagement_id)
+    effective_kind = (
+        _validate_enum(kind, TargetAssetKind, "kind") if kind is not None else asset.kind
+    )
+    # Always validate the effective (kind, value) pair so updating both fields
+    # together cannot bypass semantic validation.
+    if kind is not None or value is not None:
+        effective_value = validate_target_asset_value(
+            effective_kind, value if value is not None else asset.value
+        )
+    else:
+        effective_value = asset.value
+    effective_status = (
+        _validate_enum(status, TargetAssetStatus, "status") if status is not None else asset.status
+    )
+    effective_discovered = (
+        normalize_utc_datetime(discovered_at, "discovered_at")
+        if discovered_at_provided
+        else asset.discovered_at
+    )
+    effective_tested = (
+        normalize_utc_datetime(tested_at, "tested_at") if tested_at_provided else asset.tested_at
+    )
+    _validate_asset_state(
+        status=effective_status,
+        discovered_at=effective_discovered,
+        tested_at=effective_tested,
+    )
     if company_id is not None:
         await _get_company_in_engagement(
             db, engagement_id=asset.engagement_id, company_id=company_id
         )
         asset.company_id = company_id
-    if kind is not None:
-        asset.kind = _validate_enum(kind, TargetAssetKind, "kind")
-    if value is not None:
-        asset.value = _clean_required(value, "value", max_length=1_024)
-    if status is not None:
-        asset.status = _validate_enum(status, TargetAssetStatus, "status")
+    asset.kind = effective_kind
+    asset.value = effective_value
+    asset.status = effective_status
     if discovered_at_provided:
-        asset.discovered_at = discovered_at
+        asset.discovered_at = effective_discovered
     if tested_at_provided:
-        asset.tested_at = tested_at
+        asset.tested_at = effective_tested
     if metadata is not None:
         asset.asset_metadata = _validate_settings(metadata)
     asset.updated_at = datetime.now(UTC)
@@ -322,6 +557,7 @@ async def update_target_asset(
 
 
 async def delete_target_asset(db: AsyncSession, asset: TargetAsset) -> None:
+    await ensure_engagement_mutable(db, asset.engagement_id)
     await db.delete(asset)
     await db.flush()
 
@@ -360,17 +596,34 @@ async def create_scope_rule(
     protocols: list[str] | None = None,
     note: str | None = None,
 ) -> ScopeRule:
+    await ensure_engagement_mutable(db, engagement_id)
+    normalized_pattern = validate_target_pattern(
+        ensure_no_nul(target_pattern, "target_pattern").strip()
+    )
+    if len(normalized_pattern) > 512:
+        raise AppError(
+            "validation_error",
+            "target_pattern must be at most 512 characters",
+            status_code=422,
+        )
     rule = ScopeRule(
         id=uuid.uuid4(),
         engagement_id=engagement_id,
         action=_validate_enum(action, ScopeAction, "action"),
-        target_pattern=_clean_required(target_pattern, "target_pattern", max_length=512),
+        target_pattern=normalized_pattern,
         ports=_normalize_ports(ports or []),
         protocols=_normalize_protocols(protocols or []),
         note=_clean_optional(note, max_length=1_000),
     )
     db.add(rule)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        raise AppError(
+            "conflict",
+            "an identical scope rule already exists in this engagement",
+            status_code=409,
+        ) from exc
     return rule
 
 
@@ -385,10 +638,20 @@ async def update_scope_rule(
     note: str | None = None,
     note_provided: bool = False,
 ) -> ScopeRule:
+    await ensure_engagement_mutable(db, rule.engagement_id)
     if action is not None:
         rule.action = _validate_enum(action, ScopeAction, "action")
     if target_pattern is not None:
-        rule.target_pattern = _clean_required(target_pattern, "target_pattern", max_length=512)
+        normalized_pattern = validate_target_pattern(
+            ensure_no_nul(target_pattern, "target_pattern").strip()
+        )
+        if len(normalized_pattern) > 512:
+            raise AppError(
+                "validation_error",
+                "target_pattern must be at most 512 characters",
+                status_code=422,
+            )
+        rule.target_pattern = normalized_pattern
     if ports is not None:
         rule.ports = _normalize_ports(ports)
     if protocols is not None:
@@ -396,10 +659,18 @@ async def update_scope_rule(
     if note_provided:
         rule.note = _clean_optional(note, max_length=1_000)
     rule.updated_at = datetime.now(UTC)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        raise AppError(
+            "conflict",
+            "an identical scope rule already exists in this engagement",
+            status_code=409,
+        ) from exc
     return rule
 
 
 async def delete_scope_rule(db: AsyncSession, rule: ScopeRule) -> None:
+    await ensure_engagement_mutable(db, rule.engagement_id)
     await db.delete(rule)
     await db.flush()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from sekira_core.killchain import KillChainStage
@@ -25,6 +26,9 @@ from sekira.api.schemas import (
     CompanyUpdateRequest,
     CoverageResponse,
     EngagementCreateRequest,
+    EngagementMemberCreateRequest,
+    EngagementMemberOut,
+    EngagementMemberUpdateRequest,
     EngagementOut,
     EngagementUpdateRequest,
     KillChainCoverageOut,
@@ -45,6 +49,7 @@ from sekira.auth import AuthContext
 from sekira.config import Settings
 from sekira.db import Database
 from sekira.engagements import (
+    add_engagement_member,
     create_company,
     create_engagement,
     create_scope_rule,
@@ -53,9 +58,13 @@ from sekira.engagements import (
     delete_engagement,
     delete_scope_rule,
     delete_target_asset,
+    get_engagement_member,
+    list_engagement_members,
     list_engagements,
+    remove_engagement_member,
     update_company,
     update_engagement,
+    update_engagement_member_role,
     update_scope_rule,
     update_target_asset,
 )
@@ -71,6 +80,7 @@ from sekira.models import (
     Objective,
     ScopeRule,
     TargetAsset,
+    User,
 )
 from sekira.objectives import create_objective
 from sekira.stats import (
@@ -258,6 +268,141 @@ async def remove_engagement(
         ip=client_ip(request),
     )
     await delete_engagement(db, access.engagement)
+    await db.commit()
+
+
+# --- Engagement members -----------------------------------------------------
+
+
+def _require_member_manager(access: Any) -> None:
+    if not access.is_admin and access.membership_role != "owner":
+        raise AppError(
+            "forbidden",
+            "only an engagement owner or admin can manage members",
+            status_code=403,
+        )
+
+
+@router.get("/{engagement_id}/members", response_model=list[EngagementMemberOut])
+async def get_engagement_members(
+    engagement_id: uuid.UUID,
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> list[EngagementMemberOut]:
+    await require_engagement_read(db, engagement_id, context)
+    rows = await list_engagement_members(db, engagement_id)
+    return [
+        EngagementMemberOut(
+            engagement_id=member.engagement_id,
+            user_id=member.user_id,
+            email=email,
+            role=member.role,
+            created_at=member.created_at,
+        )
+        for member, email in rows
+    ]
+
+
+@router.post(
+    "/{engagement_id}/members",
+    response_model=EngagementMemberOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def post_engagement_member(
+    engagement_id: uuid.UUID,
+    payload: EngagementMemberCreateRequest,
+    request: Request,
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> EngagementMemberOut:
+    access = await require_engagement_write(db, engagement_id, context)
+    _require_member_manager(access)
+    member, email = await add_engagement_member(
+        db,
+        engagement_id=engagement_id,
+        email=payload.email,
+        role=payload.role,
+    )
+    await write_audit_log(
+        db,
+        action="engagement.member.create",
+        actor_type="user",
+        actor_id=context.user.id,
+        engagement_id=engagement_id,
+        subject_type="engagement_member",
+        subject_id=str(member.user_id),
+        attrs={"email": email, "role": member.role},
+        ip=client_ip(request),
+    )
+    await db.commit()
+    return EngagementMemberOut(
+        engagement_id=member.engagement_id,
+        user_id=member.user_id,
+        email=email,
+        role=member.role,
+        created_at=member.created_at,
+    )
+
+
+@router.patch("/{engagement_id}/members/{user_id}", response_model=EngagementMemberOut)
+async def patch_engagement_member(
+    engagement_id: uuid.UUID,
+    user_id: uuid.UUID,
+    payload: EngagementMemberUpdateRequest,
+    request: Request,
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> EngagementMemberOut:
+    access = await require_engagement_write(db, engagement_id, context)
+    _require_member_manager(access)
+    member = await get_engagement_member(db, engagement_id, user_id)
+    previous_role = member.role
+    updated = await update_engagement_member_role(db, member=member, role=payload.role)
+    user_email = (await db.execute(select(User.email).where(User.id == user_id))).scalar_one()
+    await write_audit_log(
+        db,
+        action="engagement.member.update",
+        actor_type="user",
+        actor_id=context.user.id,
+        engagement_id=engagement_id,
+        subject_type="engagement_member",
+        subject_id=str(user_id),
+        attrs={"previous_role": previous_role, "role": updated.role},
+        ip=client_ip(request),
+    )
+    await db.commit()
+    return EngagementMemberOut(
+        engagement_id=updated.engagement_id,
+        user_id=updated.user_id,
+        email=user_email,
+        role=updated.role,
+        created_at=updated.created_at,
+    )
+
+
+@router.delete("/{engagement_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_engagement_member(
+    engagement_id: uuid.UUID,
+    user_id: uuid.UUID,
+    request: Request,
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    access = await require_engagement_write(db, engagement_id, context)
+    _require_member_manager(access)
+    member = await get_engagement_member(db, engagement_id, user_id)
+    await write_audit_log(
+        db,
+        action="engagement.member.delete",
+        actor_type="user",
+        actor_id=context.user.id,
+        engagement_id=engagement_id,
+        subject_type="engagement_member",
+        subject_id=str(user_id),
+        attrs={"role": member.role},
+        ip=client_ip(request),
+    )
+    await remove_engagement_member(db, member=member)
     await db.commit()
 
 

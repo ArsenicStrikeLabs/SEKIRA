@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Restructured the root README into a user-facing landing page (authorized-use warning, current capabilities, screenshot, Podman quick start, workflow, security summary, docs links) and moved development/security details into `CONTRIBUTING.md` and `SECURITY.md`.
 - Added `arq` and LiteLLM 1.x to the API runtime dependencies and made the worker depend on the shared API package for the agent runtime; worker job timeout now defaults to 300 seconds.
 - Compose exposes optional `SEKIRA_OPENBAO_TOKEN` to the API/worker for KV v2 LLM key resolution and pins `SEKIRA_AGENT_EXECUTION_MODE=worker` in the API service.
 - Separated JWT signing keys from TOTP at-rest encryption keys, with key IDs, previous-key rotation support, and a `sekira rotate-totp-keys` CLI command.
@@ -45,6 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Phase 1 audit hardening: validated scope patterns/target assets, rejected NUL bytes and non-finite budgets with 422, enforced explicit-null PATCH errors, blocked global viewer/auditor writes, added engagement member management API, and enforced engagement status/period/prerequisite gates plus immutable terminal objectives.
+- Hardened LLM handling: blocked SSRF-prone base URLs (with opt-in private-network flag), restricted OpenBao secret refs to `kv/sekira/llm/`, let keyless fallbacks run when primary secrets are missing, capped and clamped run budgets, recorded stream-options retries as attempts, and persisted prompt/read APIs for run messages and tool calls.
+- Hardened agent runs: plans must end at the objective target stage and respect approval/risk gates, cancellation interrupts in-flight LLM calls, stale worker retries fail cleanly, active runs are unique per objective via partial index, and `metrics_daily` now records asset coverage.
+- Follow-up Phase 1 audit fixes: validate `(kind, value)` together on target asset updates, normalize mixed naive/aware datetimes to UTC, reject malformed provider URLs with 422, sanitize NUL from untrusted LLM output with transactional rollback recovery, require engagement period/RoE before execution, block terminal objective create/patch/delete shortcuts, and block scope mutations on closed/archived/out-of-period engagements.
 - Caddy `forward_auth` now redirects unauthenticated SPA navigations correctly (the ambiguous `redir /login 302` path matcher was removed) and forwards an internal authenticated header so the static server cannot be bypassed with a forged cookie.
 - SeaweedFS now receives a generated S3 identity and bucket bootstrap from its entrypoint; the healthcheck verifies signed S3 access and the unauthenticated admin UI is disabled.
 - The API entrypoint drops the owner/migration database URL and app-role password before serving, and bootstraps the runtime role login on upgraded PostgreSQL volumes.

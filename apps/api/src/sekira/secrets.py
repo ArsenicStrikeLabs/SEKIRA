@@ -15,6 +15,8 @@ from urllib.parse import quote
 
 import httpx
 
+from sekira.validation import validate_secret_path_segment
+
 OPENBAO_REF_PREFIX = "openbao://"
 PROFILE_SECRET_MOUNT = "kv"
 PROFILE_SECRET_PREFIX = "sekira/llm"
@@ -42,19 +44,34 @@ class ParsedSecretRef:
 
 
 def parse_secret_ref(ref: str) -> ParsedSecretRef:
-    """Validate and split an ``openbao://`` KV v2 reference."""
+    """Validate and split an ``openbao://`` KV v2 reference.
+
+    LLM profiles may only reference their dedicated ``kv`` mount under the
+    ``sekira/llm/`` prefix. Restricting mount/path shape prevents profile input
+    from addressing arbitrary OpenBao secrets or injecting URL syntax.
+    """
 
     raw = ref.strip()
+    if "\x00" in raw:
+        raise ValueError("api_key_ref is invalid")
     if not raw.startswith(OPENBAO_REF_PREFIX):
         raise ValueError("api_key_ref must start with openbao://")
+    if any(character in raw for character in "?#"):
+        raise ValueError("api_key_ref must not contain query or fragment")
     remainder = raw[len(OPENBAO_REF_PREFIX) :].strip("/")
     mount, separator, path = remainder.partition("/")
     if not separator or not mount or not path:
         raise ValueError("api_key_ref must use openbao://<mount>/<path>")
-    segments = [segment for segment in path.split("/") if segment]
-    if not segments or any(segment in {".", ".."} for segment in segments):
+    if mount != PROFILE_SECRET_MOUNT:
+        raise ValueError(f"api_key_ref mount must be {PROFILE_SECRET_MOUNT}")
+    segments = path.split("/")
+    if not segments or any(segment in {"", ".", ".."} for segment in segments):
+        raise ValueError("api_key_ref path is invalid")
+    if any(not validate_secret_path_segment(segment) for segment in segments):
         raise ValueError("api_key_ref path is invalid")
     normalized_path = "/".join(segments)
+    if not normalized_path.startswith(f"{PROFILE_SECRET_PREFIX}/"):
+        raise ValueError(f"api_key_ref path must be under {PROFILE_SECRET_PREFIX}/")
     return ParsedSecretRef(
         mount=mount,
         path=normalized_path,
@@ -97,8 +114,11 @@ class OpenBaoSecretStore:
         raise SecretStoreError("OpenBao token is not configured")
 
     def _url(self, parsed: ParsedSecretRef) -> str:
+        # Mount is validated to ``kv``, but quote it as well so future mounts
+        # cannot inject extra URL path segments.
+        encoded_mount = quote(parsed.mount, safe="")
         encoded_path = quote(parsed.path, safe="/")
-        return f"{self._addr}/v1/{parsed.mount}/data/{encoded_path}"
+        return f"{self._addr}/v1/{encoded_mount}/data/{encoded_path}"
 
     async def _request(
         self,

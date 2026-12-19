@@ -114,19 +114,39 @@ Prefix `/api/v1`. Consistent error format:
 - `POST /engagements`
 - `GET /engagements/{id}`
 - `PATCH /engagements/{id}`
+- `DELETE /engagements/{id}`
+- `GET /engagements/{id}/members`
+- `POST /engagements/{id}/members`
+- `PATCH /engagements/{id}/members/{user_id}`
+- `DELETE /engagements/{id}/members/{user_id}`
+- `GET /engagements/{id}/companies`
+- `POST /engagements/{id}/companies`
+- `PATCH /engagements/{id}/companies/{company_id}`
+- `DELETE /engagements/{id}/companies/{company_id}`
 - `GET /engagements/{id}/scope-rules`
 - `POST /engagements/{id}/scope-rules`
+- `PATCH /engagements/{id}/scope-rules/{rule_id}`
+- `DELETE /engagements/{id}/scope-rules/{rule_id}`
 - `GET /engagements/{id}/targets`
 - `POST /engagements/{id}/targets`
-- `GET /engagements/{id}/stats?from=&to=&company_id=&stage=&tactic=`
+- `PATCH /engagements/{id}/targets/{asset_id}`
+- `DELETE /engagements/{id}/targets/{asset_id}`
+- `GET /engagements/{id}/stats?from=&to=&company_id=&stage=&tactic=&model=&role=&profile_id=`
 - `GET /engagements/{id}/coverage`
 - `GET /engagements/{id}/killchain`
 - `GET /engagements/{id}/attack-coverage`
 - `GET /engagements/{id}/objectives`
 - `POST /engagements/{id}/objectives`
+- `GET /objectives/{id}`
 - `PATCH /objectives/{id}`
+- `DELETE /objectives/{id}`
 - `POST /objectives/{id}/execute`
 - `POST /objectives/{id}/cancel`
+
+Engagement member mutations (`POST`/`PATCH`/`DELETE`) require an engagement
+`owner` or global `admin`; the last remaining owner cannot be removed or
+demoted. Global `viewer`/`auditor` accounts remain read-only regardless of
+membership role.
 
 ### Agent Chat & Run
 
@@ -134,8 +154,11 @@ Prefix `/api/v1`. Consistent error format:
 - `POST /engagements/{id}/threads`
 - `GET /threads/{id}/messages`
 - `POST /threads/{id}/messages`
+- `GET /engagements/{id}/runs`
 - `POST /engagements/{id}/runs`
 - `GET /runs/{id}`
+- `GET /runs/{id}/messages`
+- `GET /runs/{id}/tool-calls`
 - `POST /runs/{id}/cancel`
 - `GET /engagements/{id}/findings`
 - `POST /engagements/{id}/findings`

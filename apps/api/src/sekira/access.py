@@ -20,6 +20,9 @@ from sekira.errors import AppError
 from sekira.models import Engagement, EngagementMember
 
 ENGAGEMENT_WRITE_ROLES: frozenset[str] = frozenset({"owner", "member"})
+# Global viewer/auditor accounts are read-only regardless of what membership
+# role a database row happens to grant, matching the SPA permission check.
+GLOBAL_WRITE_ROLES: frozenset[Role] = frozenset({Role.ADMIN, Role.OPERATOR})
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,10 +32,18 @@ class EngagementAccess:
     engagement: Engagement
     membership_role: str | None
     is_admin: bool
+    global_roles: frozenset[Role] = frozenset()
 
     @property
     def can_write(self) -> bool:
-        return self.is_admin or self.membership_role in ENGAGEMENT_WRITE_ROLES
+        # Admin bypasses membership; everyone else needs a global write role
+        # AND a writable engagement membership role.
+        if self.is_admin:
+            return True
+        return bool(
+            self.global_roles.intersection(GLOBAL_WRITE_ROLES)
+            and self.membership_role in ENGAGEMENT_WRITE_ROLES
+        )
 
 
 async def get_engagement_access(
@@ -64,6 +75,7 @@ async def get_engagement_access(
         engagement=engagement,
         membership_role=membership_role,
         is_admin=is_admin,
+        global_roles=context.roles,
     )
     if require_write and not access.can_write:
         raise AppError(
