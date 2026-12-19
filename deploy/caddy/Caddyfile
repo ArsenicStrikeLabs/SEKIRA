@@ -7,11 +7,21 @@
 	encode zstd gzip
 
 	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		-Server
+	}
+
+	@public_hsts {
+		not host localhost 127.0.0.1 ::1
+	}
+	header @public_hsts Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	request_body {
+		max_size 1MB
 	}
 
 	# SSE and WebSocket PTY traffic. flush_interval -1 disables response buffering
@@ -28,8 +38,28 @@
 		}
 	}
 
-	# Vite static build with SPA history fallback handled by the web service.
+	# Public login shell and static assets.
+	handle /login {
+		reverse_proxy web:3000
+	}
+	handle /assets/* {
+		reverse_proxy web:3000
+	}
+	handle /favicon.svg {
+		reverse_proxy web:3000
+	}
+
+	# Protected SPA routes verify the session server-side before the shell is
+	# served; unauthenticated navigations redirect to /login.
 	handle {
+		forward_auth api:8000 {
+			uri /api/v1/me
+			copy_headers X-Sekira-Authenticated
+			@unauthorized status 401
+			handle_response @unauthorized {
+				redir * /login 302
+			}
+		}
 		reverse_proxy web:3000
 	}
 }

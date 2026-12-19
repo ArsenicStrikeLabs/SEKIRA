@@ -10,18 +10,21 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
 from fastapi import Request
 from sekira_core.events import EventType, ResyncData
+from sekira_core.roles import Role
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.event import ServerSentEvent
 from sse_starlette.sse import EventSourceResponse
 
+from sekira.auth import session_still_valid
 from sekira.config import Settings
 from sekira.db import Database
 from sekira.errors import AppError
-from sekira.events.broadcaster import EventBroadcaster, OverflowSignal
+from sekira.events.broadcaster import EventBroadcaster, OverflowSignal, Subscription
 from sekira.events.scope import StreamScope
 from sekira.events.service import EventRecord, fetch_replay
 from sekira.models import Event
@@ -126,21 +129,36 @@ def _resync(reason: str, settings: Settings) -> ServerSentEvent:
     )
 
 
+async def _session_valid(
+    db: Database,
+    settings: Settings,
+    session_id: UUID,
+    expected_roles: frozenset[Role],
+) -> bool:
+    async with db.sessionmaker() as session:
+        return await session_still_valid(
+            session, settings, session_id, expected_roles=expected_roles
+        )
+
+
 async def _event_generator(
     request: Request,
     *,
     settings: Settings,
     db: Database,
     broadcaster: EventBroadcaster,
+    subscription: Subscription,
+    session_id: UUID,
+    expected_roles: frozenset[Role],
     scope: StreamScope,
     last_event_id: int | None,
 ) -> AsyncIterator[ServerSentEvent]:
-    # Subscribe before replay so no event can slip between the snapshot query and
-    # the live tail. Duplicates are filtered by monotonic event id.
-    subscription = broadcaster.subscribe(scope)
     last_sent = last_event_id or 0
     started = time.monotonic()
     try:
+        # Flush the SSE response immediately so clients observe ``onopen`` before
+        # the first periodic heartbeat interval elapses.
+        yield ServerSentEvent(comment="ping")
         if last_event_id is not None:
             async with db.sessionmaker() as session:
                 outcome = await build_replay(session, settings, scope, last_event_id)
@@ -149,6 +167,8 @@ async def _event_generator(
             else:
                 for record in outcome.records:
                     if await request.is_disconnected():
+                        return
+                    if not await _session_valid(db, settings, session_id, expected_roles):
                         return
                     if record.id <= last_sent:
                         continue
@@ -159,14 +179,21 @@ async def _event_generator(
             remaining = settings.sse_max_seconds - (time.monotonic() - started)
             if remaining <= 0:
                 return
+            wait_timeout = min(remaining, settings.sse_revalidate_seconds)
             try:
-                item = await asyncio.wait_for(subscription.queue.get(), timeout=remaining)
+                item = await asyncio.wait_for(subscription.queue.get(), timeout=wait_timeout)
             except TimeoutError:
-                return
+                if settings.sse_max_seconds - (time.monotonic() - started) <= 0:
+                    return
+                if not await _session_valid(db, settings, session_id, expected_roles):
+                    return
+                continue
             if isinstance(item, OverflowSignal):
                 yield _resync(RESYNC_SLOW_CLIENT, settings)
                 return
             if item is None:
+                return
+            if not await _session_valid(db, settings, session_id, expected_roles):
                 return
             if item.id <= last_sent:
                 continue
@@ -185,13 +212,20 @@ def stream_response(
     broadcaster: EventBroadcaster,
     scope: StreamScope,
     last_event_id: int | None,
+    session_id: UUID,
+    expected_roles: frozenset[Role],
+    user_id: UUID,
 ) -> EventSourceResponse:
+    subscription = broadcaster.subscribe(scope, user_id=user_id)
     return EventSourceResponse(
         _event_generator(
             request,
             settings=settings,
             db=db,
             broadcaster=broadcaster,
+            subscription=subscription,
+            session_id=session_id,
+            expected_roles=expected_roles,
             scope=scope,
             last_event_id=last_event_id,
         ),

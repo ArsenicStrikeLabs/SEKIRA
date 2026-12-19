@@ -2,22 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
+from collections import deque
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from urllib.parse import urlsplit
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request, Response
 from starlette.middleware.base import RequestResponseEndpoint
 
 from sekira import __version__
 from sekira.api.router import build_api_router
+from sekira.body_limit import BodyLimitMiddleware
 from sekira.config import Settings, get_settings
 from sekira.db import create_database
 from sekira.errors import error_response, register_error_handlers
 from sekira.events.broadcaster import EventBroadcaster
+from sekira.maintenance import event_maintenance_loop
 
 logger = logging.getLogger(__name__)
+
+UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+CSP_HEADER = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
 
 
 def _configure_logging(settings: Settings) -> None:
@@ -27,12 +34,30 @@ def _configure_logging(settings: Settings) -> None:
     )
 
 
-def _origin_allowed(origin: str, host: str, trusted_origins: frozenset[str]) -> bool:
-    normalized = origin.rstrip("/")
-    if normalized in trusted_origins:
-        return True
-    parsed = urlsplit(normalized)
-    return bool(parsed.netloc and host and parsed.netloc.lower() == host.lower())
+def _origin_allowed(origin: str, trusted_origins: frozenset[str]) -> bool:
+    normalized = origin.strip().rstrip("/")
+    return bool(normalized) and normalized in trusted_origins
+
+
+class _RateLimiter:
+    """Small in-process sliding-window limiter for API requests."""
+
+    def __init__(self, *, limit: int, window_seconds: int) -> None:
+        self._limit = limit
+        self._window = float(window_seconds)
+        self._hits: dict[str, deque[float]] = {}
+
+    def check(self, key: str) -> tuple[bool, int]:
+        now = time.monotonic()
+        cutoff = now - self._window
+        hits = self._hits.setdefault(key, deque())
+        while hits and hits[0] <= cutoff:
+            hits.popleft()
+        if len(hits) >= self._limit:
+            retry = max(1, int(self._window - (now - hits[0])) + 1)
+            return False, retry
+        hits.append(now)
+        return True, 0
 
 
 @asynccontextmanager
@@ -40,12 +65,19 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = app.state.settings
     database = create_database(settings)
     app.state.db = database
+    app.state.readiness_lock = asyncio.Lock()
     broadcaster = EventBroadcaster(database, settings)
     app.state.broadcaster = broadcaster
     broadcaster.start()
+    maintenance_task = asyncio.create_task(
+        event_maintenance_loop(database, settings), name="sekira-event-maintenance"
+    )
     try:
         yield
     finally:
+        maintenance_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await maintenance_task
         await broadcaster.stop()
         await database.dispose()
 
@@ -67,21 +99,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = resolved
     app.state.db = None
     app.state.broadcaster = None
+    app.state.readiness_lock = None
+    app.state.readiness_cache = None
+    app.state.rate_limiter = _RateLimiter(
+        limit=resolved.api_rate_limit_requests,
+        window_seconds=resolved.api_rate_limit_window_seconds,
+    )
 
     register_error_handlers(app)
+    app.add_middleware(BodyLimitMiddleware, max_body_size=resolved.max_request_body_bytes)
 
     @app.middleware("http")
     async def security_middleware(request: Request, call_next: RequestResponseEndpoint) -> Response:
-        origin = request.headers.get("origin")
-        if request.method not in {"GET", "HEAD", "OPTIONS"} and origin:
-            host = request.headers.get("host", "")
-            if not _origin_allowed(origin, host, resolved.trusted_origin_set):
+        if request.method in UNSAFE_METHODS:
+            origin = request.headers.get("origin")
+            if origin is None or not _origin_allowed(origin, resolved.trusted_origin_set):
                 return error_response(
                     403,
                     "csrf_origin_denied",
                     "cross-origin request is not allowed",
                     None,
                 )
+
+        content_length = request.headers.get("content-length")
+        if content_length is not None:
+            try:
+                length = int(content_length)
+            except ValueError:
+                length = 0
+            if length > resolved.max_request_body_bytes:
+                return error_response(
+                    413,
+                    "payload_too_large",
+                    "request body is too large",
+                    None,
+                )
+
+        if request.url.path.startswith(resolved.api_prefix):
+            client = request.client.host if request.client else "unknown"
+            limiter: _RateLimiter = request.app.state.rate_limiter
+            allowed, retry_after = limiter.check(client)
+            if not allowed:
+                return error_response(
+                    429,
+                    "rate_limited",
+                    "too many requests",
+                    {"retry_after_seconds": retry_after},
+                    headers={"Retry-After": str(retry_after)},
+                )
+
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
@@ -89,6 +155,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.headers.setdefault(
             "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
         )
+        response.headers.setdefault("Content-Security-Policy", CSP_HEADER)
         if not request.url.path.startswith(f"{resolved.api_prefix}/health"):
             response.headers.setdefault("Cache-Control", "no-store")
         return response

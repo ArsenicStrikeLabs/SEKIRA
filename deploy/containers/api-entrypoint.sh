@@ -16,8 +16,16 @@ until alembic upgrade head; do
   sleep 2
 done
 
+# Existing volumes may have the runtime role without LOGIN after the hardening
+# migration. Ensure it can authenticate before dropping owner/migration secrets
+# from the serving process environment.
+if [ -n "${SEKIRA_APP_DATABASE_PASSWORD:-}" ]; then
+  python -m sekira.role_bootstrap
+fi
+unset SEKIRA_MIGRATION_DATABASE_URL SEKIRA_APP_DATABASE_PASSWORD
+
 exec uvicorn sekira.main:app \
   --host 0.0.0.0 \
   --port 8000 \
   --proxy-headers \
-  --forwarded-allow-ips="*"
+  --forwarded-allow-ips="${SEKIRA_FORWARDED_ALLOW_IPS:-127.0.0.1}"

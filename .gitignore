@@ -16,6 +16,7 @@ dist/
 playwright-report/
 test-results/
 coverage/
+sbom/
 
 # Local configuration and secrets
 .env

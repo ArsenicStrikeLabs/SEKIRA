@@ -212,4 +212,4 @@ layer with scope, budget, and audit validation.
 - `approval.request`
 
 Every tool call produces a `tool_calls` row, an SSE event, and a log entry.
-Long output is truncated and stored in MinIO as an artifact.
+Long output is truncated and stored in the S3-compatible object store as an artifact.

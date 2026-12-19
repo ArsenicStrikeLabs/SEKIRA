@@ -7,14 +7,21 @@ import contextlib
 import json
 import logging
 from dataclasses import dataclass, field
+from uuid import UUID
 
 import asyncpg
 from sqlalchemy.engine import make_url
 
 from sekira.config import Settings
 from sekira.db import Database
+from sekira.errors import AppError
 from sekira.events.scope import StreamScope
-from sekira.events.service import NOTIFY_CHANNEL, EventRecord, fetch_event
+from sekira.events.service import (
+    NOTIFY_CHANNEL,
+    EventRecord,
+    fetch_events,
+    fetch_events_after,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +44,7 @@ def _asyncpg_dsn(database_url: str) -> str:
 class Subscription:
     scope: StreamScope
     queue: asyncio.Queue[EventRecord | OverflowSignal | None] = field(init=False)
+    user_id: UUID | None = field(default=None)
     _closed: bool = field(default=False, init=False)
 
     def __post_init__(self) -> None:
@@ -73,13 +81,25 @@ class Subscription:
 class EventBroadcaster:
     """One LISTEN connection per API process, fanning events out to subscribers."""
 
-    def __init__(self, db: Database, settings: Settings, *, queue_size: int | None = None) -> None:
+    def __init__(
+        self,
+        db: Database,
+        settings: Settings,
+        *,
+        queue_size: int | None = None,
+        dispatch_queue_size: int | None = None,
+    ) -> None:
         self._db = db
         self._settings = settings
         self._dsn = _asyncpg_dsn(settings.database_url)
         self._queue_size = queue_size or settings.sse_queue_size
+        self._dispatch_batch_size = 256
         self._subscriptions: set[Subscription] = set()
-        self._dispatch_queue: asyncio.Queue[int] = asyncio.Queue()
+        self._dispatch_queue: asyncio.Queue[int] = asyncio.Queue(
+            maxsize=dispatch_queue_size or settings.sse_dispatch_queue_size
+        )
+        self._dispatch_overflow = False
+        self._last_dispatched_id = 0
         self._listener_task: asyncio.Task[None] | None = None
         self._dispatch_task: asyncio.Task[None] | None = None
         self._connection: asyncpg.Connection | None = None
@@ -111,8 +131,24 @@ class EventBroadcaster:
         if connection is not None and not connection.is_closed():
             await connection.close()
 
-    def subscribe(self, scope: StreamScope) -> Subscription:
-        subscription = Subscription(scope=scope)
+    def subscribe(self, scope: StreamScope, *, user_id: UUID | None = None) -> Subscription:
+        if len(self._subscriptions) >= self._settings.sse_max_connections_total:
+            raise AppError(
+                "rate_limited",
+                "too many concurrent SSE connections",
+                status_code=429,
+                details={"limit": "total"},
+            )
+        if user_id is not None:
+            per_user = sum(1 for sub in self._subscriptions if sub.user_id == user_id)
+            if per_user >= self._settings.sse_max_connections_per_user:
+                raise AppError(
+                    "rate_limited",
+                    "too many concurrent SSE connections for this user",
+                    status_code=429,
+                    details={"limit": "per_user"},
+                )
+        subscription = Subscription(scope=scope, user_id=user_id)
         # Respect the configured connection buffer size rather than the dataclass
         # default, keeping all SSE limits in one place.
         subscription.queue = asyncio.Queue(maxsize=self._queue_size)
@@ -171,7 +207,7 @@ class EventBroadcaster:
 
     def _on_notify(
         self,
-        _connection: asyncpg.Connection,
+        _connection: asyncpg.Connection | None,
         _pid: int,
         _channel: str,
         payload: str,
@@ -184,23 +220,51 @@ class EventBroadcaster:
             return
         try:
             self._dispatch_queue.put_nowait(event_id)
-        except asyncio.QueueFull:  # pragma: no cover - unbounded queue
-            logger.warning("SSE dispatch queue full; dropping notification %s", event_id)
+        except asyncio.QueueFull:
+            # Remember that notifications were coalesced; the dispatch loop will
+            # catch up with bulk queries from the last dispatched event id.
+            self._dispatch_overflow = True
+
+    def _fanout(self, records: list[EventRecord]) -> None:
+        for record in records:
+            if record.id <= self._last_dispatched_id:
+                continue
+            self._last_dispatched_id = record.id
+            for subscription in list(self._subscriptions):
+                if subscription.scope.matches(record):
+                    subscription.offer(record)
 
     async def _dispatch_loop(self) -> None:
         while True:
-            event_id = await self._dispatch_queue.get()
+            first_id = await self._dispatch_queue.get()
+            batch = [first_id]
+            try:
+                while len(batch) < self._dispatch_batch_size:
+                    batch.append(self._dispatch_queue.get_nowait())
+            except asyncio.QueueEmpty:
+                pass
             try:
                 async with self._db.sessionmaker() as session:
-                    record = await fetch_event(session, event_id)
-                if record is None:
-                    continue
-                for subscription in list(self._subscriptions):
-                    if subscription.scope.matches(record):
-                        subscription.offer(record)
+                    records = await fetch_events(session, batch)
+                self._fanout(records)
+                if self._dispatch_overflow:
+                    self._dispatch_overflow = False
+                    while True:
+                        async with self._db.sessionmaker() as session:
+                            missed = await fetch_events_after(
+                                session,
+                                self._last_dispatched_id,
+                                limit=self._dispatch_batch_size,
+                            )
+                        if not missed:
+                            break
+                        self._fanout(missed)
+                        if len(missed) < self._dispatch_batch_size:
+                            break
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.exception("Failed to dispatch SSE event %s", event_id)
+                logger.exception("Failed to dispatch SSE event batch %s", batch[:5])
             finally:
-                self._dispatch_queue.task_done()
+                for _ in batch:
+                    self._dispatch_queue.task_done()

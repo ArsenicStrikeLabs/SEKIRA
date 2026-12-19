@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from email_validator import EmailNotValidError, validate_email
 from sekira_core.roles import Role, normalize_roles
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -18,6 +18,7 @@ from sekira.errors import AppError
 from sekira.models import Role as RoleModel
 from sekira.models import User
 from sekira.security import (
+    decrypt_totp_secret,
     encrypt_totp_secret,
     generate_totp_secret,
     hash_password,
@@ -84,7 +85,7 @@ async def create_user(
         id=uuid.uuid4(),
         email=normalized_email,
         password_hash=hash_password(password),
-        totp_secret_enc=encrypt_totp_secret(secret, settings.secret_key),
+        totp_secret_enc=encrypt_totp_secret(secret, settings.totp_encryption_key),
         is_active=True,
     )
     user.roles = await _roles_by_name(db, role_set)
@@ -120,10 +121,24 @@ async def update_user(
     is_active: bool | None = None,
     roles: list[str] | list[Role] | None = None,
 ) -> User:
+    # Serialize role/activation changes so two admins cannot concurrently remove
+    # each other and leave the system with zero active admins.
+    await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": 72240102})
+    locked = (
+        await db.execute(
+            select(User)
+            .options(selectinload(User.roles))
+            .where(User.id == user.id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if locked is None:
+        raise AppError("not_found", "user not found", status_code=404)
+    user = locked
+
     if user.id == actor_id and is_active is False:
         raise AppError("conflict", "you cannot deactivate your own account", status_code=409)
-    if is_active is not None:
-        user.is_active = is_active
+    role_set: frozenset[Role] | None = None
     if roles is not None:
         try:
             role_set = normalize_roles(roles)
@@ -133,7 +148,62 @@ async def update_user(
             raise AppError("validation_error", "at least one role is required", status_code=422)
         if user.id == actor_id and Role.ADMIN not in role_set:
             raise AppError("conflict", "you cannot remove your own admin role", status_code=409)
+
+    current_is_admin = any(role.name == Role.ADMIN.value for role in user.roles)
+    was_active_admin = user.is_active and current_is_admin
+    next_active = is_active if is_active is not None else user.is_active
+    next_is_admin = (Role.ADMIN in role_set) if role_set is not None else current_is_admin
+    if was_active_admin and not (next_active and next_is_admin):
+        remaining = (
+            await db.execute(
+                text(
+                    """
+                    SELECT count(DISTINCT u.id)
+                    FROM users u
+                    JOIN user_roles ur ON ur.user_id = u.id
+                    JOIN roles r ON r.id = ur.role_id
+                    WHERE u.is_active
+                      AND r.name = 'admin'
+                      AND u.id <> :target_id
+                    """
+                ),
+                {"target_id": user.id},
+            )
+        ).scalar_one()
+        if int(remaining) == 0:
+            raise AppError(
+                "conflict",
+                "cannot remove the last active admin",
+                status_code=409,
+            )
+
+    if is_active is not None:
+        user.is_active = is_active
+    if role_set is not None:
         user.roles = await _roles_by_name(db, role_set)
     await db.flush()
     await db.refresh(user, attribute_names=["roles"])
     return user
+
+
+async def reencrypt_totp_secrets(db: AsyncSession, settings: Settings) -> int:
+    """Re-encrypt every TOTP secret with the current primary encryption key."""
+
+    result = await db.execute(select(User))
+    users = list(result.scalars())
+    updated = 0
+    from sekira.security import totp_key_id
+
+    primary_id = totp_key_id(settings.totp_encryption_key)
+    for user in users:
+        if user.totp_secret_enc.startswith(f"v1:{primary_id}:"):
+            continue
+        secret = decrypt_totp_secret(
+            user.totp_secret_enc,
+            settings.totp_encryption_key,
+            previous_keys=settings.totp_keyring[1:],
+        )
+        user.totp_secret_enc = encrypt_totp_secret(secret, settings.totp_encryption_key)
+        updated += 1
+    await db.flush()
+    return updated
