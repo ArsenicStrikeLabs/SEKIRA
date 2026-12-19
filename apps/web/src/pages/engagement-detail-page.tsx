@@ -107,7 +107,7 @@ export function EngagementDetailPage() {
 
   useEffect(() => {
     const source = new EventSource(
-      `/api/v1/engagements/${engagementId}/stream?types=log`,
+      `/api/v1/engagements/${engagementId}/stream?types=log,run.started,run.finished,objective.updated`,
       { withCredentials: true },
     );
     const onLog = (event: MessageEvent<string>) => {
@@ -131,12 +131,30 @@ export function EngagementDetailPage() {
         // Ignore malformed frames; the server sends versioned JSON envelopes.
       }
     };
+    const onLifecycle = (event: MessageEvent<string>) => {
+      try {
+        const envelope = JSON.parse(event.data) as { engagement_id?: string | null };
+        if (envelope.engagement_id !== engagementId) {
+          return;
+        }
+        // Refresh objective and run-derived queries as the worker advances.
+        void queryClient.invalidateQueries({ queryKey: ["engagement", engagementId] });
+      } catch {
+        // Ignore malformed lifecycle frames.
+      }
+    };
     source.addEventListener("log", onLog as EventListener);
+    source.addEventListener("run.started", onLifecycle as EventListener);
+    source.addEventListener("run.finished", onLifecycle as EventListener);
+    source.addEventListener("objective.updated", onLifecycle as EventListener);
     return () => {
       source.removeEventListener("log", onLog as EventListener);
+      source.removeEventListener("run.started", onLifecycle as EventListener);
+      source.removeEventListener("run.finished", onLifecycle as EventListener);
+      source.removeEventListener("objective.updated", onLifecycle as EventListener);
       source.close();
     };
-  }, [engagementId]);
+  }, [engagementId, queryClient]);
 
   const [companyName, setCompanyName] = useState("");
   const [targetCompany, setTargetCompany] = useState("");
@@ -221,7 +239,13 @@ export function EngagementDetailPage() {
   const executeMutation = useMutation({
     mutationFn: (objectiveId: string) => executeObjective(objectiveId),
     onSuccess: async (run) => {
-      setNotice(`Run ${run.id.slice(0, 8)} finished with status ${run.status}.`);
+      // Worker mode returns a queued run; only inline mode has already
+      // finished. Live run/objective SSE events refresh the page afterwards.
+      setNotice(
+        run.status === "queued"
+          ? `Run ${run.id.slice(0, 8)} queued.`
+          : `Run ${run.id.slice(0, 8)} finished with status ${run.status}.`,
+      );
       await refreshEngagement();
     },
     onError: (error) => setNotice(errorMessage(error)),

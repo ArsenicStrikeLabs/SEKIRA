@@ -12,11 +12,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sekira.access import require_engagement_read, require_engagement_write
 from sekira.api.deps import get_current_auth, get_db
 from sekira.api.routing_helpers import client_ip, dispatch_run
-from sekira.api.schemas import AgentRunOut, CreateRunRequest
+from sekira.api.schemas import (
+    AgentMessageOut,
+    AgentRunOut,
+    CreateRunRequest,
+    ToolCallOut,
+)
 from sekira.audit import write_audit_log
 from sekira.auth import AuthContext
 from sekira.errors import AppError
-from sekira.models import AgentRun, Objective
+from sekira.models import AgentMessage, AgentRun, Objective, ToolCall
 from sekira.objectives import cancel_run_record, create_run_for_objective
 
 router = APIRouter(tags=["runs"])
@@ -38,6 +43,50 @@ async def get_run(
     run = await _load_run(db, run_id)
     await require_engagement_read(db, run.engagement_id, context)
     return AgentRunOut.from_run(run)
+
+
+@router.get("/runs/{run_id}/messages", response_model=list[AgentMessageOut])
+async def get_run_messages(
+    run_id: uuid.UUID,
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> list[AgentMessageOut]:
+    """Return the persisted prompt/assistant/tool transcript for one run."""
+
+    run = await _load_run(db, run_id)
+    await require_engagement_read(db, run.engagement_id, context)
+    messages = list(
+        (
+            await db.execute(
+                select(AgentMessage)
+                .where(AgentMessage.run_id == run_id)
+                .order_by(AgentMessage.id.asc())
+            )
+        ).scalars()
+    )
+    return [AgentMessageOut.from_message(message) for message in messages]
+
+
+@router.get("/runs/{run_id}/tool-calls", response_model=list[ToolCallOut])
+async def get_run_tool_calls(
+    run_id: uuid.UUID,
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> list[ToolCallOut]:
+    """Return persisted tool invocations for one run in execution order."""
+
+    run = await _load_run(db, run_id)
+    await require_engagement_read(db, run.engagement_id, context)
+    calls = list(
+        (
+            await db.execute(
+                select(ToolCall)
+                .where(ToolCall.run_id == run_id)
+                .order_by(ToolCall.started_at.asc())
+            )
+        ).scalars()
+    )
+    return [ToolCallOut.from_tool_call(call) for call in calls]
 
 
 @router.post("/runs/{run_id}/cancel", response_model=AgentRunOut)

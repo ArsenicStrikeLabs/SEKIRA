@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
+import socket
 import uuid
 from typing import Any
 from urllib.parse import urlparse
@@ -24,13 +27,14 @@ from sekira.llm_runtime import (
 )
 from sekira.models import LlmCall, LlmProfile, SecretRef
 from sekira.secrets import SecretStore, SecretStoreError, parse_secret_ref, profile_secret_ref
+from sekira.validation import ensure_json_safe, ensure_no_nul
 
 MAX_PROFILE_NAME_LENGTH = 128
 MAX_FALLBACK_MODELS = 10
 
 
 def validate_profile_name(value: str) -> str:
-    normalized = value.strip()
+    normalized = ensure_no_nul(value, "profile name").strip()
     if not normalized:
         raise AppError("validation_error", "profile name must not be empty", status_code=422)
     if len(normalized) > MAX_PROFILE_NAME_LENGTH:
@@ -43,8 +47,9 @@ def validate_profile_name(value: str) -> str:
 
 
 def validate_model(value: str) -> str:
+    ensure_no_nul(value, "model")
     try:
-        return parse_model_ref(value).raw
+        return parse_model_ref(value.strip()).raw
     except ValueError as exc:
         raise AppError("validation_error", str(exc), status_code=422) from exc
 
@@ -87,23 +92,100 @@ def validate_roles(values: list[str] | list[AgentRole]) -> list[str]:
     return sorted(normalized)
 
 
-def validate_base_url(value: str | None) -> str | None:
+async def validate_base_url(value: str | None, *, allow_private: bool = False) -> str | None:
+    """Validate an optional provider base URL and reject SSRF-prone targets.
+
+    Literal and DNS-resolved addresses are checked so loopback, private,
+    link-local/metadata, multicast, and reserved ranges are refused unless the
+    deployment explicitly opts into private endpoints for local model servers.
+    """
+
     if value is None:
         return None
-    stripped = value.strip()
+    stripped = ensure_no_nul(value, "base_url").strip()
     if not stripped:
         return None
-    parsed = urlparse(stripped)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    if any(character.isspace() for character in stripped):
+        raise AppError("validation_error", "base_url must be an http(s) URL", status_code=422)
+    # urlparse/parsed.port raise ValueError for malformed IPv6, non-numeric
+    # ports, and out-of-range ports; translate those into 422 responses.
+    try:
+        parsed = urlparse(stripped)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError as exc:
+        raise AppError(
+            "validation_error",
+            "base_url is malformed",
+            status_code=422,
+        ) from exc
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or not host:
         raise AppError(
             "validation_error",
             "base_url must be an http(s) URL",
             status_code=422,
         )
+    if port is not None and not 1 <= port <= 65535:
+        raise AppError(
+            "validation_error",
+            "base_url port is invalid",
+            status_code=422,
+        )
+    addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    try:
+        addresses.append(ipaddress.ip_address(host))
+    except ValueError:
+        # Resolve once at save time so hostnames pointing at metadata/private
+        # networks are rejected just like literal IPs.
+        loop = asyncio.get_running_loop()
+        try:
+            infos = await loop.getaddrinfo(
+                host,
+                port or (443 if parsed.scheme == "https" else 80),
+                type=socket.SOCK_STREAM,
+            )
+        except OSError as exc:
+            raise AppError(
+                "validation_error",
+                "base_url host could not be resolved",
+                status_code=422,
+            ) from exc
+        for info in infos:
+            try:
+                addresses.append(ipaddress.ip_address(info[4][0]))
+            except ValueError:
+                continue
+    if not addresses:
+        raise AppError(
+            "validation_error",
+            "base_url host could not be resolved",
+            status_code=422,
+        )
+    for address in addresses:
+        # Link-local (including cloud metadata 169.254.169.254), multicast,
+        # unspecified, and reserved addresses are never valid provider targets.
+        if (
+            address.is_link_local
+            or address.is_multicast
+            or address.is_unspecified
+            or address.is_reserved
+        ):
+            raise AppError(
+                "validation_error",
+                "base_url must not target link-local, metadata, or reserved addresses",
+                status_code=422,
+            )
+        if not allow_private and (address.is_loopback or address.is_private):
+            raise AppError(
+                "validation_error",
+                "base_url must not target loopback or private network addresses",
+                status_code=422,
+            )
     return stripped
 
 
 def validate_params(raw: dict[str, Any] | None) -> dict[str, Any]:
+    ensure_json_safe(raw or {}, "params")
     try:
         return LLMGenerationParams.model_validate(raw or {}).model_dump()
     except Exception as exc:
@@ -196,16 +278,19 @@ async def create_profile(
     roles: list[str] | list[AgentRole] | None = None,
     is_default: bool = False,
     engagement_id: uuid.UUID | None = None,
+    allow_private_base_urls: bool = False,
 ) -> LlmProfile:
     """Create a profile, storing any write-only API key in OpenBao."""
 
     normalized_name = validate_profile_name(name)
     normalized_model = validate_model(model)
-    normalized_base_url = validate_base_url(base_url)
+    normalized_base_url = await validate_base_url(base_url, allow_private=allow_private_base_urls)
     normalized_params = validate_params(params)
     normalized_fallback = validate_fallback(fallback or [])
     normalized_roles = validate_roles(roles or [])
 
+    if isinstance(api_key, str):
+        ensure_no_nul(api_key, "api_key")
     raw_key = api_key.strip() if isinstance(api_key, str) else None
     if raw_key is not None and not raw_key:
         raw_key = None
@@ -295,6 +380,7 @@ async def update_profile(
     fallback: list[str] | None = None,
     roles: list[str] | list[AgentRole] | None = None,
     is_default: bool | None = None,
+    allow_private_base_urls: bool = False,
 ) -> LlmProfile:
     """Apply partial profile updates while keeping secrets write-only."""
 
@@ -304,12 +390,14 @@ async def update_profile(
             "provide either api_key or api_key_ref, not both",
             status_code=422,
         )
+    if api_key is not None:
+        ensure_no_nul(api_key, "api_key")
     if name is not None:
         profile.name = validate_profile_name(name)
     if model is not None:
         profile.model = validate_model(model)
     if base_url_provided:
-        profile.base_url = validate_base_url(base_url)
+        profile.base_url = await validate_base_url(base_url, allow_private=allow_private_base_urls)
     if params is not None:
         profile.params = validate_params(params)
     if fallback is not None:

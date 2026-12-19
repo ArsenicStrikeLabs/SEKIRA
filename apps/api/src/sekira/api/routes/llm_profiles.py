@@ -116,6 +116,7 @@ async def post_llm_profile(
         roles=list(payload.roles),
         is_default=payload.is_default,
         engagement_id=payload.engagement_id,
+        allow_private_base_urls=request.app.state.settings.llm_allow_private_base_urls,
     )
     await write_audit_log(
         db,
@@ -179,6 +180,7 @@ async def patch_llm_profile(
         fallback=payload.fallback,
         roles=list(payload.roles) if payload.roles is not None else None,
         is_default=payload.is_default,
+        allow_private_base_urls=request.app.state.settings.llm_allow_private_base_urls,
     )
     await write_audit_log(
         db,

@@ -33,7 +33,9 @@ def _redact_match(match: re.Match[str]) -> str:
 def sanitize_error_text(value: str, *, limit: int = 500) -> str:
     """Return a bounded error string with obvious credential values masked."""
 
-    sanitized = value.strip()
+    # NUL bytes are not storable in PostgreSQL TEXT columns; provider error
+    # strings are untrusted input, so strip them before logging/persisting.
+    sanitized = value.replace("\x00", "").strip()
     for pattern in _SECRET_PATTERNS:
         sanitized = pattern.sub(_redact_match, sanitized)
     return sanitized[:limit]
@@ -59,6 +61,7 @@ class LLMRequest:
     timeout_s: float = 90.0
     base_url: str | None = None
     api_key: str | None = None
+    include_stream_usage: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,9 +82,18 @@ class LLMResponse:
 class LLMProviderError(RuntimeError):
     """Provider call failure with a normalized status for ``llm_calls``."""
 
-    def __init__(self, message: str, *, status: str = "error") -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: str = "error",
+        retry_without_stream_usage: bool = False,
+    ) -> None:
         super().__init__(message)
         self.status = "timeout" if status == "timeout" else "error"
+        # Signals the runtime to retry once without stream_options so the
+        # retry is persisted as its own llm_calls attempt.
+        self.retry_without_stream_usage = retry_without_stream_usage
 
 
 class LLMGateway(Protocol):
@@ -171,8 +183,9 @@ class LiteLLMGateway:
             "temperature": request.temperature,
             "max_tokens": request.max_tokens,
             "stream": True,
-            "stream_options": {"include_usage": True},
         }
+        if request.include_stream_usage:
+            kwargs["stream_options"] = {"include_usage": True}
         if request.top_p is not None:
             kwargs["top_p"] = request.top_p
         if request.base_url:
@@ -186,13 +199,16 @@ class LiteLLMGateway:
                 try:
                     stream = await litellm.acompletion(**kwargs)
                 except Exception as exc:
-                    # Some OpenAI-compatible servers reject stream_options.
-                    # Retry once without usage options before surfacing failure.
-                    if "stream_options" in str(exc).lower() or "include_usage" in str(exc).lower():
-                        kwargs.pop("stream_options", None)
-                        stream = await litellm.acompletion(**kwargs)
-                    else:
-                        raise
+                    # Surface the compatibility case to the runtime so it can
+                    # retry without stream_options and record both attempts.
+                    if request.include_stream_usage and (
+                        "stream_options" in str(exc).lower() or "include_usage" in str(exc).lower()
+                    ):
+                        raise LLMProviderError(
+                            sanitize_error_text(str(exc)),
+                            retry_without_stream_usage=True,
+                        ) from exc
+                    raise
                 pieces: list[str] = []
                 first_token_ms: int | None = None
                 usage: Any = None

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import math
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sekira_core.model_ref import parse_model_ref
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,8 +24,16 @@ from sekira.llm import (
     sanitize_error_text,
 )
 from sekira.logs import write_log
-from sekira.models import LlmCall, LlmProfile, MetricDaily
+from sekira.models import LlmCall, LlmProfile, MetricDaily, TargetAsset
 from sekira.secrets import SecretStore, SecretStoreError
+
+# Hard upper bounds for per-run budgets. These mirror the API schema limits
+# and prevent callers from requesting effectively unbounded runs.
+MAX_BUDGET_ITERATIONS = 100
+MAX_BUDGET_TOKENS = 1_000_000
+MAX_BUDGET_COST_USD = 1_000.0
+MAX_BUDGET_TOOL_CALLS = 1_000
+MAX_BUDGET_DURATION_SECONDS = 86_400
 
 
 class LLMGenerationParams(BaseModel):
@@ -61,32 +72,47 @@ class RunBudget:
         data = raw or {}
         base = defaults or cls()
 
-        def _int(name: str, default: int) -> int:
+        def _int(name: str, default: int, maximum: int) -> int:
             value = data.get(name, default)
-            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value <= 0
+                or value > maximum
+            ):
                 raise AppError(
                     "validation_error",
-                    f"budget.{name} must be a positive integer",
+                    f"budget.{name} must be an integer between 1 and {maximum}",
                     status_code=422,
                 )
             return int(value)
 
-        def _float(name: str, default: float) -> float:
+        def _float(name: str, default: float, maximum: float) -> float:
             value = data.get(name, default)
-            if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int | float)
+                or not math.isfinite(value)
+                or value <= 0
+                or value > maximum
+            ):
                 raise AppError(
                     "validation_error",
-                    f"budget.{name} must be a positive number",
+                    f"budget.{name} must be between 0 and {maximum}",
                     status_code=422,
                 )
             return float(value)
 
         return cls(
-            max_iterations=_int("max_iterations", base.max_iterations),
-            max_tokens=_int("max_tokens", base.max_tokens),
-            max_cost_usd=_float("max_cost_usd", base.max_cost_usd),
-            max_tool_calls=_int("max_tool_calls", base.max_tool_calls),
-            max_duration_seconds=_int("max_duration_seconds", base.max_duration_seconds),
+            max_iterations=_int("max_iterations", base.max_iterations, MAX_BUDGET_ITERATIONS),
+            max_tokens=_int("max_tokens", base.max_tokens, MAX_BUDGET_TOKENS),
+            max_cost_usd=_float("max_cost_usd", base.max_cost_usd, MAX_BUDGET_COST_USD),
+            max_tool_calls=_int("max_tool_calls", base.max_tool_calls, MAX_BUDGET_TOOL_CALLS),
+            max_duration_seconds=_int(
+                "max_duration_seconds",
+                base.max_duration_seconds,
+                MAX_BUDGET_DURATION_SECONDS,
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -137,6 +163,7 @@ class BudgetGuard:
     budget: RunBudget
     usage: RunUsage = field(default_factory=RunUsage)
     started_at: float = field(default_factory=time.monotonic)
+    last_overrun: str | None = None
 
     def sync_duration(self) -> None:
         self.usage.duration_ms = int((time.monotonic() - self.started_at) * 1000)
@@ -158,6 +185,14 @@ class BudgetGuard:
         if self.usage.cost_usd >= self.budget.max_cost_usd:
             raise BudgetExhausted("max_cost_usd")
 
+    def max_tokens_for_request(self, configured: int) -> int:
+        """Cap the per-request ``max_tokens`` to the remaining token budget."""
+
+        remaining = self.budget.max_tokens - self.usage.total_tokens
+        if remaining <= 0:
+            raise BudgetExhausted("max_tokens")
+        return max(1, min(configured, remaining))
+
     def before_tool_call(self) -> None:
         self._check_duration()
         if self.usage.tool_calls >= self.budget.max_tool_calls:
@@ -171,11 +206,35 @@ class BudgetGuard:
         cache_tokens: int,
         cost_usd: float,
     ) -> None:
+        """Record usage but hard-clamp run counters to the configured budget.
+
+        Provider responses can exceed requested limits (or be misreported).
+        The run usage remains bounded while the actual provider result is still
+        preserved in ``llm_calls`` for auditing.
+        """
+
         self.usage.llm_calls += 1
-        self.usage.request_tokens += max(0, request_tokens)
-        self.usage.response_tokens += max(0, response_tokens)
+        remaining_tokens = max(
+            0,
+            self.budget.max_tokens - (self.usage.request_tokens + self.usage.response_tokens),
+        )
+        requested = max(0, request_tokens) + max(0, response_tokens)
+        if requested > remaining_tokens:
+            self.last_overrun = "max_tokens"
+        if requested <= remaining_tokens:
+            self.usage.request_tokens += max(0, request_tokens)
+            self.usage.response_tokens += max(0, response_tokens)
+        else:
+            # Consume the remaining allowance proportionally without exceeding
+            # either side of the token budget.
+            self.usage.response_tokens += min(remaining_tokens, max(0, response_tokens))
+            leftover = remaining_tokens - min(remaining_tokens, max(0, response_tokens))
+            self.usage.request_tokens += min(leftover, max(0, request_tokens))
         self.usage.cache_tokens += max(0, cache_tokens)
-        self.usage.cost_usd += max(0.0, cost_usd)
+        remaining_cost = max(0.0, self.budget.max_cost_usd - self.usage.cost_usd)
+        if cost_usd > remaining_cost:
+            self.last_overrun = self.last_overrun or "max_cost_usd"
+        self.usage.cost_usd += min(max(0.0, cost_usd), remaining_cost)
         self.sync_duration()
 
     def record_tool_call(self) -> None:
@@ -262,9 +321,25 @@ async def _upsert_metrics_daily(
         "cost_usd": call.cost_usd,
     }
     if values["day"] is None:
-        from datetime import UTC, datetime
-
         values["day"] = datetime.now(UTC).date()
+    # Coverage columns are a same-day snapshot of assets in scope/tested, so a
+    # rollup row is never left at zero after activity against an engagement.
+    if context.engagement_id is not None:
+        asset_conditions = [TargetAsset.engagement_id == context.engagement_id]
+        if context.company_id is not None:
+            asset_conditions.append(TargetAsset.company_id == context.company_id)
+        scope_count = (
+            await db.execute(select(func.count(TargetAsset.id)).where(*asset_conditions))
+        ).scalar_one()
+        tested_count = (
+            await db.execute(
+                select(func.count(TargetAsset.id)).where(
+                    *asset_conditions, TargetAsset.tested_at.is_not(None)
+                )
+            )
+        ).scalar_one()
+        values["assets_in_scope"] = int(scope_count or 0)
+        values["assets_tested"] = int(tested_count or 0)
     statement = pg_insert(MetricDaily).values(**values)
     statement = statement.on_conflict_do_update(
         constraint="uq_metrics_daily_dimensions",
@@ -273,6 +348,8 @@ async def _upsert_metrics_daily(
             "input_tokens": MetricDaily.input_tokens + statement.excluded.input_tokens,
             "output_tokens": MetricDaily.output_tokens + statement.excluded.output_tokens,
             "cost_usd": MetricDaily.cost_usd + statement.excluded.cost_usd,
+            "assets_in_scope": statement.excluded.assets_in_scope,
+            "assets_tested": statement.excluded.assets_tested,
         },
     )
     await db.execute(statement)
@@ -339,46 +416,22 @@ async def complete_with_fallback(
     """Call a profile's primary model then fallbacks, recording every attempt."""
 
     params = parse_profile_params(profile.params)
-    max_tokens = max_tokens_override or params.max_tokens
     fallback_models = list(profile.fallback or []) if use_fallback else []
-    email_models = [profile.model, *fallback_models]
+    model_entries = [profile.model, *fallback_models]
     try:
         primary_ref = parse_model_ref(profile.model)
     except ValueError as exc:
         raise LLMProviderError(str(exc)) from exc
 
-    # Resolve the secret once; a missing secret is itself a recorded failure.
-    try:
-        api_key = await resolve_profile_api_key(profile, secret_store)
-    except LLMProviderError as exc:
-        await record_llm_call(
-            db,
-            context=context,
-            profile=profile,
-            role=role,
-            model=primary_ref.raw,
-            provider=primary_ref.provider,
-            status="error",
-            error=str(exc),
-            attempt=1,
-        )
-        await write_log(
-            db,
-            engagement_id=context.engagement_id,
-            run_id=context.run_id,
-            source="llm",
-            level="error",
-            message="LLM API key resolution failed",
-            attrs={
-                "profile_id": str(profile.id),
-                "role": role,
-                "error": sanitize_error_text(str(exc)),
-            },
-        )
-        raise
-
+    # Secret resolution is lazy and provider-scoped: a missing primary secret
+    # must not prevent a keyless fallback (e.g. local Ollama) from being tried.
+    api_key: str | None = None
+    api_key_loaded = False
+    api_key_error: str | None = None
     last_error = "no model attempts configured"
-    for index, model in enumerate(email_models):
+
+    for index, model in enumerate(model_entries):
+        is_fallback = index > 0
         if budget is not None:
             budget.before_llm_attempt()
         try:
@@ -394,163 +447,233 @@ async def complete_with_fallback(
                 provider="unknown",
                 status="error",
                 error=last_error,
-                is_fallback=index > 0,
+                is_fallback=is_fallback,
                 attempt=index + 1,
-            )
-            continue
-        # Never pass the primary provider's secret or custom endpoint to a
-        # fallback on a different provider; LiteLLM can use that provider's
-        # own environment credentials instead.
-        same_provider_as_primary = model_ref.provider == primary_ref.provider
-        request = LLMRequest(
-            model=model_ref.raw,
-            provider=model_ref.provider,
-            messages=tuple(messages),
-            role=role,
-            temperature=params.temperature,
-            max_tokens=max_tokens,
-            top_p=params.top_p,
-            timeout_s=params.timeout_s,
-            base_url=profile.base_url if same_provider_as_primary else None,
-            api_key=api_key if same_provider_as_primary else None,
-        )
-        started = time.perf_counter()
-        try:
-            response = await gateway.complete(request)
-        except LLMProviderError as exc:
-            latency_ms = int((time.perf_counter() - started) * 1000)
-            last_error = sanitize_error_text(str(exc))
-            await record_llm_call(
-                db,
-                context=context,
-                profile=profile,
-                role=role,
-                model=model_ref.raw,
-                provider=model_ref.provider,
-                status=exc.status,
-                latency_ms=latency_ms,
-                error=last_error,
-                is_fallback=index > 0,
-                attempt=index + 1,
-            )
-            if budget is not None:
-                budget.record_llm_attempt(
-                    request_tokens=0, response_tokens=0, cache_tokens=0, cost_usd=0.0
-                )
-            await write_log(
-                db,
-                engagement_id=context.engagement_id,
-                run_id=context.run_id,
-                source="llm",
-                level="warning",
-                message="LLM provider attempt failed",
-                attrs={
-                    "model": model_ref.raw,
-                    "role": role,
-                    "status": exc.status,
-                    "error": last_error,
-                    "attempt": index + 1,
-                    "is_fallback": index > 0,
-                },
-            )
-            continue
-        except Exception as exc:
-            latency_ms = int((time.perf_counter() - started) * 1000)
-            last_error = sanitize_error_text(str(exc))
-            await record_llm_call(
-                db,
-                context=context,
-                profile=profile,
-                role=role,
-                model=model_ref.raw,
-                provider=model_ref.provider,
-                status="error",
-                latency_ms=latency_ms,
-                error=last_error,
-                is_fallback=index > 0,
-                attempt=index + 1,
-            )
-            if budget is not None:
-                budget.record_llm_attempt(
-                    request_tokens=0, response_tokens=0, cache_tokens=0, cost_usd=0.0
-                )
-            await write_log(
-                db,
-                engagement_id=context.engagement_id,
-                run_id=context.run_id,
-                source="llm",
-                level="warning",
-                message="LLM provider attempt failed",
-                attrs={
-                    "model": model_ref.raw,
-                    "role": role,
-                    "status": "error",
-                    "error": last_error,
-                    "attempt": index + 1,
-                    "is_fallback": index > 0,
-                },
             )
             continue
 
-        success_call = await record_llm_call(
-            db,
-            context=context,
-            profile=profile,
-            role=role,
-            model=response.model,
-            provider=response.provider,
-            status="success",
-            request_tokens=response.request_tokens,
-            response_tokens=response.response_tokens,
-            cache_tokens=response.cache_tokens,
-            cost_usd=response.cost_usd,
-            latency_ms=response.latency_ms,
-            first_token_ms=response.first_token_ms,
-            is_fallback=index > 0,
-            attempt=index + 1,
+        same_provider_as_primary = model_ref.provider == primary_ref.provider
+        attempt_api_key: str | None = None
+        if same_provider_as_primary and profile.api_key_ref:
+            if not api_key_loaded:
+                try:
+                    api_key = await resolve_profile_api_key(profile, secret_store)
+                    api_key_loaded = True
+                except LLMProviderError as exc:
+                    api_key_error = sanitize_error_text(str(exc))
+            if not api_key_loaded:
+                last_error = api_key_error or "API key could not be resolved"
+                await record_llm_call(
+                    db,
+                    context=context,
+                    profile=profile,
+                    role=role,
+                    model=model_ref.raw,
+                    provider=model_ref.provider,
+                    status="error",
+                    error=last_error,
+                    is_fallback=is_fallback,
+                    attempt=index + 1,
+                )
+                if budget is not None:
+                    budget.record_llm_attempt(
+                        request_tokens=0, response_tokens=0, cache_tokens=0, cost_usd=0.0
+                    )
+                await write_log(
+                    db,
+                    engagement_id=context.engagement_id,
+                    run_id=context.run_id,
+                    source="llm",
+                    level="error",
+                    message="LLM API key resolution failed",
+                    attrs={
+                        "profile_id": str(profile.id),
+                        "role": role,
+                        "model": model_ref.raw,
+                        "error": last_error,
+                    },
+                )
+                continue
+            attempt_api_key = api_key
+
+        configured_max_tokens = max_tokens_override or params.max_tokens
+        max_tokens = (
+            budget.max_tokens_for_request(configured_max_tokens)
+            if budget is not None
+            else configured_max_tokens
         )
-        if budget is not None:
-            budget.record_llm_attempt(
+        attempt_number = index + 1
+        retried_stream_usage = False
+        while True:
+            request = LLMRequest(
+                model=model_ref.raw,
+                provider=model_ref.provider,
+                messages=tuple(messages),
+                role=role,
+                temperature=params.temperature,
+                max_tokens=max_tokens,
+                top_p=params.top_p,
+                timeout_s=params.timeout_s,
+                base_url=profile.base_url if same_provider_as_primary else None,
+                api_key=attempt_api_key if same_provider_as_primary else None,
+                include_stream_usage=not retried_stream_usage,
+            )
+            started = time.perf_counter()
+            try:
+                response = await gateway.complete(request)
+            except LLMProviderError as exc:
+                latency_ms = int((time.perf_counter() - started) * 1000)
+                last_error = sanitize_error_text(str(exc))
+                await record_llm_call(
+                    db,
+                    context=context,
+                    profile=profile,
+                    role=role,
+                    model=model_ref.raw,
+                    provider=model_ref.provider,
+                    status=exc.status,
+                    latency_ms=latency_ms,
+                    error=last_error,
+                    is_fallback=is_fallback,
+                    attempt=attempt_number,
+                )
+                if budget is not None:
+                    budget.record_llm_attempt(
+                        request_tokens=0, response_tokens=0, cache_tokens=0, cost_usd=0.0
+                    )
+                await write_log(
+                    db,
+                    engagement_id=context.engagement_id,
+                    run_id=context.run_id,
+                    source="llm",
+                    level="warning",
+                    message="LLM provider attempt failed",
+                    attrs={
+                        "model": model_ref.raw,
+                        "role": role,
+                        "status": exc.status,
+                        "error": last_error,
+                        "attempt": attempt_number,
+                        "is_fallback": is_fallback,
+                    },
+                )
+                # The stream_options compatibility retry is recorded as its
+                # own attempt so llm_calls and retry statistics stay truthful.
+                if exc.retry_without_stream_usage and not retried_stream_usage:
+                    retried_stream_usage = True
+                    attempt_number += 1
+                    continue
+                break
+            except Exception as exc:
+                latency_ms = int((time.perf_counter() - started) * 1000)
+                last_error = sanitize_error_text(str(exc))
+                await record_llm_call(
+                    db,
+                    context=context,
+                    profile=profile,
+                    role=role,
+                    model=model_ref.raw,
+                    provider=model_ref.provider,
+                    status="error",
+                    latency_ms=latency_ms,
+                    error=last_error,
+                    is_fallback=is_fallback,
+                    attempt=attempt_number,
+                )
+                if budget is not None:
+                    budget.record_llm_attempt(
+                        request_tokens=0, response_tokens=0, cache_tokens=0, cost_usd=0.0
+                    )
+                await write_log(
+                    db,
+                    engagement_id=context.engagement_id,
+                    run_id=context.run_id,
+                    source="llm",
+                    level="warning",
+                    message="LLM provider attempt failed",
+                    attrs={
+                        "model": model_ref.raw,
+                        "role": role,
+                        "status": "error",
+                        "error": last_error,
+                        "attempt": attempt_number,
+                        "is_fallback": is_fallback,
+                    },
+                )
+                break
+
+            overrun: str | None = None
+            if budget is not None:
+                actual_tokens = budget.usage.total_tokens + (
+                    max(0, response.request_tokens) + max(0, response.response_tokens)
+                )
+                if actual_tokens > budget.budget.max_tokens:
+                    overrun = "max_tokens"
+                elif (
+                    budget.usage.cost_usd + max(0.0, response.cost_usd) > budget.budget.max_cost_usd
+                ):
+                    overrun = "max_cost_usd"
+            success_call = await record_llm_call(
+                db,
+                context=context,
+                profile=profile,
+                role=role,
+                model=response.model,
+                provider=response.provider,
+                status="budget_exhausted" if overrun else "success",
                 request_tokens=response.request_tokens,
                 response_tokens=response.response_tokens,
                 cache_tokens=response.cache_tokens,
                 cost_usd=response.cost_usd,
+                latency_ms=response.latency_ms,
+                first_token_ms=response.first_token_ms,
+                is_fallback=is_fallback,
+                attempt=attempt_number,
             )
-        await write_log(
-            db,
-            engagement_id=context.engagement_id,
-            run_id=context.run_id,
-            source="llm",
-            level="info",
-            message="LLM call completed",
-            attrs={
-                "model": response.model,
-                "provider": response.provider,
-                "role": role,
-                "status": "success",
-                "request_tokens": response.request_tokens,
-                "response_tokens": response.response_tokens,
-                "cache_tokens": response.cache_tokens,
-                "cost_usd": round(response.cost_usd, 8),
-                "latency_ms": response.latency_ms,
-                "first_token_ms": response.first_token_ms,
-                "attempt": index + 1,
-                "is_fallback": index > 0,
-            },
-        )
-        return LLMCompletion(
-            content=response.content,
-            model=response.model,
-            provider=response.provider,
-            request_tokens=response.request_tokens,
-            response_tokens=response.response_tokens,
-            cache_tokens=response.cache_tokens,
-            cost_usd=response.cost_usd,
-            latency_ms=response.latency_ms,
-            first_token_ms=response.first_token_ms,
-            role=role,
-            attempts=index + 1,
-            call_id=success_call.id,
-        )
+            if budget is not None:
+                budget.record_llm_attempt(
+                    request_tokens=response.request_tokens,
+                    response_tokens=response.response_tokens,
+                    cache_tokens=response.cache_tokens,
+                    cost_usd=response.cost_usd,
+                )
+            await write_log(
+                db,
+                engagement_id=context.engagement_id,
+                run_id=context.run_id,
+                source="llm",
+                level="warning" if overrun else "info",
+                message=("LLM call exceeded budget" if overrun else "LLM call completed"),
+                attrs={
+                    "model": response.model,
+                    "provider": response.provider,
+                    "role": role,
+                    "status": "budget_exhausted" if overrun else "success",
+                    "request_tokens": response.request_tokens,
+                    "response_tokens": response.response_tokens,
+                    "cache_tokens": response.cache_tokens,
+                    "cost_usd": round(response.cost_usd, 8),
+                    "latency_ms": response.latency_ms,
+                    "first_token_ms": response.first_token_ms,
+                    "attempt": attempt_number,
+                    "is_fallback": is_fallback,
+                },
+            )
+            if overrun is not None:
+                raise BudgetExhausted(overrun)
+            return LLMCompletion(
+                content=response.content,
+                model=response.model,
+                provider=response.provider,
+                request_tokens=response.request_tokens,
+                response_tokens=response.response_tokens,
+                cache_tokens=response.cache_tokens,
+                cost_usd=response.cost_usd,
+                latency_ms=response.latency_ms,
+                first_token_ms=response.first_token_ms,
+                role=role,
+                attempts=attempt_number,
+                call_id=success_call.id,
+            )
 
     raise LLMProviderError(f"all LLM attempts failed: {last_error}")

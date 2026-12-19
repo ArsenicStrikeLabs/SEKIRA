@@ -10,6 +10,7 @@ from typing import Any
 from sekira_core.catalog import load_attack_catalog
 from sekira_core.domain import (
     ACTIVE_RUN_STATUSES,
+    EngagementStatus,
     ObjectiveStatus,
     RiskLevel,
     RunStatus,
@@ -17,6 +18,7 @@ from sekira_core.domain import (
 from sekira_core.events import EventType
 from sekira_core.killchain import KillChainStage, definition_for_stage
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sekira.agent.runtime import default_run_budget
@@ -27,10 +29,32 @@ from sekira.errors import AppError
 from sekira.events.service import publish_event
 from sekira.llm_runtime import RunBudget
 from sekira.logs import write_log
-from sekira.models import AgentRun, Company, Objective
+from sekira.models import (
+    AgentRun,
+    Company,
+    Engagement,
+    EngagementMember,
+    Objective,
+    ScopeRule,
+    TargetAsset,
+)
+from sekira.validation import ensure_no_nul, normalize_utc_datetime
 
 MAX_TITLE_LENGTH = 500
 MAX_DESCRIPTION_LENGTH = 8_000
+MAX_STRING_LIST_ITEMS = 50
+MAX_STRING_LIST_ITEM_LENGTH = 2_000
+TERMINAL_OBJECTIVE_STATUSES = frozenset(
+    {
+        ObjectiveStatus.ACHIEVED.value,
+        ObjectiveStatus.PARTIALLY_ACHIEVED.value,
+        ObjectiveStatus.NOT_ACHIEVED.value,
+        ObjectiveStatus.CANCELLED.value,
+    }
+)
+EXECUTABLE_OBJECTIVE_STATUSES = frozenset(
+    {ObjectiveStatus.DRAFT.value, ObjectiveStatus.ACTIVE.value}
+)
 
 
 def _validate_objective_status(value: str) -> str:
@@ -54,6 +78,12 @@ def _validate_risk(value: str) -> str:
 def _validate_string_list(values: list[str], field: str) -> list[str]:
     if not isinstance(values, list):
         raise AppError("validation_error", f"{field} must be a list", status_code=422)
+    if len(values) > MAX_STRING_LIST_ITEMS:
+        raise AppError(
+            "validation_error",
+            f"{field} must contain at most {MAX_STRING_LIST_ITEMS} items",
+            status_code=422,
+        )
     normalized: list[str] = []
     for item in values:
         if not isinstance(item, str) or not item.strip():
@@ -62,7 +92,15 @@ def _validate_string_list(values: list[str], field: str) -> list[str]:
                 f"{field} entries must be non-empty strings",
                 status_code=422,
             )
-        normalized.append(item.strip()[:2_000])
+        clean_item = ensure_no_nul(item, field).strip()
+        # Reject oversized entries instead of silently truncating audit data.
+        if len(clean_item) > MAX_STRING_LIST_ITEM_LENGTH:
+            raise AppError(
+                "validation_error",
+                f"{field} entries must be at most {MAX_STRING_LIST_ITEM_LENGTH} characters",
+                status_code=422,
+            )
+        normalized.append(clean_item)
     try:
         json.dumps(normalized, allow_nan=False)
     except (TypeError, ValueError) as exc:
@@ -95,7 +133,9 @@ def validate_stage_and_tactic(
             f"attack_tactic must be {tactic} for stage {stage.value}",
             status_code=422,
         )
-    technique = attack_technique.strip() if attack_technique else None
+    technique = (
+        ensure_no_nul(attack_technique, "attack_technique").strip() if attack_technique else None
+    )
     if technique is not None:
         catalog = load_attack_catalog()
         valid = any(
@@ -124,6 +164,156 @@ async def _validate_company(
     ).scalar_one_or_none()
     if exists is None:
         raise AppError("not_found", "company not found in this engagement", status_code=404)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _ensure_engagement_period(engagement: Engagement, *, now: datetime) -> None:
+    """Reject activities outside an engagement's authorized period."""
+
+    starts_at = normalize_utc_datetime(engagement.starts_at, "starts_at")
+    ends_at = normalize_utc_datetime(engagement.ends_at, "ends_at")
+    if starts_at is not None and now < starts_at:
+        raise AppError(
+            "conflict",
+            "engagement has not started yet",
+            status_code=409,
+        )
+    if ends_at is not None and now > ends_at:
+        raise AppError(
+            "conflict",
+            "engagement period has ended",
+            status_code=409,
+        )
+
+
+async def _engagement_for_activity(db: AsyncSession, engagement_id: uuid.UUID) -> Engagement:
+    engagement = await db.get(Engagement, engagement_id)
+    if engagement is None:
+        raise AppError("not_found", "engagement not found", status_code=404)
+    if engagement.status not in {
+        EngagementStatus.ACTIVE.value,
+        EngagementStatus.DRAFT.value,
+    }:
+        raise AppError(
+            "conflict",
+            "engagement is closed or archived",
+            status_code=409,
+        )
+    _ensure_engagement_period(engagement, now=_now())
+    return engagement
+
+
+async def _ensure_engagement_ready_for_execution(db: AsyncSession, engagement: Engagement) -> None:
+    """Enforce the documented pre-activity engagement prerequisites.
+
+    Before any run is queued the engagement must be active, inside its period,
+    have an owner, and contain at least one company, approved target asset, and
+    allow-list scope rule. This prevents Phase 2 execution tools from ever
+    receiving an empty/ambiguous scope.
+    """
+
+    if engagement.status != EngagementStatus.ACTIVE.value:
+        raise AppError(
+            "conflict",
+            "engagement must be active before executing objectives",
+            status_code=409,
+        )
+    if engagement.starts_at is None or engagement.ends_at is None:
+        raise AppError(
+            "conflict",
+            "engagement must define a start and end period before executing objectives",
+            status_code=409,
+        )
+    if engagement.roe_artifact_id is None:
+        raise AppError(
+            "conflict",
+            "engagement must reference a RoE artifact before executing objectives",
+            status_code=409,
+        )
+    _ensure_engagement_period(engagement, now=_now())
+    owner_id = (
+        await db.execute(
+            select(EngagementMember.user_id).where(
+                EngagementMember.engagement_id == engagement.id,
+                EngagementMember.role == "owner",
+            )
+        )
+    ).first()
+    if owner_id is None:
+        raise AppError(
+            "conflict",
+            "engagement must have an owner before executing objectives",
+            status_code=409,
+        )
+    company_id = (
+        await db.execute(select(Company.id).where(Company.engagement_id == engagement.id).limit(1))
+    ).first()
+    asset_id = (
+        await db.execute(
+            select(TargetAsset.id).where(TargetAsset.engagement_id == engagement.id).limit(1)
+        )
+    ).first()
+    allow_rule_id = (
+        await db.execute(
+            select(ScopeRule.id)
+            .where(
+                ScopeRule.engagement_id == engagement.id,
+                ScopeRule.action == "allow",
+            )
+            .limit(1)
+        )
+    ).first()
+    if company_id is None or asset_id is None or allow_rule_id is None:
+        raise AppError(
+            "conflict",
+            "engagement requires a company, target asset, and allow scope rule "
+            "before executing objectives",
+            status_code=409,
+        )
+
+
+def _resolve_budget_with_engagement_caps(
+    *,
+    engagement: Engagement,
+    settings: Settings,
+    requested: dict[str, Any] | None,
+) -> RunBudget:
+    """Resolve run budget against optional per-engagement caps."""
+
+    defaults = default_run_budget(settings)
+    raw_caps = (engagement.settings or {}).get("budget")
+    if raw_caps is None:
+        caps = defaults
+    else:
+        if not isinstance(raw_caps, dict):
+            raise AppError(
+                "validation_error",
+                "engagement settings.budget must be an object",
+                status_code=422,
+            )
+        caps = RunBudget.from_mapping(raw_caps, defaults=defaults)
+    resolved = RunBudget.from_mapping(requested, defaults=caps)
+    for field_name in (
+        "max_iterations",
+        "max_tokens",
+        "max_cost_usd",
+        "max_tool_calls",
+        "max_duration_seconds",
+    ):
+        if (
+            requested
+            and field_name in requested
+            and getattr(resolved, field_name) > getattr(caps, field_name)
+        ):
+            raise AppError(
+                "validation_error",
+                f"budget.{field_name} exceeds the engagement cap",
+                status_code=422,
+            )
+    return resolved
 
 
 async def publish_objective_updated(
@@ -159,7 +349,8 @@ async def create_objective(
     finding_id: uuid.UUID | None = None,
     c2_session_id: uuid.UUID | None = None,
 ) -> Objective:
-    normalized_title = title.strip()
+    await _engagement_for_activity(db, engagement_id)
+    normalized_title = ensure_no_nul(title, "title").strip()
     if not normalized_title:
         raise AppError("validation_error", "title must not be empty", status_code=422)
     if len(normalized_title) > MAX_TITLE_LENGTH:
@@ -168,11 +359,20 @@ async def create_objective(
             f"title must be at most {MAX_TITLE_LENGTH} characters",
             status_code=422,
         )
-    normalized_description = description.strip() if description else None
+    normalized_description = (
+        ensure_no_nul(description, "description").strip() if description else None
+    )
     if normalized_description and len(normalized_description) > MAX_DESCRIPTION_LENGTH:
         raise AppError(
             "validation_error",
             f"description must be at most {MAX_DESCRIPTION_LENGTH} characters",
+            status_code=422,
+        )
+    normalized_status = _validate_objective_status(status)
+    if normalized_status in TERMINAL_OBJECTIVE_STATUSES:
+        raise AppError(
+            "validation_error",
+            "objectives cannot be created with a terminal status",
             status_code=422,
         )
     stage, tactic, technique = validate_stage_and_tactic(
@@ -183,6 +383,8 @@ async def create_objective(
         id=uuid.uuid4(),
         engagement_id=engagement_id,
         company_id=company_id,
+        # Forward references to findings/c2_sessions (later phases); ownership
+        # validation is added when those tables and their APIs land.
         finding_id=finding_id,
         c2_session_id=c2_session_id,
         title=normalized_title,
@@ -193,7 +395,7 @@ async def create_objective(
         success_criteria=_validate_string_list(success_criteria or [], "success_criteria"),
         constraints=_validate_string_list(constraints or [], "constraints"),
         risk_level=_validate_risk(risk_level),
-        status=_validate_objective_status(status),
+        status=normalized_status,
         created_by=context.user.id,
     )
     db.add(objective)
@@ -220,8 +422,14 @@ async def update_objective(
     company_id: uuid.UUID | None = None,
     company_id_provided: bool = False,
 ) -> Objective:
+    if objective.status in TERMINAL_OBJECTIVE_STATUSES:
+        raise AppError(
+            "conflict",
+            "terminal objectives cannot be modified",
+            status_code=409,
+        )
     if title is not None:
-        normalized_title = title.strip()
+        normalized_title = ensure_no_nul(title, "title").strip()
         if not normalized_title or len(normalized_title) > MAX_TITLE_LENGTH:
             raise AppError(
                 "validation_error",
@@ -230,7 +438,9 @@ async def update_objective(
             )
         objective.title = normalized_title
     if description_provided:
-        normalized_description = description.strip() if description else None
+        normalized_description = (
+            ensure_no_nul(description, "description").strip() if description else None
+        )
         if normalized_description and len(normalized_description) > MAX_DESCRIPTION_LENGTH:
             raise AppError(
                 "validation_error",
@@ -258,7 +468,14 @@ async def update_objective(
     if risk_level is not None:
         objective.risk_level = _validate_risk(risk_level)
     if status is not None:
-        objective.status = _validate_objective_status(status)
+        normalized_status = _validate_objective_status(status)
+        if normalized_status in TERMINAL_OBJECTIVE_STATUSES:
+            raise AppError(
+                "conflict",
+                "terminal objective status must be set through execute or cancel",
+                status_code=409,
+            )
+        objective.status = normalized_status
     if company_id_provided:
         await _validate_company(db, engagement_id=objective.engagement_id, company_id=company_id)
         objective.company_id = company_id
@@ -269,6 +486,12 @@ async def update_objective(
 
 
 async def delete_objective(db: AsyncSession, objective: Objective) -> None:
+    if objective.status in TERMINAL_OBJECTIVE_STATUSES:
+        raise AppError(
+            "conflict",
+            "terminal objectives cannot be deleted",
+            status_code=409,
+        )
     active = (
         await db.execute(
             select(AgentRun.id).where(
@@ -294,10 +517,20 @@ async def create_run_for_objective(
     settings: Settings,
     budget: dict[str, Any] | None = None,
 ) -> AgentRun:
-    """Create a queued run with validated budget defaults."""
+    """Create a queued run after enforcing engagement and objective gates."""
 
-    if objective.status == ObjectiveStatus.CANCELLED.value:
-        raise AppError("conflict", "cancelled objectives cannot be executed", status_code=409)
+    if objective.status in TERMINAL_OBJECTIVE_STATUSES:
+        raise AppError(
+            "conflict",
+            f"{objective.status} objectives cannot be executed",
+            status_code=409,
+        )
+    if objective.status not in EXECUTABLE_OBJECTIVE_STATUSES:
+        raise AppError("conflict", "objective is not executable", status_code=409)
+    engagement = await db.get(Engagement, objective.engagement_id)
+    if engagement is None:
+        raise AppError("not_found", "engagement not found", status_code=404)
+    await _ensure_engagement_ready_for_execution(db, engagement)
     active_run = (
         await db.execute(
             select(AgentRun.id).where(
@@ -309,8 +542,11 @@ async def create_run_for_objective(
     if active_run is not None:
         raise AppError("conflict", "objective already has an active run", status_code=409)
 
-    defaults = default_run_budget(settings)
-    resolved_budget = RunBudget.from_mapping(budget, defaults=defaults)
+    resolved_budget = _resolve_budget_with_engagement_caps(
+        engagement=engagement,
+        settings=settings,
+        requested=budget,
+    )
     if objective.status == ObjectiveStatus.DRAFT.value:
         objective.status = ObjectiveStatus.ACTIVE.value
         await publish_objective_updated(db, objective, progress=0.0)
@@ -325,7 +561,16 @@ async def create_run_for_objective(
         usage={},
     )
     db.add(run)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        # The partial unique index is the final guard against concurrent
+        # execute requests racing past the SELECT above.
+        raise AppError(
+            "conflict",
+            "objective already has an active run",
+            status_code=409,
+        ) from exc
     await write_log(
         db,
         engagement_id=run.engagement_id,
@@ -390,6 +635,14 @@ async def cancel_run_record(
 async def cancel_objective(
     db: AsyncSession, objective: Objective, *, context: AuthContext
 ) -> list[AgentRun]:
+    if objective.status == ObjectiveStatus.CANCELLED.value:
+        return []
+    if objective.status in TERMINAL_OBJECTIVE_STATUSES:
+        raise AppError(
+            "conflict",
+            "terminal objectives cannot be cancelled",
+            status_code=409,
+        )
     objective.status = ObjectiveStatus.CANCELLED.value
     objective.updated_at = datetime.now(UTC)
     await publish_objective_updated(db, objective, progress=0.0)

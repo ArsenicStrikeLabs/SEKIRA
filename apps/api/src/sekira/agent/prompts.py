@@ -6,12 +6,13 @@ import json
 import re
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sekira_core.catalog import load_attack_catalog
 from sekira_core.domain import RiskLevel
 from sekira_core.killchain import definition_for_stage
 
 from sekira.agent.tools import tool_catalog_summary
+from sekira.validation import sanitize_untrusted_text
 
 SYSTEM_POLICY = """\
 You are SEKIRA, an authorized adversary-simulation control-plane agent.
@@ -78,12 +79,23 @@ class PlanStep(BaseModel):
     success_criteria: str | None = Field(default=None, max_length=2_000)
     risk_level: RiskLevel = RiskLevel.MEDIUM
 
+    @field_validator("*", mode="before")
+    @classmethod
+    def _strip_nul(cls, value: Any) -> Any:
+        # LLM output is untrusted and PostgreSQL TEXT/JSONB reject NUL.
+        return sanitize_untrusted_text(value) if isinstance(value, str) else value
+
 
 class Plan(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     summary: str = Field(min_length=1, max_length=2_000)
     steps: list[PlanStep] = Field(min_length=1, max_length=20)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _strip_nul(cls, value: Any) -> Any:
+        return sanitize_untrusted_text(value) if isinstance(value, str) else value
 
 
 class ExecutorDecision(BaseModel):
@@ -93,6 +105,11 @@ class ExecutorDecision(BaseModel):
     tool: str | None = None
     arguments: dict[str, Any] = Field(default_factory=dict)
     final: str | None = None
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _strip_nul(cls, value: Any) -> Any:
+        return sanitize_untrusted_text(value) if isinstance(value, str) else value
 
 
 def extract_json_object(content: str) -> dict[str, Any]:
@@ -118,8 +135,14 @@ def extract_json_object(content: str) -> dict[str, Any]:
     return parsed
 
 
-def validate_plan(plan: Plan) -> Plan:
-    """Reject plans that use unknown stages, mismatched tactics, or techniques."""
+def validate_plan(plan: Plan, *, target_stage: str | None = None) -> Plan:
+    """Reject invalid plans and enforce target, ordering, and approval gates.
+
+    A plan must finish at the objective's target stage. Because approval
+    records are not available in Phase 1, steps requiring critical approval
+    and high/critical risk steps are rejected up front rather than silently
+    auto-approved.
+    """
 
     catalog = load_attack_catalog()
     techniques_by_tactic: dict[str, set[str]] = {}
@@ -141,4 +164,19 @@ def validate_plan(plan: Plan) -> Plan:
             raise ValueError(
                 f"plan technique {step.technique!r} is not in the catalog for {definition.tactic}"
             )
+        if definition.requires_critical_approval:
+            raise ValueError(
+                f"plan stage {step.stage!r} requires critical operator approval "
+                "which is not available in Phase 1"
+            )
+        if step.risk_level in {RiskLevel.HIGH, RiskLevel.CRITICAL}:
+            raise ValueError(
+                f"plan step with risk_level {step.risk_level.value!r} requires "
+                "operator approval which is not available in Phase 1"
+            )
+    if target_stage is not None and plan.steps[-1].stage != target_stage:
+        raise ValueError(
+            f"plan must end at objective target_stage {target_stage!r}, "
+            f"got {plan.steps[-1].stage!r}"
+        )
     return plan
