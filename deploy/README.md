@@ -93,6 +93,14 @@ the volume (never in the repository or environment). It is reachable only on
 the `control` network. For production, back up the volume and keep unseal
 material outside the application host; see `deploy/openbao/openbao.hcl.example`.
 
+Phase 1 LLM profiles store API keys in OpenBao KV v2. Set
+`SEKIRA_OPENBAO_TOKEN` (or mount a file and set
+`SEKIRA_OPENBAO_TOKEN_FILE`) on the `api` and `worker` services with a token
+that can read/write `kv/data/sekira/llm/*`. Keys are written write-only through
+the API and resolved at call time; PostgreSQL only stores the
+`openbao://kv/sekira/llm/<profile-id>` reference. Profiles for local providers
+that need no key can omit the token.
+
 ## Security boundaries in this stack
 
 - `sandbox-runner` is on an `internal: true` network, has no database, Redis,

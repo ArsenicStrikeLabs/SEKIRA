@@ -112,6 +112,9 @@ services:
       SEKIRA_MINIO_ENDPOINT: http://objectstore:8333
       SEKIRA_MINIO_HEALTH_URL: http://objectstore:8333/healthz
       SEKIRA_OPENBAO_ADDR: http://openbao:8200
+      # Optional token for OpenBao KV v2 LLM API key resolution; see deploy/README.md.
+      SEKIRA_OPENBAO_TOKEN: ${SEKIRA_OPENBAO_TOKEN:-}
+      SEKIRA_AGENT_EXECUTION_MODE: worker
       SEKIRA_SESSION_COOKIE_SECURE: ${SEKIRA_SESSION_COOKIE_SECURE:-true}
       SEKIRA_TRUSTED_ORIGINS: ${SEKIRA_TRUSTED_ORIGINS:-https://localhost}
       SEKIRA_FORWARDED_ALLOW_IPS: ${SEKIRA_FORWARDED_ALLOW_IPS:-10.89.20.10}
@@ -164,6 +167,8 @@ services:
       SEKIRA_ENV: ${SEKIRA_ENV:-production}
       SEKIRA_REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
       SEKIRA_DATABASE_URL: postgresql+asyncpg://sekira_app:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-sekira}
+      SEKIRA_OPENBAO_ADDR: http://openbao:8200
+      SEKIRA_OPENBAO_TOKEN: ${SEKIRA_OPENBAO_TOKEN:-}
       SEKIRA_OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
       SEKIRA_LOG_LEVEL: ${SEKIRA_LOG_LEVEL:-INFO}
     depends_on:

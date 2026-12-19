@@ -32,13 +32,13 @@ import { useUiStore } from "@/store/ui";
 interface NavItem {
   label: string;
   icon: LucideIcon;
-  to?: "/";
+  to?: "/" | "/engagements" | "/settings/llm";
   phase: string;
 }
 
 const NAV_ITEMS: NavItem[] = [
   { label: "Overview", icon: LayoutDashboard, to: "/", phase: "Phase 0" },
-  { label: "Engagements", icon: FolderKanban, phase: "Phase 1" },
+  { label: "Engagements", icon: FolderKanban, to: "/engagements", phase: "Phase 1" },
   { label: "Kill Chain", icon: Waypoints, phase: "Phase 4" },
   { label: "Attack Graph", icon: Network, phase: "Phase 4" },
   { label: "Chat & Runs", icon: SquareTerminal, phase: "Phase 3" },
@@ -48,7 +48,7 @@ const NAV_ITEMS: NavItem[] = [
   { label: "Reports", icon: FileText, phase: "Phase 5" },
   { label: "Skills", icon: Wrench, phase: "Phase 3" },
   { label: "Playbooks", icon: BookOpen, phase: "Phase 3" },
-  { label: "Settings", icon: Settings, phase: "Phase 1" },
+  { label: "Settings", icon: Settings, to: "/settings/llm", phase: "Phase 1" },
 ];
 
 const STREAM_LABEL: Record<StreamStatus, string> = {
@@ -197,7 +197,7 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
             <div>
               <p className="text-sm font-medium">Authorized simulation workspace</p>
               <p className="hidden text-xs text-muted-foreground sm:block">
-                Phase 0 foundation · control plane online
+                Phase 1 · engagements, objectives &amp; LLM
               </p>
             </div>
           </div>

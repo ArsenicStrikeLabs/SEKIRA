@@ -1,7 +1,7 @@
 [project]
 name = "sekira-workspace"
 version = "0.1.0"
-description = "SEKIRA monorepo (Phase 0 foundations)"
+description = "SEKIRA monorepo (Phase 0 foundations + Phase 1 engagement/objective/LLM)"
 requires-python = ">=3.12,<3.13"
 dependencies = []
 
@@ -45,7 +45,7 @@ disallow_untyped_decorators = false
 mypy_path = "apps/api/src:apps/worker/src:packages/sekira-core/src"
 
 [[tool.mypy.overrides]]
-module = ["argon2.*", "pyotp.*", "jwt.*", "sse_starlette.*", "arq.*", "asyncpg.*"]
+module = ["argon2.*", "pyotp.*", "jwt.*", "sse_starlette.*", "arq.*", "asyncpg.*", "litellm.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

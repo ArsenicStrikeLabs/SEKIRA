@@ -21,6 +21,9 @@ os.environ["SEKIRA_MINIO_ENDPOINT"] = "http://127.0.0.1:59000"
 os.environ["SEKIRA_OPENBAO_ADDR"] = "http://127.0.0.1:58200"
 os.environ["SEKIRA_SESSION_COOKIE_SECURE"] = "false"
 os.environ["SEKIRA_SSE_HEARTBEAT_SECONDS"] = "1"
+os.environ["SEKIRA_AGENT_EXECUTION_MODE"] = "inline"
+os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+os.environ["LITELLM_TELEMETRY"] = "False"
 os.environ["SEKIRA_LOG_LEVEL"] = "WARNING"
 os.environ["SEKIRA_TRUSTED_ORIGINS"] = (
     "http://testserver,http://localhost:5173,http://127.0.0.1:5173"
@@ -100,15 +103,19 @@ async def clean_database(database: Database) -> AsyncIterator[None]:
     async with database.sessionmaker() as session:
         await session.execute(text("ALTER TABLE events DISABLE TRIGGER ALL"))
         await session.execute(text("ALTER TABLE audit_logs DISABLE TRIGGER ALL"))
+        await session.execute(text("ALTER TABLE logs DISABLE TRIGGER ALL"))
         await session.execute(
             text(
-                "TRUNCATE TABLE events, sessions, users, user_roles, secret_refs, "
-                "login_attempts, audit_logs, engagements, engagement_members "
+                "TRUNCATE TABLE events, logs, sessions, users, user_roles, secret_refs, "
+                "login_attempts, audit_logs, engagements, engagement_members, companies, "
+                "target_assets, scope_rules, objectives, llm_profiles, llm_calls, "
+                "agent_runs, agent_messages, tool_calls, metrics_daily "
                 "RESTART IDENTITY CASCADE"
             )
         )
         await session.execute(text("ALTER TABLE events ENABLE TRIGGER ALL"))
         await session.execute(text("ALTER TABLE audit_logs ENABLE TRIGGER ALL"))
+        await session.execute(text("ALTER TABLE logs ENABLE TRIGGER ALL"))
         await session.commit()
     yield
 

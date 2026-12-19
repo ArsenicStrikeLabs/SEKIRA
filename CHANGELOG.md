@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Phase 1 engagement scope CRUD: engagements, companies, target assets, and allow/deny scope rules with membership RBAC, period validation, audit rows, and per-engagement read/write checks.
+- Phase 1 objective CRUD validated against the kill-chain stage→tactic mapping and ATT&CK catalog, with success criteria, constraints, risk levels, execution/cancellation, and `objective.updated` SSE events.
+- Phase 1 LLM profiles with LiteLLM `<provider>/<model>` validation, ordered fallbacks, per-profile role bindings, write-only OpenBao API keys, `configured` status, connection tests, and per-attempt `llm_calls` recording.
+- Minimal planner–executor agent runtime with strict JSON plans, four read-only tools, `agent_runs`/`agent_messages`/`tool_calls` persistence, tool-call and run events, budget guard, and ARQ worker execution (`run_agent_run`).
+- LLM statistics endpoints (totals, per model, per role, p50/p95 latency and TTFT, error/retry rates, run stop reasons, daily `metrics_daily` rollup) and company coverage.
+- Append-only monthly partitioned `logs` table, hourly partition maintenance, filtered/paginated log API, and live `log` SSE events written atomically with each log row.
+- SPA pages for engagements, engagement scope/objectives/stats/live logs, and LLM settings; enabled Engagements and Settings navigation.
 - Database-backed login throttling with per-account and per-IP windows, `Retry-After` responses, and pre-Argon2 rate checks.
 - Atomic TOTP replay protection via per-user last-used time-step storage and strict six-digit ASCII validation.
 - Absolute session lifetime (`SEKIRA_SESSION_ABSOLUTE_TTL_SECONDS`) alongside sliding expiry.
@@ -26,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Added `arq` and LiteLLM 1.x to the API runtime dependencies and made the worker depend on the shared API package for the agent runtime; worker job timeout now defaults to 300 seconds.
+- Compose exposes optional `SEKIRA_OPENBAO_TOKEN` to the API/worker for KV v2 LLM key resolution and pins `SEKIRA_AGENT_EXECUTION_MODE=worker` in the API service.
 - Separated JWT signing keys from TOTP at-rest encryption keys, with key IDs, previous-key rotation support, and a `sekira rotate-totp-keys` CLI command.
 - Replaced the Bitnami Legacy MinIO image with a pinned Apache-2.0 SeaweedFS S3-compatible object store and updated readiness probing.
 - Replaced the OpenBao dev-mode service with a pinned, raft-backed deployment whose data volume persists generated unseal material and the root token.

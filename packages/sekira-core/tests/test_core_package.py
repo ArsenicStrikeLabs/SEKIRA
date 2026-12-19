@@ -27,3 +27,22 @@ def test_event_and_role_enums() -> None:
     envelope = EventEnvelope(type=EventType.LOG, data={"message": "ok"})
     assert envelope.v == 1
     assert Role.ADMIN.value == "admin"
+
+
+def test_phase1_domain_enums_and_model_ref() -> None:
+    import pytest
+    from sekira_core.domain import AgentRole, ObjectiveStatus, RunStatus
+    from sekira_core.model_ref import parse_model_ref
+
+    assert AgentRole.PLANNER.value == "planner"
+    assert ObjectiveStatus.PARTIALLY_ACHIEVED.value == "partially_achieved"
+    assert RunStatus.BUDGET_EXHAUSTED.value == "budget_exhausted"
+
+    ref = parse_model_ref("openrouter/openai/gpt-4.1")
+    assert ref.provider == "openrouter"
+    assert ref.model == "openai/gpt-4.1"
+    assert ref.raw == "openrouter/openai/gpt-4.1"
+    with pytest.raises(ValueError, match="<provider>/<model>"):
+        parse_model_ref("gpt-4.1")
+    with pytest.raises(ValueError, match="unsupported provider"):
+        parse_model_ref("unknown/model")

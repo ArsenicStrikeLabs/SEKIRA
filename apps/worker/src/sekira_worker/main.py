@@ -14,7 +14,7 @@ from arq import cron
 from arq.connections import RedisSettings
 
 from sekira_worker.config import get_worker_config
-from sekira_worker.tasks import health_ping
+from sekira_worker.tasks import health_ping, run_agent_run
 
 logger = logging.getLogger(__name__)
 config = get_worker_config()
@@ -26,16 +26,32 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     ctx["config"] = config
+    # Lazy imports keep the worker heartbeat path lightweight during tests.
+    from sekira.db import create_database_for_url
+    from sekira.llm import LiteLLMGateway
+    from sekira.secrets import OpenBaoSecretStore
+
+    ctx["db"] = create_database_for_url(config.database_url)
+    ctx["llm_gateway"] = LiteLLMGateway()
+    ctx["secret_store"] = OpenBaoSecretStore(
+        addr=config.openbao_addr,
+        token=config.openbao_token,
+        token_file=config.openbao_token_file,
+        timeout_seconds=config.openbao_timeout_seconds,
+    )
     logger.info("SEKIRA worker started (env=%s)", config.env)
     await health_ping(ctx)
 
 
 async def on_shutdown(ctx: dict[str, Any]) -> None:
+    database = ctx.get("db")
+    if database is not None:
+        await database.dispose()
     logger.info("SEKIRA worker stopped")
 
 
 class WorkerSettings:
-    functions = [health_ping]
+    functions = [health_ping, run_agent_run]
     cron_jobs = [
         cron(health_ping, second={0, 30}, run_at_startup=True, unique=True),
     ]

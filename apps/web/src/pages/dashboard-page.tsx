@@ -50,16 +50,16 @@ export function DashboardPage() {
             Welcome, {user.email.split("@")[0]}
           </h1>
           <p className="text-sm text-muted-foreground">
-            The control plane is ready. Engagements, objectives, and agent runs arrive
-            in the next phases.
+            The control plane is ready. Manage engagements, scope, objectives, and LLM
+            profiles from the navigation.
           </p>
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <MetricCard
             label="Engagements"
-            value="0"
-            detail="Created in Phase 1"
+            value="→"
+            detail="Open the Engagements page"
             icon={FolderKanban}
           />
           <MetricCard
@@ -87,13 +87,13 @@ export function DashboardPage() {
             <CardHeader>
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <CardTitle>No engagements yet</CardTitle>
+                  <CardTitle>Engagement workspace</CardTitle>
                   <CardDescription>
-                    This empty dashboard is the Phase 0 SPA shell. The API v1 contract,
-                    auth, and event stream are wired end to end.
+                    Create a scoped engagement, define its objectives, and configure
+                    LLM profiles for planner/executor roles.
                   </CardDescription>
                 </div>
-                <Badge variant="outline">Phase 0</Badge>
+                <Badge variant="outline">Phase 1</Badge>
               </div>
             </CardHeader>
             <CardContent>
@@ -101,11 +101,11 @@ export function DashboardPage() {
                 <div className="mx-auto flex size-12 items-center justify-center rounded-full border border-primary/30 bg-primary/10">
                   <FolderKanban className="size-5 text-primary" aria-hidden="true" />
                 </div>
-                <p className="mt-4 text-sm font-medium">Engagement workspace is empty</p>
+                <p className="mt-4 text-sm font-medium">Start from Engagements</p>
                 <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">
-                  Engagements, companies, target assets, and allow/deny scope rules are
-                  introduced in Phase 1. Nothing can be executed outside an engagement
-                  scope by design.
+                  Companies, target assets, allow/deny scope rules, objectives, and LLM
+                  profiles are managed inside an engagement. Nothing can be executed
+                  outside an engagement scope by design.
                 </p>
               </div>
             </CardContent>

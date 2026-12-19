@@ -1,7 +1,8 @@
-"""Worker tasks (Phase 0 only health/heartbeat plumbing)."""
+"""Worker tasks: heartbeat plumbing and Phase 1 agent run execution."""
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -24,3 +25,21 @@ async def health_ping(ctx: dict[str, Any]) -> dict[str, str]:
         ex=config.worker_heartbeat_ttl_seconds,
     )
     return {"status": "ok", "timestamp": timestamp}
+
+
+async def run_agent_run(ctx: dict[str, Any], run_id: str) -> dict[str, str]:
+    """Execute a queued objective run with the shared agent runtime."""
+
+    # Imported lazily so heartbeat-only worker tests do not require API-side
+    # optional runtime dependencies during module import.
+    from sekira.agent.runtime import execute_agent_run
+
+    database = ctx["db"]
+    await execute_agent_run(
+        database,
+        run_id=uuid.UUID(run_id),
+        gateway=ctx["llm_gateway"],
+        secret_store=ctx["secret_store"],
+        settings=ctx["config"],
+    )
+    return {"status": "processed", "run_id": run_id}
