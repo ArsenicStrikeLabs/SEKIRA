@@ -13,10 +13,13 @@ scope. Every action maps to a kill-chain stage and MITRE ATT&CK tactic/technique
 
 ## Status
 
-**Phase 0 — Foundations is implemented.** Phases 1–5 are planned in
-[`docs/internal/roadmap.md`](docs/internal/roadmap.md). The implementation and
-audit notes are in
-[`docs/implementation/phase-0-foundations.md`](docs/implementation/phase-0-foundations.md).
+**Phase 0 — Foundations and Phase 1 — Engagement, Objective & LLM are
+implemented.** Phases 2–5 are planned in
+[`docs/internal/roadmap.md`](docs/internal/roadmap.md). Implementation and audit
+notes are in
+[`docs/implementation/phase-0-foundations.md`](docs/implementation/phase-0-foundations.md)
+and
+[`docs/implementation/phase-1-engagement-objective-llm.md`](docs/implementation/phase-1-engagement-objective-llm.md).
 
 Phase 0 delivers:
 
@@ -46,6 +49,26 @@ Phase 0 delivers:
 - Python + TypeScript tests, Ruff, mypy, Vitest, Playwright configuration, plus
   pip-audit, SBOM, and Trivy CVE scan gates.
 
+Phase 1 adds:
+
+- Engagement/company/target-asset/allow-deny-scope CRUD with membership RBAC,
+  period validation, audit rows, and per-engagement access checks.
+- Objective CRUD validated against the kill-chain stage→tactic mapping and the
+  bundled ATT&CK catalog, with success criteria, constraints, risk levels,
+  execution, cancellation, and `objective.updated` events.
+- LiteLLM `<provider>/<model>` profiles with ordered fallbacks, OpenBao-backed
+  write-only API keys, role bindings (`planner`, `executor`, `reporter`,
+  `judge`), connection tests, and per-attempt `llm_calls` recording
+  (tokens, cache tokens, cost, latency, TTFT, fallback/retry status).
+- A minimal planner–executor loop with validated plans and four read-only
+  tools, persisted `agent_runs`/`agent_messages`/`tool_calls`, budget guard
+  (`iterations`, tokens, cost, tool calls, duration), and ARQ worker execution.
+- LLM statistics (totals, per model, per role, p50/p95 latency and TTFT,
+  error/retry rates, run stop reasons, daily `metrics_daily` rollup), company
+  coverage, and append-only monthly partitioned logs delivered live over SSE.
+- SPA pages for engagements, engagement detail (scope, objectives, stats, live
+  logs), and LLM settings.
+
 ## Repository layout
 
 ```text
@@ -67,7 +90,7 @@ deploy/
 docs/
   adr/            Architecture Decision Records
   internal/       Architecture, security, data model, roadmap
-  implementation/ Phase 0 implementation and audit record
+  implementation/ Phase 0 and Phase 1 implementation and audit records
 ```
 
 ## Prerequisites
@@ -125,6 +148,13 @@ make dev-web       # http://127.0.0.1:5173, proxies /api to :8000
 
 For the worker, also set `SEKIRA_REDIS_URL` (default
 `redis://redis:6379/0`; local example: `redis://127.0.0.1:6379/0`).
+
+Phase 1 stores LLM API keys in OpenBao KV v2; set `SEKIRA_OPENBAO_TOKEN` (or
+`SEKIRA_OPENBAO_TOKEN_FILE`) to a token with access to `kv/data/sekira/llm/*`.
+Profiles for local/keyless providers do not need it. Objective execution
+enqueues ARQ jobs to the worker by default; set
+`SEKIRA_AGENT_EXECUTION_MODE=inline` for single-process local debugging or
+tests.
 
 ## Deployment with Podman
 
@@ -200,4 +230,5 @@ if no system Chromium is available.
 | [`docs/internal/sandbox-and-security.md`](docs/internal/sandbox-and-security.md) | Isolation, scope guard, audit, HITL |
 | [`docs/internal/roadmap.md`](docs/internal/roadmap.md) | Phase 0–5 implementation order |
 | [`docs/implementation/phase-0-foundations.md`](docs/implementation/phase-0-foundations.md) | Phase 0 implementation + audit record |
+| [`docs/implementation/phase-1-engagement-objective-llm.md`](docs/implementation/phase-1-engagement-objective-llm.md) | Phase 1 implementation + audit record |
 | [`docs/adr/0001-phase0-stack-deviations.md`](docs/adr/0001-phase0-stack-deviations.md) | Phase 0 ADR: object store and backend dependency deviations |

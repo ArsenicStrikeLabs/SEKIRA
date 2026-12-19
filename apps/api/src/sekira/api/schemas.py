@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Self
+from typing import Any, Self
 
 from pydantic import (
     BaseModel,
@@ -15,9 +15,29 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from sekira_core.domain import (
+    AgentRole,
+    EngagementStatus,
+    ObjectiveStatus,
+    RiskLevel,
+    TargetAssetKind,
+    TargetAssetStatus,
+)
+from sekira_core.killchain import KillChainStage
+from sekira_core.model_ref import parse_model_ref
 from sekira_core.roles import Role
 
-from sekira.models import User
+from sekira.models import (
+    AgentRun,
+    Company,
+    Engagement,
+    LlmProfile,
+    Log,
+    Objective,
+    ScopeRule,
+    TargetAsset,
+    User,
+)
 
 
 class UserOut(BaseModel):
@@ -103,3 +123,600 @@ class ReadinessCheck(BaseModel):
 class ReadinessResponse(BaseModel):
     status: str
     checks: dict[str, ReadinessCheck]
+
+
+# ---------------------------------------------------------------------------
+# Phase 1: engagements, scope, objectives, LLM profiles, runs, stats, logs
+# ---------------------------------------------------------------------------
+
+
+class EngagementCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=256)
+    client_name: str | None = Field(default=None, max_length=256)
+    status: EngagementStatus = EngagementStatus.ACTIVE
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    roe_artifact_id: uuid.UUID | None = None
+    settings: dict[str, Any] = Field(default_factory=dict)
+
+
+class EngagementUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=256)
+    client_name: str | None = Field(default=None, max_length=256)
+    status: EngagementStatus | None = None
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+    roe_artifact_id: uuid.UUID | None = None
+    settings: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("at least one field must be provided")
+        return self
+
+
+class EngagementOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    client_name: str | None
+    status: str
+    starts_at: datetime | None
+    ends_at: datetime | None
+    roe_artifact_id: uuid.UUID | None
+    created_by: uuid.UUID | None
+    settings: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
+    membership_role: str | None = None
+
+    @classmethod
+    def from_engagement(cls, engagement: Engagement, *, membership_role: str | None = None) -> Self:
+        return cls(
+            id=engagement.id,
+            name=engagement.name,
+            client_name=engagement.client_name,
+            status=engagement.status,
+            starts_at=engagement.starts_at,
+            ends_at=engagement.ends_at,
+            roe_artifact_id=engagement.roe_artifact_id,
+            created_by=engagement.created_by,
+            settings=engagement.settings or {},
+            created_at=engagement.created_at,
+            updated_at=engagement.updated_at,
+            membership_role=membership_role,
+        )
+
+
+class CompanyCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=256)
+    notes: str | None = Field(default=None, max_length=4000)
+
+
+class CompanyUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=256)
+    notes: str | None = Field(default=None, max_length=4000)
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("at least one field must be provided")
+        return self
+
+
+class CompanyOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    name: str
+    notes: str | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_company(cls, company: Company) -> Self:
+        return cls(
+            id=company.id,
+            engagement_id=company.engagement_id,
+            name=company.name,
+            notes=company.notes,
+            created_at=company.created_at,
+            updated_at=company.updated_at,
+        )
+
+
+class TargetAssetCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    company_id: uuid.UUID
+    kind: TargetAssetKind
+    value: str = Field(min_length=1, max_length=1024)
+    status: TargetAssetStatus = TargetAssetStatus.NEW
+    discovered_at: datetime | None = None
+    tested_at: datetime | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class TargetAssetUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    company_id: uuid.UUID | None = None
+    kind: TargetAssetKind | None = None
+    value: str | None = Field(default=None, min_length=1, max_length=1024)
+    status: TargetAssetStatus | None = None
+    discovered_at: datetime | None = None
+    tested_at: datetime | None = None
+    metadata: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("at least one field must be provided")
+        return self
+
+
+class TargetAssetOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    company_id: uuid.UUID
+    kind: str
+    value: str
+    status: str
+    discovered_at: datetime | None
+    tested_at: datetime | None
+    metadata: dict[str, Any]
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_asset(cls, asset: TargetAsset) -> Self:
+        return cls(
+            id=asset.id,
+            engagement_id=asset.engagement_id,
+            company_id=asset.company_id,
+            kind=asset.kind,
+            value=asset.value,
+            status=asset.status,
+            discovered_at=asset.discovered_at,
+            tested_at=asset.tested_at,
+            metadata=asset.asset_metadata or {},
+            created_at=asset.created_at,
+            updated_at=asset.updated_at,
+        )
+
+
+class ScopeRuleCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: str
+    target_pattern: str = Field(min_length=1, max_length=512)
+    ports: list[int] = Field(default_factory=list)
+    protocols: list[str] = Field(default_factory=list)
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class ScopeRuleUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: str | None = None
+    target_pattern: str | None = Field(default=None, min_length=1, max_length=512)
+    ports: list[int] | None = None
+    protocols: list[str] | None = None
+    note: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("at least one field must be provided")
+        return self
+
+
+class ScopeRuleOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    action: str
+    target_pattern: str
+    ports: list[int]
+    protocols: list[str]
+    note: str | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_rule(cls, rule: ScopeRule) -> Self:
+        return cls(
+            id=rule.id,
+            engagement_id=rule.engagement_id,
+            action=rule.action,
+            target_pattern=rule.target_pattern,
+            ports=rule.ports or [],
+            protocols=rule.protocols or [],
+            note=rule.note,
+            created_at=rule.created_at,
+            updated_at=rule.updated_at,
+        )
+
+
+class ObjectiveCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=500)
+    description: str | None = Field(default=None, max_length=8000)
+    target_stage: KillChainStage
+    attack_tactic: str | None = None
+    attack_technique: str | None = None
+    success_criteria: list[str] = Field(default_factory=list)
+    constraints: list[str] = Field(default_factory=list)
+    risk_level: RiskLevel = RiskLevel.MEDIUM
+    status: ObjectiveStatus = ObjectiveStatus.DRAFT
+    company_id: uuid.UUID | None = None
+    finding_id: uuid.UUID | None = None
+    c2_session_id: uuid.UUID | None = None
+
+
+class ObjectiveUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1, max_length=500)
+    description: str | None = Field(default=None, max_length=8000)
+    target_stage: KillChainStage | None = None
+    attack_tactic: str | None = None
+    attack_technique: str | None = None
+    success_criteria: list[str] | None = None
+    constraints: list[str] | None = None
+    risk_level: RiskLevel | None = None
+    status: ObjectiveStatus | None = None
+    company_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("at least one field must be provided")
+        return self
+
+
+class ObjectiveOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    company_id: uuid.UUID | None
+    finding_id: uuid.UUID | None
+    c2_session_id: uuid.UUID | None
+    title: str
+    description: str | None
+    target_stage: str
+    attack_tactic: str
+    attack_technique: str | None
+    success_criteria: list[str]
+    constraints: list[str]
+    risk_level: str
+    status: str
+    created_by: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_objective(cls, objective: Objective) -> Self:
+        return cls(
+            id=objective.id,
+            engagement_id=objective.engagement_id,
+            company_id=objective.company_id,
+            finding_id=objective.finding_id,
+            c2_session_id=objective.c2_session_id,
+            title=objective.title,
+            description=objective.description,
+            target_stage=objective.target_stage.value
+            if hasattr(objective.target_stage, "value")
+            else str(objective.target_stage),
+            attack_tactic=objective.attack_tactic,
+            attack_technique=objective.attack_technique,
+            success_criteria=list(objective.success_criteria or []),
+            constraints=list(objective.constraints or []),
+            risk_level=objective.risk_level,
+            status=objective.status,
+            created_by=objective.created_by,
+            created_at=objective.created_at,
+            updated_at=objective.updated_at,
+        )
+
+
+class RunBudgetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_iterations: int | None = Field(default=None, ge=1)
+    max_tokens: int | None = Field(default=None, ge=1)
+    max_cost_usd: float | None = Field(default=None, gt=0)
+    max_tool_calls: int | None = Field(default=None, ge=1)
+    max_duration_seconds: int | None = Field(default=None, ge=1)
+
+
+class ExecuteObjectiveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    budget: RunBudgetRequest | None = None
+
+
+class CreateRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    objective_id: uuid.UUID
+    budget: RunBudgetRequest | None = None
+
+
+class AgentRunOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    objective_id: uuid.UUID | None
+    thread_id: uuid.UUID | None
+    playbook_run_id: uuid.UUID | None
+    status: str
+    stage: str | None
+    budget: dict[str, Any]
+    usage: dict[str, Any]
+    error: str | None
+    started_at: datetime | None
+    ended_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_run(cls, run: AgentRun) -> Self:
+        return cls(
+            id=run.id,
+            engagement_id=run.engagement_id,
+            objective_id=run.objective_id,
+            thread_id=run.thread_id,
+            playbook_run_id=run.playbook_run_id,
+            status=run.status,
+            stage=run.stage.value if run.stage is not None else None,
+            budget=run.budget or {},
+            usage=run.usage or {},
+            error=run.error,
+            started_at=run.started_at,
+            ended_at=run.ended_at,
+            created_at=run.created_at,
+            updated_at=run.updated_at,
+        )
+
+
+class LLMProfileCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1, max_length=256)
+    base_url: str | None = Field(default=None, max_length=512)
+    api_key: SecretStr | None = None
+    api_key_ref: str | None = Field(default=None, max_length=512)
+    params: dict[str, Any] = Field(default_factory=dict)
+    fallback: list[str] = Field(default_factory=list)
+    roles: list[AgentRole] = Field(default_factory=list)
+    is_default: bool = False
+    engagement_id: uuid.UUID | None = None
+
+
+class LLMProfileUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    model: str | None = Field(default=None, min_length=1, max_length=256)
+    base_url: str | None = Field(default=None, max_length=512)
+    api_key: SecretStr | None = None
+    api_key_ref: str | None = Field(default=None, max_length=512)
+    params: dict[str, Any] | None = None
+    fallback: list[str] | None = None
+    roles: list[AgentRole] | None = None
+    is_default: bool | None = None
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("at least one field must be provided")
+        return self
+
+
+class LLMProfileOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID | None
+    name: str
+    model: str
+    provider: str
+    base_url: str | None
+    configured: bool
+    params: dict[str, Any]
+    fallback: list[str]
+    roles: list[str]
+    is_default: bool
+    created_by: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_profile(cls, profile: LlmProfile) -> Self:
+        try:
+            provider = parse_model_ref(profile.model).provider
+        except ValueError:
+            provider = "unknown"
+        return cls(
+            id=profile.id,
+            engagement_id=profile.engagement_id,
+            name=profile.name,
+            model=profile.model,
+            provider=provider,
+            base_url=profile.base_url,
+            configured=bool(profile.api_key_ref),
+            params=profile.params or {},
+            fallback=list(profile.fallback or []),
+            roles=list(profile.roles or []),
+            is_default=profile.is_default,
+            created_by=profile.created_by,
+            created_at=profile.created_at,
+            updated_at=profile.updated_at,
+        )
+
+
+class LLMTestResponse(BaseModel):
+    ok: bool
+    status: str
+    model: str
+    provider: str | None
+    latency_ms: int
+    first_token_ms: int | None
+    call_id: int | None
+    message: str
+    error: str | None
+
+
+class LLMMetricsOut(BaseModel):
+    request_count: int
+    successes: int
+    failures: int
+    fallbacks: int
+    input_tokens: int
+    output_tokens: int
+    cache_tokens: int
+    total_tokens: int
+    cost_usd: float
+    avg_latency_ms: float
+    p50_latency_ms: float
+    p95_latency_ms: float
+    avg_first_token_ms: float
+    p50_first_token_ms: float
+    p95_first_token_ms: float
+    error_rate: float
+    retry_rate: float
+    success_rate: float
+
+
+class LLMModelStatsOut(LLMMetricsOut):
+    model: str
+    provider: str
+
+
+class LLMRoleStatsOut(LLMMetricsOut):
+    role: str
+
+
+class RunStatsOut(BaseModel):
+    total_runs: int
+    active_runs: int
+    by_status: dict[str, int]
+    stop_reasons: dict[str, int]
+    tool_calls_total: int
+    tool_calls_per_run: float
+    llm_calls_total: int
+    avg_iterations: float
+    total_tokens: int
+    cost_usd: float
+
+
+class DailyStatsOut(BaseModel):
+    day: str
+    llm_calls: int
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+
+
+class LLMStatsResponse(BaseModel):
+    totals: LLMMetricsOut
+    by_model: list[LLMModelStatsOut]
+    by_role: list[LLMRoleStatsOut]
+    runs: RunStatsOut
+    daily: list[DailyStatsOut]
+
+
+class CoverageGapOut(BaseModel):
+    id: str
+    kind: str
+    value: str
+    status: str
+    discovered: bool
+    tested: bool
+
+
+class CompanyCoverageOut(BaseModel):
+    company_id: str
+    company_name: str
+    total_assets: int
+    discovered_assets: int
+    tested_assets: int
+    covered_assets: int
+    coverage_pct: float
+    gaps: list[CoverageGapOut]
+
+
+class CoverageTotalsOut(BaseModel):
+    total_assets: int
+    tested_assets: int
+    covered_assets: int
+    coverage_pct: float
+
+
+class CoverageResponse(BaseModel):
+    companies: list[CompanyCoverageOut]
+    totals: CoverageTotalsOut
+
+
+class LogOut(BaseModel):
+    id: int
+    engagement_id: uuid.UUID | None
+    run_id: uuid.UUID | None
+    source: str
+    level: str
+    message: str
+    attrs: dict[str, Any]
+    created_at: datetime
+
+    @classmethod
+    def from_log(cls, log: Log) -> Self:
+        return cls(
+            id=log.id,
+            engagement_id=log.engagement_id,
+            run_id=log.run_id,
+            source=log.source,
+            level=log.level,
+            message=log.message,
+            attrs=log.attrs or {},
+            created_at=log.created_at,
+        )
+
+
+class LogsPageOut(BaseModel):
+    items: list[LogOut]
+    next_cursor: int | None = None
+
+
+class KillChainStageCoverageOut(BaseModel):
+    order: int
+    stage: str
+    tactic: str
+    tactic_name: str
+    requires_critical_approval: bool
+    objective_count: int
+
+
+class KillChainCoverageOut(BaseModel):
+    stages: list[KillChainStageCoverageOut]
+
+
+class AttackTacticCoverageOut(BaseModel):
+    tactic: str
+    tactic_name: str
+    objective_count: int
+
+
+class AttackTechniqueCoverageOut(BaseModel):
+    tactic: str
+    technique: str
+    objective_count: int
+
+
+class AttackCoverageOut(BaseModel):
+    tactics: list[AttackTacticCoverageOut]
+    techniques: list[AttackTechniqueCoverageOut]

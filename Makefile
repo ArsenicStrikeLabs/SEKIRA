@@ -9,7 +9,7 @@ OTEL_IMAGE ?= otel/opentelemetry-collector-contrib:0.119.0@sha256:36c35cc213c0f3
 .PHONY: help install lint typecheck test test-python test-web test-e2e audit pip-audit npm-audit sbom cve-scan compose-config caddy-validate validate-deploy up down logs migrate seed-admin dev-api dev-worker dev-web build
 
 help:
-	@echo "SEKIRA Phase 0 targets"
+	@echo "SEKIRA targets"
 	@echo "  install        Sync Python workspace and install web dependencies"
 	@echo "  lint           Ruff + web typecheck"
 	@echo "  typecheck      mypy (API/worker/core) + TypeScript"
@@ -75,7 +75,7 @@ cve-scan:
 		--skip-dirs apps/web/dist /src
 
 audit: lint typecheck test test-e2e validate-deploy pip-audit npm-audit sbom cve-scan
-	@echo "All Phase 0 audit gates passed."
+	@echo "All audit gates passed."
 
 compose-config:
 	$(COMPOSE_CMD) --env-file $(COMPOSE_ENV) -f $(COMPOSE_FILE) config

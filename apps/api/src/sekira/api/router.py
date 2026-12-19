@@ -4,7 +4,16 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from sekira.api.routes import auth, engagements, health, me, users
+from sekira.api.routes import (
+    auth,
+    engagements,
+    health,
+    llm_profiles,
+    me,
+    objectives,
+    runs,
+    users,
+)
 
 
 def build_api_router(api_prefix: str) -> APIRouter:
@@ -14,4 +23,7 @@ def build_api_router(api_prefix: str) -> APIRouter:
     router.include_router(me.router)
     router.include_router(users.router)
     router.include_router(engagements.router)
+    router.include_router(objectives.router)
+    router.include_router(runs.router)
+    router.include_router(llm_profiles.router)
     return router

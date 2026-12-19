@@ -21,7 +21,10 @@ Implementation and audit evidence:
   page, and empty dashboard.
 - `attack_techniques` catalog and kill-chain stage enum.
 
-## Phase 1 — Engagement, Objective & LLM (2–3 weeks)
+## Phase 1 — Engagement, Objective & LLM (2–3 weeks) — implemented
+
+Implementation and audit evidence:
+[../implementation/phase-1-engagement-objective-llm.md](../implementation/phase-1-engagement-objective-llm.md).
 
 - CRUD for engagements, companies, target assets, and allow/deny scope rules.
 - LLM profile `<provider>/<model>` with LiteLLM, fallback, test connection, and

@@ -60,10 +60,12 @@ class Settings(BaseSettings):
     minio_endpoint: str = "http://minio:9000"
     minio_health_url: str = ""
 
-    # OpenBao KV v2 health endpoint (base URL) and deferred app token.
+    # OpenBao KV v2 endpoint and token used to resolve write-only LLM API keys.
+    # The token may also be mounted from a file so it never appears in `ps`.
     openbao_addr: str = "http://openbao:8200"
     openbao_token: str = ""
     openbao_token_file: str = ""
+    openbao_timeout_seconds: float = 5.0
 
     # Session/JWT signing secret. Must be at least 32 characters.
     secret_key: str
@@ -105,9 +107,22 @@ class Settings(BaseSettings):
     sse_max_connections_total: int = 100
     sse_revalidate_seconds: float = 5.0
 
-    # Event partition maintenance.
+    # Event/log partition maintenance.
     event_partition_months_ahead: int = 12
     event_retention_days: int = 30
+    log_partition_months_ahead: int = 12
+    log_retention_days: int = 90
+
+    # Agent execution. `worker` enqueues ARQ jobs; `inline` runs the same loop
+    # in the API process and is intended for tests and single-process debugging.
+    agent_execution_mode: Literal["worker", "inline"] = "worker"
+    agent_default_max_iterations: int = 6
+    agent_default_max_tokens: int = 20_000
+    agent_default_max_cost_usd: float = 1.0
+    agent_default_max_tool_calls: int = 10
+    agent_default_max_duration_seconds: int = 300
+    agent_max_observation_chars: int = 4_000
+    llm_test_max_tokens: int = 16
 
     # HTTP client timeouts and readiness cache for dependency probes.
     health_timeout_seconds: float = 2.0
@@ -165,7 +180,17 @@ class Settings(BaseSettings):
         "login_failure_window_seconds",
         "event_partition_months_ahead",
         "event_retention_days",
+        "log_partition_months_ahead",
+        "log_retention_days",
         "session_absolute_ttl_seconds",
+        "openbao_timeout_seconds",
+        "agent_default_max_iterations",
+        "agent_default_max_tokens",
+        "agent_default_max_cost_usd",
+        "agent_default_max_tool_calls",
+        "agent_default_max_duration_seconds",
+        "agent_max_observation_chars",
+        "llm_test_max_tokens",
     )
     @classmethod
     def _validate_positive(cls, value: int | float) -> int | float:

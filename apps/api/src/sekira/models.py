@@ -1,31 +1,49 @@
-"""SQLAlchemy models for the Phase 0 foundation tables."""
+"""SQLAlchemy models for the foundation and Phase 1 tables."""
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
+from sekira_core.domain import (
+    ENGAGEMENT_STATUS_VALUES,
+    OBJECTIVE_STATUS_VALUES,
+    RISK_LEVEL_VALUES,
+    RUN_STATUS_VALUES,
+    SCOPE_ACTION_VALUES,
+    TARGET_ASSET_KIND_VALUES,
+    TARGET_ASSET_STATUS_VALUES,
+)
 from sekira_core.events import PERSISTABLE_EVENT_TYPES
 from sekira_core.killchain import KillChainStage
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from sekira.db import Base
+
+
+def _quoted_values(values: tuple[str, ...]) -> str:
+    """Render enum values for a SQL ``IN`` check constraint."""
+
+    return ", ".join(f"'{value}'" for value in values)
 
 
 def _stage_values() -> list[str]:
@@ -159,20 +177,43 @@ class Engagement(Base):
         UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
     )
     name: Mapped[str] = mapped_column(Text, nullable=False)
+    client_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'active'"))
+    starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Artifacts (RoE documents) arrive in Phase 3; the id is a forward
+    # reference so the engagement contract can be fixed now.
+    roe_artifact_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    settings: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
 
     members: Mapped[list[EngagementMember]] = relationship(
         back_populates="engagement", cascade="all, delete-orphan", passive_deletes=True
     )
+    companies: Mapped[list[Company]] = relationship(
+        back_populates="engagement", cascade="all, delete-orphan", passive_deletes=True
+    )
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('draft', 'active', 'closed', 'archived')",
+            f"status IN ({_quoted_values(ENGAGEMENT_STATUS_VALUES)})",
             name="ck_engagements_status",
         ),
+        CheckConstraint(
+            "ends_at IS NULL OR starts_at IS NULL OR ends_at >= starts_at",
+            name="ck_engagements_period",
+        ),
+        Index("ix_engagements_status", "status"),
     )
 
 
@@ -201,6 +242,499 @@ class EngagementMember(Base):
             "role IN ('owner', 'member', 'viewer')",
             name="ck_engagement_members_role",
         ),
+    )
+
+
+class Company(Base):
+    """A client company inside one engagement; owns target assets."""
+
+    __tablename__ = "companies"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("engagements.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    engagement: Mapped[Engagement] = relationship(back_populates="companies")
+    target_assets: Mapped[list[TargetAsset]] = relationship(
+        back_populates="company", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+    __table_args__ = (
+        UniqueConstraint("engagement_id", "name", name="uq_companies_engagement_name"),
+        Index("ix_companies_engagement_id", "engagement_id"),
+    )
+
+
+class TargetAsset(Base):
+    """An engagement-scoped host/domain/service used for coverage statistics."""
+
+    __tablename__ = "target_assets"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("engagements.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    discovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, server_default=text("'new'"))
+    # ``metadata`` is reserved by SQLAlchemy's declarative API, so the Python
+    # attribute is named ``asset_metadata`` while the column keeps the contract.
+    asset_metadata: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    company: Mapped[Company] = relationship(back_populates="target_assets")
+
+    __table_args__ = (
+        CheckConstraint(
+            f"kind IN ({_quoted_values(TARGET_ASSET_KIND_VALUES)})",
+            name="ck_target_assets_kind",
+        ),
+        CheckConstraint(
+            f"status IN ({_quoted_values(TARGET_ASSET_STATUS_VALUES)})",
+            name="ck_target_assets_status",
+        ),
+        CheckConstraint("length(btrim(value)) > 0", name="ck_target_assets_value"),
+        UniqueConstraint(
+            "engagement_id", "company_id", "kind", "value", name="uq_target_assets_identity"
+        ),
+        Index("ix_target_assets_engagement_id", "engagement_id"),
+        Index("ix_target_assets_company_id", "company_id"),
+    )
+
+
+class ScopeRule(Base):
+    """An allow or deny rule; the scope guard defaults to deny when no rule matches."""
+
+    __tablename__ = "scope_rules"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("engagements.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    action: Mapped[str] = mapped_column(String(8), nullable=False)
+    target_pattern: Mapped[str] = mapped_column(Text, nullable=False)
+    ports: Mapped[list[int]] = mapped_column(
+        ARRAY(Integer), nullable=False, server_default=text("'{}'::integer[]")
+    )
+    protocols: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, server_default=text("'{}'::text[]")
+    )
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"action IN ({_quoted_values(SCOPE_ACTION_VALUES)})",
+            name="ck_scope_rules_action",
+        ),
+        CheckConstraint("length(btrim(target_pattern)) > 0", name="ck_scope_rules_target"),
+        Index("ix_scope_rules_engagement_id", "engagement_id"),
+        Index("ix_scope_rules_engagement_action", "engagement_id", "action"),
+    )
+
+
+class Objective(Base):
+    """The operator's desired final kill-chain outcome for an engagement."""
+
+    __tablename__ = "objectives"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("engagements.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    company_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"), nullable=True
+    )
+    # Findings and C2 sessions are introduced in later phases. Keep the
+    # nullable identifiers now so objective intake does not need a migration
+    # when those tables land.
+    finding_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    c2_session_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    target_stage: Mapped[KillChainStage] = mapped_column(killchain_stage_enum, nullable=False)
+    attack_tactic: Mapped[str] = mapped_column(String(16), nullable=False)
+    attack_technique: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    success_criteria: Mapped[list[Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    constraints: Mapped[list[Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    risk_level: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'medium'")
+    )
+    status: Mapped[str] = mapped_column(String(24), nullable=False, server_default=text("'draft'"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    engagement: Mapped[Engagement] = relationship()
+    company: Mapped[Company | None] = relationship()
+
+    __table_args__ = (
+        CheckConstraint(
+            f"risk_level IN ({_quoted_values(RISK_LEVEL_VALUES)})",
+            name="ck_objectives_risk_level",
+        ),
+        CheckConstraint(
+            f"status IN ({_quoted_values(OBJECTIVE_STATUS_VALUES)})",
+            name="ck_objectives_status",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(success_criteria) = 'array'", name="ck_objectives_success_criteria"
+        ),
+        CheckConstraint("jsonb_typeof(constraints) = 'array'", name="ck_objectives_constraints"),
+        CheckConstraint("length(btrim(title)) > 0", name="ck_objectives_title"),
+        Index("ix_objectives_engagement_id", "engagement_id"),
+        Index("ix_objectives_engagement_status", "engagement_id", "status"),
+        Index("ix_objectives_engagement_stage", "engagement_id", "target_stage"),
+    )
+
+
+class LlmProfile(Base):
+    """A model-agnostic LiteLLM profile bound to optional agent roles."""
+
+    __tablename__ = "llm_profiles"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    # NULL means a global profile managed from /settings/llm.
+    engagement_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("engagements.id", ondelete="CASCADE"), nullable=True
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    base_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # OpenBao KV v2 path such as openbao://kv/sekira/llm/default. The API key
+    # itself is never stored in PostgreSQL or returned by the API.
+    api_key_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
+    params: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    fallback: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    # Subset of planner/executor/reporter/judge. Kept separate from generation
+    # parameters so role selection remains explicit and queryable.
+    roles: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "engagement_id",
+            "name",
+            name="uq_llm_profiles_scope_name",
+            postgresql_nulls_not_distinct=True,
+        ),
+        CheckConstraint("position('/' in model) > 0", name="ck_llm_profiles_model"),
+        Index("ix_llm_profiles_engagement_id", "engagement_id"),
+        Index("ix_llm_profiles_is_default", "is_default"),
+    )
+
+
+class LlmCall(Base):
+    """One provider attempt, including failed and fallback attempts."""
+
+    __tablename__ = "llm_calls"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    engagement_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    profile_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("llm_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    request_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    response_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    cache_tokens: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    cost_usd: Mapped[float] = mapped_column(Float, nullable=False, server_default=text("0"))
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    first_token_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_fallback: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('success', 'error', 'timeout', 'budget_exhausted')",
+            name="ck_llm_calls_status",
+        ),
+        CheckConstraint(
+            "request_tokens >= 0 AND response_tokens >= 0 AND cache_tokens >= 0 "
+            "AND cost_usd >= 0 AND latency_ms >= 0",
+            name="ck_llm_calls_usage",
+        ),
+        Index("ix_llm_calls_engagement_created", "engagement_id", "created_at"),
+        Index("ix_llm_calls_engagement_model", "engagement_id", "model"),
+        Index("ix_llm_calls_run_id", "run_id"),
+        Index("ix_llm_calls_profile_id", "profile_id"),
+    )
+
+
+class AgentRun(Base):
+    """A planner/executor run for one objective."""
+
+    __tablename__ = "agent_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("engagements.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    objective_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("objectives.id", ondelete="SET NULL"), nullable=True
+    )
+    # Chat threads (Phase 3) and playbook runs (Phase 3/4) are forward references.
+    thread_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    playbook_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, server_default=text("'queued'"))
+    stage: Mapped[KillChainStage | None] = mapped_column(killchain_stage_enum, nullable=True)
+    budget: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    usage: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    objective: Mapped[Objective | None] = relationship()
+
+    __table_args__ = (
+        CheckConstraint(
+            f"status IN ({_quoted_values(RUN_STATUS_VALUES)})", name="ck_agent_runs_status"
+        ),
+        Index("ix_agent_runs_engagement_id", "engagement_id"),
+        Index("ix_agent_runs_engagement_status", "engagement_id", "status"),
+        Index("ix_agent_runs_objective_id", "objective_id"),
+        Index("ix_agent_runs_created_at", "created_at"),
+    )
+
+
+class AgentMessage(Base):
+    """A stored planner/executor/observer message for an agent run."""
+
+    __tablename__ = "agent_messages"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    tool_call_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    token_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('system', 'user', 'assistant', 'tool')", name="ck_agent_messages_role"
+        ),
+        Index("ix_agent_messages_run_id", "run_id"),
+    )
+
+
+class ToolCall(Base):
+    """A read-only (Phase 1) or execution (later) tool invocation."""
+
+    __tablename__ = "tool_calls"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("engagements.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    tool_name: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'internal'")
+    )
+    arguments: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    result_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'running'")
+    )
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "source IN ('internal', 'mcp', 'shell', 'c2')", name="ck_tool_calls_source"
+        ),
+        CheckConstraint(
+            "status IN ('running', 'success', 'error', 'denied')", name="ck_tool_calls_status"
+        ),
+        Index("ix_tool_calls_run_id", "run_id"),
+        Index("ix_tool_calls_engagement_id", "engagement_id"),
+    )
+
+
+class MetricDaily(Base):
+    """Daily rollup sourced from LLM calls and coverage updates.
+
+    A surrogate primary key is used because PostgreSQL cannot include nullable
+    dimensions in a primary key. ``uq_metrics_daily_dimensions`` with
+    ``NULLS NOT DISTINCT`` is the effective rollup key.
+    """
+
+    __tablename__ = "metrics_daily"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    day: Mapped[date] = mapped_column(Date, nullable=False)
+    engagement_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    company_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    profile_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    model: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    stage: Mapped[KillChainStage | None] = mapped_column(killchain_stage_enum, nullable=True)
+    tactic: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    technique: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    llm_calls: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    input_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    output_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    cost_usd: Mapped[float] = mapped_column(Float, nullable=False, server_default=text("0"))
+    findings_open: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    findings_new: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    findings_closed: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    assets_in_scope: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    assets_tested: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+
+    __table_args__ = (
+        UniqueConstraint(
+            "day",
+            "engagement_id",
+            "company_id",
+            "profile_id",
+            "model",
+            "stage",
+            "tactic",
+            "technique",
+            name="uq_metrics_daily_dimensions",
+            postgresql_nulls_not_distinct=True,
+        ),
+        Index("ix_metrics_daily_day", "day"),
+        Index("ix_metrics_daily_engagement_day", "engagement_id", "day"),
+    )
+
+
+class Log(Base):
+    """Append-only operational log; monthly partitioned in PostgreSQL."""
+
+    __tablename__ = "logs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    engagement_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    source: Mapped[str] = mapped_column(String(32), nullable=False)
+    level: Mapped[str] = mapped_column(String(16), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    attrs: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        primary_key=True,
+        nullable=False,
+        server_default=text("clock_timestamp()"),
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "level IN ('debug', 'info', 'warning', 'error', 'critical')", name="ck_logs_level"
+        ),
+        CheckConstraint("jsonb_typeof(attrs) = 'object'", name="ck_logs_attrs_object"),
+        Index("ix_logs_engagement_id_id", "engagement_id", "id"),
+        Index("ix_logs_created_at", "created_at"),
+        Index("ix_logs_engagement_level", "engagement_id", "level", "source"),
     )
 
 

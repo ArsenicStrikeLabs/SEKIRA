@@ -7,10 +7,12 @@ dependencies = [
     "arq==0.26.3",
     "pydantic-settings==2.16.4",
     "redis==5.3.1",
+    "sekira-api",
     "sekira-core",
 ]
 
 [tool.uv.sources]
+sekira-api = { workspace = true }
 sekira-core = { workspace = true }
 
 [build-system]

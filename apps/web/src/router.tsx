@@ -12,6 +12,9 @@ import type { QueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { meQueryOptions } from "@/lib/queries";
 import { DashboardPage } from "@/pages/dashboard-page";
+import { EngagementDetailPage } from "@/pages/engagement-detail-page";
+import { EngagementsPage } from "@/pages/engagements-page";
+import { LLMSettingsPage } from "@/pages/llm-settings-page";
 import { LoginPage } from "@/pages/login-page";
 import { NotFoundPage } from "@/pages/not-found-page";
 
@@ -54,7 +57,51 @@ const dashboardRoute = createRoute({
   component: DashboardPage,
 });
 
-const routeTree = rootRoute.addChildren([loginRoute, dashboardRoute]);
+async function requireSession(context: RouterContext): Promise<void> {
+  try {
+    await context.queryClient.ensureQueryData(meQueryOptions);
+  } catch (error) {
+    if (isRedirect(error)) {
+      throw error;
+    }
+    throw redirect({ to: "/login" });
+  }
+}
+
+const engagementsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/engagements",
+  beforeLoad: async ({ context }) => {
+    await requireSession(context);
+  },
+  component: EngagementsPage,
+});
+
+const engagementDetailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/engagements/$engagementId",
+  beforeLoad: async ({ context }) => {
+    await requireSession(context);
+  },
+  component: EngagementDetailPage,
+});
+
+const llmSettingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/settings/llm",
+  beforeLoad: async ({ context }) => {
+    await requireSession(context);
+  },
+  component: LLMSettingsPage,
+});
+
+const routeTree = rootRoute.addChildren([
+  loginRoute,
+  dashboardRoute,
+  engagementsRoute,
+  engagementDetailRoute,
+  llmSettingsRoute,
+]);
 
 function ErrorPage({ error }: { error: unknown }) {
   return (

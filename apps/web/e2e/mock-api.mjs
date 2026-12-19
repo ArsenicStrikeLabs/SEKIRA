@@ -27,6 +27,18 @@ const accounts = {
 
 const sessions = new Map();
 
+// Minimal Phase 1 state for local Playwright fallback runs.
+const engagements = [];
+const llmProfiles = [];
+let sequence = 1;
+function nextId() {
+  const id = String(sequence++).padStart(8, "0");
+  return `33333333-3333-4333-8333-${id}`;
+}
+function nowIso() {
+  return new Date().toISOString();
+}
+
 function decodeBase32(value) {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
   let bits = 0;
@@ -189,6 +201,133 @@ const server = createServer(async (request, response) => {
       return;
     }
     sendJson(response, 200, Object.values(accounts).map(userOut));
+    return;
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/engagements") {
+    const account = currentUser(request);
+    if (!account) {
+      error(response, 401, "unauthenticated", "a valid session is required");
+      return;
+    }
+    sendJson(response, 200, account.roles.includes("admin") ? engagements : []);
+    return;
+  }
+  if (request.method === "POST" && url.pathname === "/api/v1/engagements") {
+    const account = currentUser(request);
+    if (!account) {
+      error(response, 401, "unauthenticated", "a valid session is required");
+      return;
+    }
+    if (!account.roles.some((role) => role === "admin" || role === "operator")) {
+      error(response, 403, "forbidden", "insufficient role for this operation");
+      return;
+    }
+    try {
+      const body = await readJson(request);
+      const timestamp = nowIso();
+      const engagement = {
+        id: nextId(),
+        name: String(body.name ?? ""),
+        client_name: body.client_name ?? null,
+        status: "active",
+        starts_at: null,
+        ends_at: null,
+        roe_artifact_id: null,
+        created_by: account.id,
+        settings: {},
+        created_at: timestamp,
+        updated_at: timestamp,
+        membership_role: "owner",
+      };
+      engagements.push(engagement);
+      sendJson(response, 201, engagement);
+    } catch {
+      error(response, 400, "bad_request", "invalid request");
+    }
+    return;
+  }
+  const engagementMatch = url.pathname.match(/^\/api\/v1\/engagements\/([^/]+)$/);
+  if (request.method === "GET" && engagementMatch) {
+    const account = currentUser(request);
+    if (!account) {
+      error(response, 401, "unauthenticated", "a valid session is required");
+      return;
+    }
+    const engagement = engagements.find((item) => item.id === engagementMatch[1]);
+    if (!engagement) {
+      error(response, 404, "not_found", "engagement not found");
+      return;
+    }
+    sendJson(response, 200, engagement);
+    return;
+  }
+  if (request.method === "GET" && url.pathname === "/api/v1/llm-profiles") {
+    const account = currentUser(request);
+    if (!account) {
+      error(response, 401, "unauthenticated", "a valid session is required");
+      return;
+    }
+    sendJson(response, 200, llmProfiles);
+    return;
+  }
+  if (request.method === "POST" && url.pathname === "/api/v1/llm-profiles") {
+    const account = currentUser(request);
+    if (!account) {
+      error(response, 401, "unauthenticated", "a valid session is required");
+      return;
+    }
+    if (!account.roles.includes("admin")) {
+      error(response, 403, "forbidden", "insufficient role for this operation");
+      return;
+    }
+    try {
+      const body = await readJson(request);
+      const timestamp = nowIso();
+      const provider = String(body.model ?? "").split("/")[0] || "unknown";
+      const profile = {
+        id: nextId(),
+        engagement_id: body.engagement_id ?? null,
+        name: String(body.name ?? ""),
+        model: String(body.model ?? ""),
+        provider,
+        base_url: body.base_url ?? null,
+        configured: Boolean(body.api_key || body.api_key_ref),
+        params: body.params ?? {},
+        fallback: body.fallback ?? [],
+        roles: [...(body.roles ?? [])].sort(),
+        is_default: Boolean(body.is_default),
+        created_by: account.id,
+        created_at: timestamp,
+        updated_at: timestamp,
+      };
+      llmProfiles.push(profile);
+      sendJson(response, 201, profile);
+    } catch {
+      error(response, 400, "bad_request", "invalid request");
+    }
+    return;
+  }
+  if (request.method === "POST" && url.pathname.match(/^\/api\/v1\/llm-profiles\/[^/]+\/test$/)) {
+    const account = currentUser(request);
+    if (!account) {
+      error(response, 401, "unauthenticated", "a valid session is required");
+      return;
+    }
+    if (!account.roles.includes("admin")) {
+      error(response, 403, "forbidden", "insufficient role for this operation");
+      return;
+    }
+    sendJson(response, 200, {
+      ok: true,
+      status: "success",
+      model: "mock/model",
+      provider: "mock",
+      latency_ms: 1,
+      first_token_ms: 1,
+      call_id: 1,
+      message: "connection successful",
+      error: null,
+    });
     return;
   }
   if (request.method === "GET" && url.pathname === "/api/v1/me/stream") {

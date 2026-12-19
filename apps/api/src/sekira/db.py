@@ -29,15 +29,21 @@ class Database:
         await self.engine.dispose()
 
 
-def create_database(settings: Settings) -> Database:
+def create_database_for_url(database_url: str) -> Database:
+    """Create the async engine/session factory from a raw PostgreSQL URL."""
+
     engine = create_async_engine(
-        settings.database_url,
+        database_url,
         pool_pre_ping=True,
         pool_size=10,
         max_overflow=20,
     )
     sessionmaker = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
     return Database(engine=engine, sessionmaker=sessionmaker)
+
+
+def create_database(settings: Settings) -> Database:
+    return create_database_for_url(settings.database_url)
 
 
 async def session_scope(

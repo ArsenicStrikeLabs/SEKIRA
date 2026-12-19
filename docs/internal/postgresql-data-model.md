@@ -31,7 +31,7 @@ secret_refs(id, name UNIQUE, openbao_path, created_at)
 
 ```sql
 engagements(id, name, client_name, status, starts_at, ends_at,
-            roe_artifact_id, created_by, settings JSONB)
+            roe_artifact_id, created_by, settings JSONB, created_at, updated_at)
 companies(id, engagement_id, name, notes)
 target_assets(id, engagement_id, company_id, kind, value,
               discovered_at, tested_at, status, metadata JSONB)
@@ -65,18 +65,21 @@ killchain_events(id, engagement_id, run_id, objective_id, stage,
 
 ```sql
 llm_profiles(id, engagement_id, name, model, base_url, api_key_ref,
-             params JSONB, fallback JSONB, is_default, created_by)
+             params JSONB, fallback JSONB, roles JSONB, is_default,
+             created_by, created_at, updated_at)
 llm_calls(id, engagement_id, run_id, profile_id, model, provider,
-          role, request_tokens, response_tokens, cost_usd,
-          latency_ms, status, error, created_at)
+          role, request_tokens, response_tokens, cache_tokens, cost_usd,
+          latency_ms, first_token_ms, status, error, is_fallback, attempt,
+          created_at)
 agent_threads(id, engagement_id, title, created_by, created_at)
 agent_chat_messages(id, thread_id, role, content, tool_call_id,
                     token_count, created_at)
 agent_runs(id, engagement_id, objective_id, thread_id, playbook_run_id,
-           status, stage, budget JSONB, usage JSONB, started_at, ended_at)
+           status, stage, budget JSONB, usage JSONB, error, started_at,
+           ended_at, created_at, updated_at)
 agent_messages(id, run_id, role, content, tool_call_id, token_count,
                created_at)
-tool_calls(id, run_id, tool_name, source, arguments JSONB,
+tool_calls(id, engagement_id, run_id, tool_name, source, arguments JSONB,
            result_summary, status, started_at, ended_at)
 ```
 
@@ -181,12 +184,12 @@ audit_logs(id BIGSERIAL, engagement_id, actor_type, actor_id, action,
 ## Statistics Rollup
 
 ```sql
-metrics_daily(day, engagement_id, company_id, profile_id, model,
+metrics_daily(id, day, engagement_id, company_id, profile_id, model,
               stage, tactic, technique, llm_calls, input_tokens,
               output_tokens, cost_usd, findings_open, findings_new,
               findings_closed, assets_in_scope, assets_tested,
-              PRIMARY KEY (day, engagement_id, company_id, profile_id,
-                           model, stage, tactic, technique))
+              UNIQUE NULLS NOT DISTINCT (day, engagement_id, company_id,
+              profile_id, model, stage, tactic, technique))
 ```
 
 ## Key Queries

@@ -13,13 +13,16 @@ from fastapi import FastAPI, Request, Response
 from starlette.middleware.base import RequestResponseEndpoint
 
 from sekira import __version__
+from sekira.agent.dispatcher import build_run_dispatcher
 from sekira.api.router import build_api_router
 from sekira.body_limit import BodyLimitMiddleware
 from sekira.config import Settings, get_settings
 from sekira.db import create_database
 from sekira.errors import error_response, register_error_handlers
 from sekira.events.broadcaster import EventBroadcaster
+from sekira.llm import LiteLLMGateway
 from sekira.maintenance import event_maintenance_loop
+from sekira.secrets import OpenBaoSecretStore
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +69,16 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     database = create_database(settings)
     app.state.db = database
     app.state.readiness_lock = asyncio.Lock()
+    app.state.secret_store = OpenBaoSecretStore(
+        addr=settings.openbao_addr,
+        token=settings.openbao_token,
+        token_file=settings.openbao_token_file,
+        timeout_seconds=settings.openbao_timeout_seconds,
+    )
+    app.state.llm_gateway = LiteLLMGateway()
+    app.state.run_dispatcher = build_run_dispatcher(
+        app_state=app.state, database=database, settings=settings
+    )
     broadcaster = EventBroadcaster(database, settings)
     app.state.broadcaster = broadcaster
     broadcaster.start()
@@ -78,6 +91,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         maintenance_task.cancel()
         with suppress(asyncio.CancelledError):
             await maintenance_task
+        with suppress(Exception):
+            await app.state.run_dispatcher.close()
         await broadcaster.stop()
         await database.dispose()
 
@@ -101,6 +116,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.broadcaster = None
     app.state.readiness_lock = None
     app.state.readiness_cache = None
+    app.state.secret_store = None
+    app.state.llm_gateway = None
+    app.state.run_dispatcher = None
     app.state.rate_limiter = _RateLimiter(
         limit=resolved.api_rate_limit_requests,
         window_seconds=resolved.api_rate_limit_window_seconds,
