@@ -20,25 +20,31 @@ audit notes are in
 
 Phase 0 delivers:
 
-- Monorepo: `apps/web` (React 19 + Vite 7), `apps/api` (FastAPI 0.115),
+- Monorepo: `apps/web` (React 19 + Vite 7), `apps/api` (FastAPI 0.168),
   `apps/worker` (ARQ 0.26), `packages/sekira-core`, `deploy/compose`.
 - PostgreSQL 16 + Alembic with identity/access tables, `attack_techniques`
   catalog (14 canonical tactics, 852 technique rows from ATT&CK 16.1), the
-  `killchain_stage` PostgreSQL enum, monthly partitioned `events`, and an
-  append-only trigger.
-- Local auth: Argon2id, TOTP provisioning, encrypted TOTP secrets, DB-backed
-  HttpOnly session cookies (JWT), refresh/logout, and RBAC
-  (`admin`, `operator`, `viewer`, `auditor`).
-- API v1 with consistent error envelopes, health/readiness probes, admin user
+  `killchain_stage` PostgreSQL enum, monthly partitioned `events` with partition
+  maintenance/retention, append-only triggers, least-privilege runtime role, and
+  hash-chained audit logging.
+- Local auth: Argon2id, TOTP provisioning with replay protection, separate
+  TOTP encryption keyring with rotation, DB-backed HttpOnly session cookies
+  (JWT) with absolute lifetime, login throttling, atomic refresh/logout, and
+  RBAC (`admin`, `operator`, `viewer`, `auditor`).
+- API v1 with consistent error envelopes, allowlisted-Origin CSRF protection,
+  body/rate limits, cached authenticated readiness probes, admin user
   management, and SSE endpoints.
 - SSE hub: PostgreSQL `LISTEN/NOTIFY`, `Last-Event-ID` replay (500 events / 5
   minutes), `resync` on replay gaps or slow clients, heartbeat, event type
-  filters, and a one-hour stream ceiling.
+  filters, engagement/notification ACLs, connection limits, session/role
+  revalidation, and a one-hour stream ceiling.
 - SPA shell with login, TOTP form, empty dashboard, authenticated routing, SSE
   connection indicator, and logout.
-- Podman 5 / podman-compose deployment with Caddy 2, PostgreSQL, Redis, MinIO,
-  OpenBao (local dev mode), sandbox-runner placeholder, and OTel collector.
-- Python + TypeScript tests, Ruff, mypy, Vitest, Playwright configuration.
+- Podman 5 / podman-compose deployment with Caddy 2, PostgreSQL, Redis,
+  S3-compatible object store (SeaweedFS mini), raft-backed OpenBao with
+  generated unseal material, hardened sandbox-runner, and OTel collector.
+- Python + TypeScript tests, Ruff, mypy, Vitest, Playwright configuration, plus
+  pip-audit, SBOM, and Trivy CVE scan gates.
 
 ## Repository layout
 
@@ -47,16 +53,19 @@ apps/
   api/            FastAPI control plane, Alembic migrations, pytest suite
   worker/         ARQ worker, heartbeat, healthcheck
   web/            React 19 SPA (TanStack Router/Query, Tailwind 4, shadcn/ui)
-  sandbox-runner/ Phase 0 execution-plane placeholder (sandbox network only)
+  sandbox-runner/ Phase 0 execution boundary (internal network; exec disabled by default)
 packages/
   sekira-core/    Shared kill-chain, roles, event envelope, ATT&CK catalog loader
 deploy/
   compose/        podman-compose stack
-  containers/     API, worker, web, and sandbox-runner Containerfiles
-  caddy/          Caddyfile (TLS, SSE proxy, SPA)
+  containers/     Caddy, API, worker, web, and sandbox-runner Containerfiles
+  caddy/          Caddyfile (TLS, SSE proxy, server-side SPA auth gate)
   otel/           OpenTelemetry Collector config
-  openbao/        Local dev bootstrap + production config reference
+  openbao/        Raft config + init/unseal bootstrap
+  objectstore/    SeaweedFS mini S3 identity/bucket bootstrap
+  postgres/       Runtime role bootstrap init script
 docs/
+  adr/            Architecture Decision Records
   internal/       Architecture, security, data model, roadmap
   implementation/ Phase 0 implementation and audit record
 ```
@@ -89,6 +98,8 @@ docker run -d --name sekira-dev-pg \
 
 export SEKIRA_DATABASE_URL=postgresql+asyncpg://sekira:sekira@127.0.0.1:55432/sekira
 export SEKIRA_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+export SEKIRA_TOTP_ENCRYPTION_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+export SEKIRA_TRUSTED_ORIGINS="http://localhost:5173"
 export SEKIRA_SESSION_COOKIE_SECURE=false   # local http://localhost
 ```
 
@@ -148,25 +159,34 @@ Or run the combined gates:
 make audit
 ```
 
-Playwright specs live in `apps/web/e2e`; install browsers once with
-`npx --prefix apps/web playwright install chromium` and run
-`npm --prefix apps/web run test:e2e`.
+Playwright specs live in `apps/web/e2e`; run `npm --prefix apps/web run test:e2e`.
+The config falls back to `/usr/bin/chromium` when present and starts a local
+mock API unless a real API is already running on `:8000` (CI uses the real API).
+Install Playwright browsers with `npx --prefix apps/web playwright install chromium`
+if no system Chromium is available.
 
 ## Security notes
 
-- All API routes except login and health probes require a valid HttpOnly session
-  cookie. Unsafe requests with a cross-site `Origin` are rejected.
-- The API and worker never expose PostgreSQL, Redis, MinIO, or OpenBao ports.
-- The sandbox-runner placeholder is on an internal-only network with a
-  read-only root filesystem, no capabilities, and no control-plane credentials.
+- All API routes except login and liveness probes require a valid HttpOnly
+  session cookie. Unsafe requests require an allowlisted `Origin`; the `Host`
+  header is never trusted for CSRF decisions. Login attempts are throttled per
+  account/IP before Argon2 verification, and TOTP codes are single-use.
+- The API and worker never expose PostgreSQL, Redis, the object store, or OpenBao ports.
+- The sandbox-runner is on an internal-only network with a read-only root
+  filesystem, no capabilities, no control-plane credentials, and execution
+  disabled by default (opt-in requires a bearer token plus rate/worker/output
+  limits).
 - SSE endpoints are authenticated, strictly filter engagement events, and use
   server-side type filters; slow clients are disconnected and directed to replay.
-- The local compose OpenBao runs in dev mode and MinIO uses the pinned Bitnami
-  Legacy packaging (see `deploy/README.md`). Both must be replaced/hardened
-  before production secret handling.
+- Compose uses a raft-backed OpenBao with generated unseal material and a
+  pinned S3-compatible SeaweedFS object store (see `deploy/README.md`). All
+  services run read-only, non-root, with dropped capabilities and resource
+  limits; `web` and `api` are on separate networks so Caddy is the only API
+  entrypoint.
 - Vitest 3 is fixed by the architecture docs; its current dev-only dependency
-  advisories are recorded in the Phase 0 audit note. Runtime dependencies pass
-  `npm audit --omit=dev`.
+  advisories remain a tracked deviation, and runtime dependencies pass
+  `npm audit --omit=dev`. See [`docs/adr/0001-phase0-stack-deviations.md`](docs/adr/0001-phase0-stack-deviations.md)
+  for the approved Phase 0 stack deviations (object store and backend versions).
 
 ## Documentation map
 
@@ -180,3 +200,4 @@ Playwright specs live in `apps/web/e2e`; install browsers once with
 | [`docs/internal/sandbox-and-security.md`](docs/internal/sandbox-and-security.md) | Isolation, scope guard, audit, HITL |
 | [`docs/internal/roadmap.md`](docs/internal/roadmap.md) | Phase 0–5 implementation order |
 | [`docs/implementation/phase-0-foundations.md`](docs/implementation/phase-0-foundations.md) | Phase 0 implementation + audit record |
+| [`docs/adr/0001-phase0-stack-deviations.md`](docs/adr/0001-phase0-stack-deviations.md) | Phase 0 ADR: object store and backend dependency deviations |

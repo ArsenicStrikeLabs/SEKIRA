@@ -11,10 +11,12 @@ Implementation and audit evidence:
 
 - Repo structure: `apps/web` (React 19 + Vite 7), `apps/api` (FastAPI),
   `apps/worker` (ARQ), `packages/`, `deploy/compose`.
-- PostgreSQL 16 + Alembic, Redis 7, MinIO, OpenBao.
+- PostgreSQL 16 + Alembic, Redis 7, S3-compatible object store (SeaweedFS mini
+  in compose; see [ADR 0001](../adr/0001-phase0-stack-deviations.md)), OpenBao
+  (raft-backed).
 - Local auth with Argon2id + TOTP, session cookie, RBAC.
 - Podman 5 + podman-compose + Caddy 2: `web`, `api`, `worker`, `postgres`,
-  `redis`, `minio`, `openbao`, `sandbox-runner`, `otel-collector`.
+  `redis`, `objectstore`, `openbao`, `sandbox-runner`, `otel-collector`.
 - API v1 contract, basic SSE hub (`events`, heartbeat, replay), SPA shell, login
   page, and empty dashboard.
 - `attack_techniques` catalog and kill-chain stage enum.
@@ -33,7 +35,8 @@ Implementation and audit evidence:
 
 - Shell exec in gVisor containers + PTY WebSocket + xterm.js.
 - Scope guard in tool middleware + WireGuard egress.
-- Append-only audit log + hash chain + secret redaction.
+- Full audit-log verification/retention and secret redaction (Phase 0 already
+  provides the append-only hash-chained audit table and event writers).
 - MCP registry, sandbox MCP servers, per-tool permissions.
 - C2 listener and implant simulator on the sandbox network, `c2_sessions`,
   `c2_events`, and shell spawning.
@@ -44,7 +47,7 @@ Implementation and audit evidence:
 - Agent chat: threads, messages, tool calls, approvals, and objective intake.
 - Skill loader + versioning with stage and ATT&CK metadata.
 - YAML playbook engine with approval gates and kill-chain transitions.
-- Finding CRUD + MinIO evidence artifacts.
+- Finding CRUD + S3-compatible object-store evidence artifacts.
 - mitmproxy 11 and tcpdump 4.99 for traffic records, viewer, and live SSE.
 
 ## Phase 4 — Graph, Kill Chain & ATT&CK (2 weeks)
@@ -61,7 +64,7 @@ Implementation and audit evidence:
 - gVisor isolation tests, escape tests, scope guard tests, and prompt-injection
   evaluation.
 - Budget guard, rate limit, OpenTelemetry, Prometheus, Grafana, and Loki.
-- Backup and restore for PostgreSQL, MinIO, and OpenBao.
+- Backup and restore for PostgreSQL, the object store, and OpenBao.
 - Security checklist in [sandbox-and-security.md](sandbox-and-security.md) is
   satisfied.
 

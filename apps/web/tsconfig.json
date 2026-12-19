@@ -20,10 +20,9 @@
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "types": ["vite/client", "node"],
-    "baseUrl": ".",
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["./src/*"]
     }
   },
-  "include": ["src", "e2e", "vite.config.ts", "playwright.config.ts"]
+  "include": ["src", "e2e", "server.d.mts", "vite.config.ts", "playwright.config.ts"]
 }

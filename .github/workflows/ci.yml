@@ -18,10 +18,13 @@ env:
   PYTHON_VERSION: "3.12"
   NODE_VERSION: "22"
   UV_VERSION: "0.13.16"
+  TRIVY_IMAGE: aquasec/trivy:0.58.2@sha256:665030f4d33a82c1e8d9d5e0453365842236723c1ee5cc3becca698268e66a56
+  CADDY_IMAGE: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+  OTEL_IMAGE: otel/opentelemetry-collector-contrib:0.119.0@sha256:36c35cc213c0f3b64d6e8a3e844dc90822f00725e0e518eaed5b08bcc2231e72
 
 jobs:
   backend:
-    name: Backend (ruff, mypy, pytest)
+    name: Backend (ruff, mypy, pytest, pip-audit)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 
@@ -43,6 +46,7 @@ jobs:
     env:
       SEKIRA_ENV: test
       SEKIRA_SECRET_KEY: ci-secret-key-0123456789abcdef0123456789abcdef
+      SEKIRA_TOTP_ENCRYPTION_KEY: ci-totp-key-0123456789abcdef0123456789abcdef0123
       SEKIRA_TEST_DATABASE_URL: postgresql+asyncpg://sekira:sekira@127.0.0.1:5432/sekira_test
       SEKIRA_DATABASE_URL: postgresql+asyncpg://sekira:sekira@127.0.0.1:5432/sekira_test
       SEKIRA_SESSION_COOKIE_SECURE: "false"
@@ -78,6 +82,41 @@ jobs:
 
       - name: pytest (real PostgreSQL 16)
         run: uv run pytest -q
+
+      - name: pip-audit
+        run: uv run pip-audit
+
+  security:
+    name: Supply chain (SBOM, Trivy CVE scan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate CycloneDX SBOM
+        run: |
+          mkdir -p sbom
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/sbom:/out" "$TRIVY_IMAGE" \
+            fs --quiet --format cyclonedx --output /out/sekira.cdx.json \
+            --skip-dirs .git --skip-dirs .venv --skip-dirs apps/web/node_modules \
+            --skip-dirs apps/web/dist /src
+
+      - name: Upload SBOM
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sekira-sbom
+          path: sbom/sekira.cdx.json
+
+      - name: Trivy CVE scan (HIGH/CRITICAL)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" "$TRIVY_IMAGE" \
+            fs --quiet --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed \
+            --skip-dirs .git --skip-dirs .venv --skip-dirs apps/web/node_modules \
+            --skip-dirs apps/web/dist /src
 
   web:
     name: Web (typecheck, vitest, build, audit)
@@ -120,19 +159,74 @@ jobs:
         run: npm audit --omit=dev --audit-level=high
 
   web-e2e:
-    name: Web E2E (Playwright Chromium)
+    name: Web E2E (Playwright Chromium against real API)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
 
-    defaults:
-      run:
-        working-directory: apps/web
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+        env:
+          POSTGRES_USER: sekira
+          POSTGRES_PASSWORD: sekira
+          POSTGRES_DB: sekira
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sekira -d sekira"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      SEKIRA_ENV: test
+      SEKIRA_SECRET_KEY: ci-e2e-secret-key-0123456789abcdef0123456789abcdef
+      SEKIRA_TOTP_ENCRYPTION_KEY: ci-e2e-totp-key-0123456789abcdef0123456789abcdef0123
+      SEKIRA_DATABASE_URL: postgresql+asyncpg://sekira:sekira@127.0.0.1:5432/sekira
+      SEKIRA_REDIS_URL: redis://127.0.0.1:6379/0
+      SEKIRA_MINIO_ENDPOINT: http://127.0.0.1:9000
+      SEKIRA_OPENBAO_ADDR: http://127.0.0.1:8200
+      SEKIRA_SESSION_COOKIE_SECURE: "false"
+      SEKIRA_TRUSTED_ORIGINS: http://127.0.0.1:5173,http://localhost:5173
+      SEKIRA_LOG_LEVEL: WARNING
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install "$PYTHON_VERSION"
+
+      - name: Sync Python workspace
+        run: uv sync --all-packages --frozen
+
+      - name: Migrate and seed E2E accounts
+        run: |
+          (cd apps/api && ../../.venv/bin/alembic upgrade head)
+          ADMIN_JSON=$(.venv/bin/sekira create-user --email admin@example.com --password correct-horse-battery --role admin)
+          VIEWER_JSON=$(.venv/bin/sekira create-user --email viewer@example.com --password correct-horse-battery --role viewer)
+          python3 -c 'import json, sys; print("E2E_ADMIN_TOTP_SECRET=" + json.loads(sys.argv[1])["totp_secret"]); print("E2E_VIEWER_TOTP_SECRET=" + json.loads(sys.argv[2])["totp_secret"])' "$ADMIN_JSON" "$VIEWER_JSON" >> "$GITHUB_ENV"
+
+      - name: Start API
+        run: |
+          (cd apps/api && nohup ../../.venv/bin/uvicorn sekira.main:app --host 127.0.0.1 --port 8000 >/tmp/sekira-api.log 2>&1 &)
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8000/healthz >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/sekira-api.log
+          exit 1
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -142,12 +236,15 @@ jobs:
           cache-dependency-path: apps/web/package-lock.json
 
       - name: Install dependencies
+        working-directory: apps/web
         run: npm ci --no-audit --no-fund
 
       - name: Install Chromium
+        working-directory: apps/web
         run: npx playwright install --with-deps chromium
 
       - name: Run Playwright specs
+        working-directory: apps/web
         run: npm run test:e2e
 
   deploy-config:
@@ -167,7 +264,8 @@ jobs:
       - name: Check shell scripts
         run: |
           sh -n deploy/containers/api-entrypoint.sh
-          sh -n deploy/openbao/dev-entrypoint.sh
+          sh -n deploy/openbao/entrypoint.sh
+          sh -n deploy/postgres/init-app-role.sh
 
       - name: Validate Caddyfile
         run: |
@@ -175,14 +273,14 @@ jobs:
             -e SEKIRA_SITE_ADDRESS=https://localhost \
             -e SEKIRA_TLS=internal \
             -v "$PWD/deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
-            caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 \
+            "$CADDY_IMAGE" \
             validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
       - name: Validate OTel collector config
         run: |
           docker run --rm \
             -v "$PWD/deploy/otel/collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro" \
-            otel/opentelemetry-collector-contrib:0.119.0@sha256:36c35cc213c0f3b64d6e8a3e844dc90822f00725e0e518eaed5b08bcc2231e72 \
+            "$OTEL_IMAGE" \
             validate --config=/etc/otelcol-contrib/config.yaml
 
   containers:
@@ -193,6 +291,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: caddy
+            dockerfile: deploy/containers/caddy.Containerfile
           - name: api
             dockerfile: deploy/containers/api.Containerfile
           - name: worker
@@ -210,3 +310,9 @@ jobs:
 
       - name: Build ${{ matrix.name }} image
         run: docker build -f "${{ matrix.dockerfile }}" -t "sekira-${{ matrix.name }}:ci" .
+
+      - name: Trivy image scan (${{ matrix.name }})
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
+            image --quiet --severity HIGH,CRITICAL --ignore-unfixed \
+            "sekira-${{ matrix.name }}:ci"

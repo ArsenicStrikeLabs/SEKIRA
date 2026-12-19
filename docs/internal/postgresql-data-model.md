@@ -1,7 +1,7 @@
 # PostgreSQL Data Model
 
 PostgreSQL 16 is the only source of truth. Redis 7 is only the ARQ queue and
-cache. MinIO stores artifacts. OpenBao stores secrets.
+cache. The S3-compatible object store stores artifacts. OpenBao stores secrets.
 
 ## Schema Principles
 
@@ -10,7 +10,7 @@ cache. MinIO stores artifacts. OpenBao stores secrets.
   contain OpenBao KV v2 paths.
 - The `events`, `logs`, `traffic_records`, and `audit_logs` tables are
   append-only and partitioned by month.
-- Large evidence is stored in MinIO. The database stores metadata, hashes, and
+- Large evidence is stored in the S3-compatible object store. The database stores metadata, hashes, and
   `artifact_id`.
 - `audit_logs` uses a hash chain with `prev_hash` and `hash`. Triggers reject
   UPDATE and DELETE.
@@ -266,7 +266,7 @@ ORDER BY last_checkin_at DESC;
 
 ## Retention & Operations
 
-- `events`: 30-day retention and JSONL archive to MinIO.
+- `events`: 30-day retention and JSONL archive to the S3-compatible object store.
 - `logs`: 90-day retention, monthly partitions.
 - `traffic_records`: 90-day metadata retention; PCAP follows the engagement
   policy.

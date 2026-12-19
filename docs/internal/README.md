@@ -29,6 +29,7 @@ and is subject to the engagement scope.
 | [sse-spa-and-api.md](sse-spa-and-api.md) | SPA architecture, SSE contract, events, reconnect, API endpoints |
 | [sandbox-and-security.md](sandbox-and-security.md) | Execution isolation, scope guard, HITL, audit, kill switch |
 | [roadmap.md](roadmap.md) | Implementation stages from MVP to v1 |
+| [../adr/0001-phase0-stack-deviations.md](../adr/0001-phase0-stack-deviations.md) | ADR for Phase 0 object-store and backend dependency stack deviations |
 
 ## Architecture
 
@@ -48,7 +49,7 @@ Caddy 2 (TLS, reverse proxy, SSE without buffering)
    ├── FastAPI (control plane, SSE, auth)
    ├── PostgreSQL 16 (source of truth, event replay, graph)
    ├── Redis 7 + ARQ (job queue)
-   ├── MinIO (artifact, evidence, report, PCAP)
+   ├── S3-compatible object store (SeaweedFS mini in compose; artifacts/evidence/PCAP)
    └── OpenBao (LLM/MCP secrets)
           │
           ▼
@@ -81,7 +82,7 @@ implementation. Details and usage purposes are in
 | Charts | Recharts 3 | LLM, coverage, and finding statistics |
 | UI state | Zustand 5 | Ephemeral panel/filter state |
 | Editor | Monaco Editor 4 | Edit skill/playbook YAML |
-| API | Python 3.12 + FastAPI 0.115 | Async REST, SSE, WebSocket PTY |
+| API | Python 3.12 + FastAPI 0.168 | Async REST, SSE, WebSocket PTY |
 | Validation | Pydantic 2 | Request/event/playbook schemas |
 | ORM | SQLAlchemy 2 async + asyncpg + Alembic 1 | PostgreSQL queries and migrations |
 | SSE | sse-starlette 2 + Uvicorn 0.34 | Event stream, heartbeat, replay |
@@ -89,7 +90,7 @@ implementation. Details and usage purposes are in
 | MCP | MCP Python SDK 1 | MCP server client and registry |
 | Queue | Redis 7 + ARQ 0.26 | Agent/playbook/traffic jobs |
 | Database | PostgreSQL 16 | Source of truth, graph, event replay, FTS |
-| Object storage | MinIO | Artifact, evidence, report, PCAP |
+| Object storage | S3-compatible object store (SeaweedFS mini pinned in compose) | Artifact, evidence, report, PCAP |
 | Secret | OpenBao KV v2 | LLM/MCP API keys |
 | Sandbox | Podman 5 rootless + gVisor runsc | Execution isolation |
 | Traffic | mitmproxy 11 + tcpdump 4.99 | HTTP(S) records and PCAP |
@@ -97,7 +98,7 @@ implementation. Details and usage purposes are in
 | Proxy/TLS | Caddy 2 | TLS, routing, SSE |
 | Observability | OpenTelemetry Collector + Prometheus 3 + Grafana 12 + Loki 3 | Traces, metrics, logs |
 | Deploy | Podman 5 + podman-compose + Buildah | Self-hosted single-node |
-| Test | Vitest 3 + Playwright 1; pytest 8 + Ruff + mypy | Unit, E2E, lint, type-check |
+| Test | Vitest 3 + Playwright 1; pytest 9 + Ruff + mypy | Unit, E2E, lint, type-check |
 
 ## Core Security Boundaries
 

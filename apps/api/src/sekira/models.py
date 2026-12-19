@@ -6,10 +6,12 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from sekira_core.events import PERSISTABLE_EVENT_TYPES
 from sekira_core.killchain import KillChainStage
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
     ForeignKey,
@@ -28,6 +30,10 @@ from sekira.db import Base
 
 def _stage_values() -> list[str]:
     return [stage.value for stage in KillChainStage]
+
+
+def _event_type_values() -> list[str]:
+    return sorted(event_type.value for event_type in PERSISTABLE_EVENT_TYPES)
 
 
 killchain_stage_enum = Enum(
@@ -49,6 +55,7 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
     totp_secret_enc: Mapped[str] = mapped_column(Text, nullable=False)
+    last_totp_step: Mapped[int | None] = mapped_column(BigInteger(), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -104,6 +111,99 @@ class Session(Base):
     __table_args__ = (Index("ix_sessions_user_id", "user_id"),)
 
 
+class LoginAttempt(Base):
+    __tablename__ = "login_attempts"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    scope: Mapped[str] = mapped_column(String(16), nullable=False)
+    key_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    attempted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
+
+    __table_args__ = (
+        Index("ix_login_attempts_scope_key_time", "scope", "key_hash", "attempted_at"),
+    )
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    engagement_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    actor_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    subject_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    subject_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    attrs: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
+    prev_hash: Mapped[str] = mapped_column(String(64), nullable=False, server_default=text("''"))
+    hash: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    __table_args__ = (
+        Index("ix_audit_logs_created_at", "created_at"),
+        Index("ix_audit_logs_engagement_id", "engagement_id"),
+    )
+
+
+class Engagement(Base):
+    __tablename__ = "engagements"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'active'"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    members: Mapped[list[EngagementMember]] = relationship(
+        back_populates="engagement", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft', 'active', 'closed', 'archived')",
+            name="ck_engagements_status",
+        ),
+    )
+
+
+class EngagementMember(Base):
+    __tablename__ = "engagement_members"
+
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("engagements.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'member'"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    engagement: Mapped[Engagement] = relationship(back_populates="members")
+
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('owner', 'member', 'viewer')",
+            name="ck_engagement_members_role",
+        ),
+    )
+
+
 class SecretRef(Base):
     __tablename__ = "secret_refs"
 
@@ -151,10 +251,18 @@ class Event(Base):
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
+        DateTime(timezone=True),
+        primary_key=True,
+        nullable=False,
+        server_default=text("clock_timestamp()"),
     )
 
     __table_args__ = (
         Index("ix_events_engagement_id_id", "engagement_id", "id"),
         Index("ix_events_created_at", "created_at"),
+        CheckConstraint(
+            "type IN (" + ", ".join(f"'{value}'" for value in _event_type_values()) + ")",
+            name="ck_events_type",
+        ),
+        CheckConstraint("jsonb_typeof(payload) = 'object'", name="ck_events_payload_object"),
     )

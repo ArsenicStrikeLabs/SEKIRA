@@ -55,6 +55,7 @@ const STREAM_LABEL: Record<StreamStatus, string> = {
   connecting: "Connecting",
   live: "Live",
   reconnecting: "Reconnecting",
+  unauthorized: "Signed out",
 };
 
 function SidebarContent({ user }: { user: User }) {
@@ -137,7 +138,11 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
   const mobileNavOpen = useUiStore((state) => state.mobileNavOpen);
   const toggleMobileNav = useUiStore((state) => state.toggleMobileNav);
   const setMobileNavOpen = useUiStore((state) => state.setMobileNavOpen);
-  const streamStatus = useEventStream("/api/v1/me/stream");
+  const streamStatus = useEventStream("/api/v1/me/stream", {
+    onUnauthorized: async () => {
+      await router.navigate({ to: "/login", replace: true });
+    },
+  });
 
   const logoutMutation = useMutation({
     mutationFn: logout,

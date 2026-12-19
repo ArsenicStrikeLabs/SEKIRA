@@ -29,6 +29,7 @@ async def test_live_and_ready_probes(
     monkeypatch: pytest.MonkeyPatch,
     database: Database,
     settings: Settings,
+    create_account: Any,
 ) -> None:
     live = await api_client.get("/api/v1/health/live")
     assert live.status_code == 200
@@ -44,6 +45,16 @@ async def test_live_and_ready_probes(
 
     monkeypatch.setattr(health_routes, "_check_redis", fake_redis)
     monkeypatch.setattr(health_routes, "_check_http", fake_http)
+    account = await create_account()
+    login = await api_client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": account.user.email,
+            "password": "correct-horse-battery",
+            "totp_code": pyotp.TOTP(account.totp_secret).now(),
+        },
+    )
+    assert login.status_code == 200
     ready = await api_client.get("/api/v1/health/ready")
     assert ready.status_code == 200
     assert ready.json() == {
@@ -60,6 +71,14 @@ async def test_live_and_ready_probes(
         return False
 
     monkeypatch.setattr(health_routes, "_check_http", failing_http)
+    # Expire the short readiness cache so the degraded probe runs fresh checks.
+    import time as _time
+
+    # Access the running app through the route request is indirect; reset TTL via new app is heavy.
+    # Instead age the cached expiry in the test client's app state if available.
+    cached = getattr(api_client._transport, "app", None)
+    if cached is not None and cached.state.readiness_cache is not None:
+        cached.state.readiness_cache = (_time.monotonic() - 1, cached.state.readiness_cache[1])
     degraded = await api_client.get("/api/v1/health/ready")
     assert degraded.status_code == 503
     body = degraded.json()

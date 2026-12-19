@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Coroutine
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -20,18 +21,25 @@ def _cookie_attrs(response: httpx.Response) -> str:
     return response.headers.get("set-cookie", "").lower()
 
 
+def _totp_at(secret: str, step_offset: int = 0) -> str:
+    moment = datetime.now(UTC) + timedelta(seconds=30 * step_offset)
+    return pyotp.TOTP(secret).at(moment)
+
+
 async def _login(
     client: httpx.AsyncClient,
     account: CreatedUser,
     password: str = "correct-horse-battery",
     totp_code: str | None = None,
+    *,
+    step_offset: int = 0,
 ) -> httpx.Response:
     return await client.post(
         "/api/v1/auth/login",
         json={
             "email": account.user.email,
             "password": password,
-            "totp_code": totp_code or pyotp.TOTP(account.totp_secret).now(),
+            "totp_code": totp_code or _totp_at(account.totp_secret, step_offset),
         },
     )
 
@@ -60,6 +68,7 @@ async def test_login_me_refresh_and_logout_cookie_flow(
     assert me.status_code == 200
     assert me.json()["email"] == "admin@example.com"
     assert me.headers["cache-control"] == "no-store"
+    assert me.headers["x-sekira-authenticated"] == "1"
 
     old_token = api_client.cookies.get(settings.session_cookie_name)
     assert old_token
@@ -152,7 +161,11 @@ async def test_secure_cookie_attribute_when_configured(
     account = await create_account()
     async with application.router.lifespan_context(application):
         transport = httpx.ASGITransport(app=application)
-        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+            headers={"origin": "http://testserver"},
+        ) as client:
             response = await _login(client, account)
             assert response.status_code == 200
             assert "; secure" in _cookie_attrs(response)
@@ -210,7 +223,7 @@ async def test_rbac_admin_only_user_management_and_totp_provisioning(
     assert login.status_code == 200
 
     # Switch back to the admin and exercise the update path.
-    assert (await _login(api_client, admin)).status_code == 200
+    assert (await _login(api_client, admin, step_offset=1)).status_code == 200
     viewer_id = viewer.user.id
     promoted = await api_client.patch(f"/api/v1/users/{viewer_id}", json={"roles": ["operator"]})
     assert promoted.status_code == 200
@@ -309,7 +322,7 @@ async def test_origin_csrf_guard_and_security_headers(
         json={
             "email": account.user.email,
             "password": "correct-horse-battery",
-            "totp_code": pyotp.TOTP(account.totp_secret).now(),
+            "totp_code": _totp_at(account.totp_secret, 1),
         },
     )
     assert same_origin.status_code == 200

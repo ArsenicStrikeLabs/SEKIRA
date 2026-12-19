@@ -13,6 +13,7 @@ import httpx
 import pyotp
 import pytest
 from sekira_core.events import EventEnvelope, EventType
+from sqlalchemy import text
 
 from sekira.config import Settings
 from sekira.db import Database
@@ -35,6 +36,7 @@ async def wait_broadcaster(app: Any, timeout: float = 5.0) -> None:
 async def _login(client: httpx.AsyncClient, account: CreatedUser) -> None:
     response = await client.post(
         "/api/v1/auth/login",
+        headers={"origin": "http://testserver"},
         json={
             "email": account.user.email,
             "password": "correct-horse-battery",
@@ -53,8 +55,10 @@ async def _next_sse_frame(
         event = data = event_id = comment = None
         async for line in lines:
             if line == "":
-                if event is not None or data is not None or comment is not None:
+                if event is not None or data is not None:
                     return event, data, event_id, comment
+                # Skip immediate/periodic ping comment frames.
+                comment = None
                 continue
             if line.startswith(":"):
                 comment = line[1:].strip()
@@ -91,6 +95,15 @@ async def _publish(
         return record
 
 
+async def _create_engagement(database: Database, engagement_id: Any) -> None:
+    async with database.sessionmaker() as session:
+        await session.execute(
+            text("INSERT INTO engagements (id, name) VALUES (:id, :name)"),
+            {"id": engagement_id, "name": f"engagement-{engagement_id}"},
+        )
+        await session.commit()
+
+
 @pytest.mark.asyncio
 async def test_sse_requires_authentication_and_valid_filters(
     api_client: httpx.AsyncClient,
@@ -125,7 +138,9 @@ async def test_me_stream_replays_filtered_events(
     second = await _publish(
         database, EventType.SYSTEM_KILLSWITCH, {"scope": "run", "target_id": "y"}
     )
-    async with httpx.AsyncClient(base_url=base_url) as client:
+    async with httpx.AsyncClient(
+        base_url=base_url, headers={"origin": "http://testserver"}
+    ) as client:
         await _login(client, account)
         async with client.stream(
             "GET",
@@ -157,16 +172,21 @@ async def test_engagement_stream_replay_is_isolated(
     engagement_a = uuid4()
     engagement_b = uuid4()
 
-    a1 = await _publish(database, EventType.LOG, {"n": 1}, engagement_id=engagement_a)
-    await _publish(database, EventType.LOG, {"n": "b"}, engagement_id=engagement_b)
+    await _create_engagement(database, engagement_a)
+    a1 = await _publish(
+        database, EventType.LOG, {"message": "a1", "attrs": {"n": 1}}, engagement_id=engagement_a
+    )
+    await _publish(database, EventType.LOG, {"message": "b"}, engagement_id=engagement_b)
     a2 = await _publish(
         database,
         EventType.LOG,
-        {"n": 2},
+        {"message": "a2", "attrs": {"n": 2}},
         engagement_id=engagement_a,
         run_id=uuid4(),
     )
-    async with httpx.AsyncClient(base_url=base_url) as client:
+    async with httpx.AsyncClient(
+        base_url=base_url, headers={"origin": "http://testserver"}
+    ) as client:
         await _login(client, account)
         async with client.stream(
             "GET",
@@ -179,7 +199,7 @@ async def test_engagement_stream_replay_is_isolated(
             second = await _next_sse_frame(lines)
             assert first[0] == "log" and first[2] == str(a1.id)
             assert second[0] == "log" and second[2] == str(a2.id)
-            assert json.loads(second[1] or "{}")["data"]["n"] == 2
+            assert json.loads(second[1] or "{}")["data"]["attrs"]["n"] == 2
             with pytest.raises(TimeoutError):
                 await _next_sse_frame(lines, timeout=0.5)
 
@@ -195,20 +215,27 @@ async def test_live_engagement_fanout_is_isolated(
     account = await create_account()
     engagement_a = uuid4()
     engagement_b = uuid4()
-    async with httpx.AsyncClient(base_url=base_url) as client:
+    await _create_engagement(database, engagement_a)
+    async with httpx.AsyncClient(
+        base_url=base_url, headers={"origin": "http://testserver"}
+    ) as client:
         await _login(client, account)
         async with client.stream("GET", f"/api/v1/engagements/{engagement_a}/stream") as response:
             assert response.status_code == 200
             lines = response.aiter_lines()
             # Give the server-side generator time to subscribe before publishing.
             await asyncio.sleep(0.25)
-            await _publish(database, EventType.LOG, {"n": "b"}, engagement_id=engagement_b)
-            a = await _publish(database, EventType.LOG, {"n": "a1"}, engagement_id=engagement_a)
+            await _publish(database, EventType.LOG, {"message": "b"}, engagement_id=engagement_b)
+            a = await _publish(
+                database, EventType.LOG, {"message": "a1"}, engagement_id=engagement_a
+            )
             event, data, event_id, _ = await _next_sse_frame(lines)
             assert event == "log"
             assert event_id == str(a.id)
             assert json.loads(data or "{}")["engagement_id"] == str(engagement_a)
-            a2 = await _publish(database, EventType.LOG, {"n": "a2"}, engagement_id=engagement_a)
+            a2 = await _publish(
+                database, EventType.LOG, {"message": "a2"}, engagement_id=engagement_a
+            )
             event2, _data2, event_id2, _ = await _next_sse_frame(lines)
             assert event_id2 == str(a2.id)
             with pytest.raises(TimeoutError):
@@ -228,10 +255,17 @@ async def test_replay_window_exceeded_emits_resync(
     await wait_broadcaster(app)
     account = await create_account()
     engagement_id = uuid4()
-    first = await _publish(database, EventType.LOG, {"n": 0}, engagement_id=engagement_id)
+    await _create_engagement(database, engagement_id)
+    first = await _publish(
+        database, EventType.LOG, {"message": "first"}, engagement_id=engagement_id
+    )
     for index in range(1, 4):
-        await _publish(database, EventType.LOG, {"n": index}, engagement_id=engagement_id)
-    async with httpx.AsyncClient(base_url=base_url) as client:
+        await _publish(
+            database, EventType.LOG, {"message": f"event {index}"}, engagement_id=engagement_id
+        )
+    async with httpx.AsyncClient(
+        base_url=base_url, headers={"origin": "http://testserver"}
+    ) as client:
         await _login(client, account)
         async with client.stream(
             "GET",
@@ -257,7 +291,9 @@ async def test_heartbeat_is_emitted_on_idle_stream(
     base_url, app = await live_server_factory(application)
     await wait_broadcaster(app)
     account = await create_account()
-    async with httpx.AsyncClient(base_url=base_url) as client:
+    async with httpx.AsyncClient(
+        base_url=base_url, headers={"origin": "http://testserver"}
+    ) as client:
         await _login(client, account)
         async with client.stream("GET", "/api/v1/me/stream") as response:
             assert response.status_code == 200

@@ -21,7 +21,7 @@ from sqlalchemy import text
 from sekira.config import get_settings
 from sekira.db import create_database
 from sekira.errors import AppError
-from sekira.users import create_user, list_users
+from sekira.users import create_user, list_users, reencrypt_totp_secrets
 
 
 async def _create_user(args: argparse.Namespace) -> int:
@@ -82,6 +82,19 @@ async def _list_users() -> int:
     return 0
 
 
+async def _rotate_totp_keys() -> int:
+    settings = get_settings()
+    database = create_database(settings)
+    try:
+        async with database.sessionmaker() as session:
+            updated = await reencrypt_totp_secrets(session, settings)
+            await session.commit()
+    finally:
+        await database.dispose()
+    print(json.dumps({"status": "ok", "reencrypted_users": updated}, indent=2))
+    return 0
+
+
 async def _check() -> int:
     settings = get_settings()
     database = create_database(settings)
@@ -126,6 +139,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     list_parser = subparsers.add_parser("list-users", help="list local operator accounts")
     list_parser.set_defaults(handler=lambda _args: _list_users())
+
+    rotate = subparsers.add_parser(
+        "rotate-totp-keys", help="re-encrypt stored TOTP secrets with the current key"
+    )
+    rotate.set_defaults(handler=lambda _args: _rotate_totp_keys())
 
     check = subparsers.add_parser("check", help="check DB foundation tables")
     check.set_defaults(handler=lambda _args: _check())
