@@ -22,7 +22,9 @@ from sekira.errors import error_response, register_error_handlers
 from sekira.events.broadcaster import EventBroadcaster
 from sekira.llm import LiteLLMGateway
 from sekira.maintenance import event_maintenance_loop
+from sekira.sandbox import build_sandbox_runtime
 from sekira.secrets import OpenBaoSecretStore
+from sekira.shell import PtyRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +78,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         timeout_seconds=settings.openbao_timeout_seconds,
     )
     app.state.llm_gateway = LiteLLMGateway()
+    app.state.sandbox_runtime = build_sandbox_runtime(settings)
+    app.state.pty_registry = PtyRegistry()
     app.state.run_dispatcher = build_run_dispatcher(
         app_state=app.state, database=database, settings=settings
     )
@@ -118,6 +122,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.readiness_cache = None
     app.state.secret_store = None
     app.state.llm_gateway = None
+    app.state.sandbox_runtime = None
+    app.state.pty_registry = None
     app.state.run_dispatcher = None
     app.state.rate_limiter = _RateLimiter(
         limit=resolved.api_rate_limit_requests,

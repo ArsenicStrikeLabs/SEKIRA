@@ -1,6 +1,6 @@
 # Deployment & Operations
 
-> **Status:** Current · **Audience:** Operator · **Phase:** 0–1 · **Last verified:** 2026-12-20
+> **Status:** Current · **Audience:** Operator · **Phase:** 0–2 · **Last verified:** 2026-12-20
 
 SEKIRA runs as a single-node, self-hosted stack on **rootless Podman 5** with
 `podman-compose`. Caddy 2 is the only public entrypoint. The `web` service is
@@ -106,6 +106,26 @@ the API and resolved at call time; PostgreSQL only stores the
 `openbao://kv/sekira/llm/<profile-id>` reference. Profiles for local providers
 that need no key can omit the token.
 
+## Phase 2 sandbox runtime
+
+Phase 2 shell and MCP execution uses rootless Podman 5 with the gVisor `runsc`
+runtime (`SEKIRA_SANDBOX_BACKEND=podman`, the production default). Both `api`
+(interactive shell/C2) and `worker` (agent runs) need access to the host's
+rootless Podman CLI/socket and `runsc` runtime registered in `containers.conf`.
+The repo ships `deploy/sandbox/seccomp.json` (mounted read-only at
+`/etc/sekira/seccomp.json` in both services) and
+`deploy/sandbox/apparmor-profile`; load the AppArmor profile on the host.
+Without the runtime, session creation fails closed with `sandbox_unavailable`
+and no host-process fallback is used. Set `SEKIRA_SANDBOX_BACKEND=simulated`
+only in tests/local development; production settings reject it.
+
+WireGuard egress: `sekira.egress` renders per-engagement peer configs and
+allowlists from scope rules into `SEKIRA_WIREGUARD_CONFIG_DIR`; mount that
+directory read-only into an operator-provisioned WireGuard gateway on the
+internal sandbox network. See `deploy/sandbox/README.md` and
+`deploy/sandbox/wireguard/wg0.conf.example`. `sandbox-runner` remains on the
+`internal: true` network and fails closed unless explicitly opted in.
+
 ## Security boundaries in this stack
 
 - `sandbox-runner` is on an `internal: true` network, has no database, Redis,
@@ -115,6 +135,11 @@ that need no key can omit the token.
   `SEKIRA_SANDBOX_EXEC_ENABLED=1` plus `SEKIRA_SANDBOX_EXEC_TOKEN` (sent as an
   `Authorization: Bearer <token>` header), and still enforces rate limits,
   bounded workers, output file limits, timeouts, and structured audit logs.
+- Phase 2 shell/MCP containers use the internal-only `sandbox` network,
+  read-only root, dropped capabilities, `no-new-privileges`, non-root UID,
+  seccomp/AppArmor profiles, resource limits, and no control-plane secrets.
+  The engagement kill switch stops runs, shells, PTYs, and C2 sessions.
+  OpenBao tokens for MCP credentials should be scoped to `kv/data/sekira/mcp/*`.
 - PostgreSQL, Redis, SeaweedFS, OpenBao, worker, API, web, and OTel collector
   publish no host ports.
 - Caddy adds CSP/security headers, limits request bodies to 1 MB, omits HSTS on

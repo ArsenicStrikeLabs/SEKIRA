@@ -1,0 +1,19 @@
+# WireGuard egress gateway example for SEKIRA Phase 2.
+#
+# The gateway is the only route out of the internal `sandbox` network. Per-
+# engagement peers are rendered by sekira.egress from scope allow rules and
+# written to SEKIRA_WIREGUARD_CONFIG_DIR (mounted read-only into the gateway).
+# Metadata/link-local/loopback and the control-plane subnet are always blocked.
+[Interface]
+Address = 10.89.30.1/24
+ListenPort = 51820
+PrivateKey = <gateway-private-key-from-openbao>
+# DNS allowlist resolver for sandbox clients.
+PostUp = iptables -A FORWARD -i %i ! -o %i -j DROP
+PostDown = iptables -D FORWARD -i %i ! -o %i -j DROP
+
+# Example per-engagement peer (replace keys and AllowedIPs from the generated
+# <engagement_id>.conf file):
+[Peer]
+PublicKey = <engagement-peer-public-key>
+AllowedIPs = 10.10.0.0/24

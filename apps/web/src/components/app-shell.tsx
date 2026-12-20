@@ -32,7 +32,7 @@ import { useUiStore } from "@/store/ui";
 interface NavItem {
   label: string;
   icon: LucideIcon;
-  to?: "/" | "/engagements" | "/settings/llm";
+  to?: "/" | "/engagements" | "/settings/llm" | "/settings/mcp";
   phase: string;
 }
 
@@ -42,13 +42,14 @@ const NAV_ITEMS: NavItem[] = [
   { label: "Kill Chain", icon: Waypoints, phase: "Phase 4" },
   { label: "Attack Graph", icon: Network, phase: "Phase 4" },
   { label: "Chat & Runs", icon: SquareTerminal, phase: "Phase 3" },
-  { label: "Sessions & C2", icon: RadioTower, phase: "Phase 2" },
+  { label: "Sessions & C2", icon: RadioTower, to: "/engagements", phase: "Phase 2" },
   { label: "Traffic", icon: Globe, phase: "Phase 3" },
   { label: "Logs & Audit", icon: ScrollText, phase: "Phase 2" },
   { label: "Reports", icon: FileText, phase: "Phase 5" },
   { label: "Skills", icon: Wrench, phase: "Phase 3" },
   { label: "Playbooks", icon: BookOpen, phase: "Phase 3" },
-  { label: "Settings", icon: Settings, to: "/settings/llm", phase: "Phase 1" },
+  { label: "LLM Settings", icon: Settings, to: "/settings/llm", phase: "Phase 1" },
+  { label: "MCP Registry", icon: RadioTower, to: "/settings/mcp", phase: "Phase 2" },
 ];
 
 const STREAM_LABEL: Record<StreamStatus, string> = {
@@ -197,7 +198,7 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
             <div>
               <p className="text-sm font-medium">Authorized simulation workspace</p>
               <p className="hidden text-xs text-muted-foreground sm:block">
-                Phase 1 · engagements, objectives &amp; LLM
+                Phase 2 · sandbox, shell, MCP &amp; C2
               </p>
             </div>
           </div>

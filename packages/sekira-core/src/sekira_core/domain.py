@@ -115,3 +115,95 @@ RUN_STATUS_VALUES: tuple[str, ...] = tuple(status.value for status in RunStatus)
 
 # Statuses that can still be stopped by a kill switch/cancel request.
 ACTIVE_RUN_STATUSES: frozenset[RunStatus] = frozenset({RunStatus.QUEUED, RunStatus.RUNNING})
+
+
+class ShellSessionStatus(StrEnum):
+    """Lifecycle states of an ephemeral sandbox shell session."""
+
+    STARTING = "starting"
+    ACTIVE = "active"
+    CLOSED = "closed"
+    KILLED = "killed"
+    ERROR = "error"
+
+
+SHELL_SESSION_STATUS_VALUES: tuple[str, ...] = tuple(status.value for status in ShellSessionStatus)
+SHELL_SESSION_ACTIVE_STATUSES: frozenset[str] = frozenset(
+    {ShellSessionStatus.STARTING.value, ShellSessionStatus.ACTIVE.value}
+)
+
+
+class ShellSessionMode(StrEnum):
+    """Who drives a shell session: an operator terminal or the agent runtime."""
+
+    INTERACTIVE = "interactive"
+    AGENT = "agent"
+
+
+SHELL_SESSION_MODE_VALUES: tuple[str, ...] = tuple(mode.value for mode in ShellSessionMode)
+
+
+class C2SessionStatus(StrEnum):
+    """Lifecycle states of a simulated C2 listener/implant session."""
+
+    LISTENING = "listening"
+    CHECKED_IN = "checked_in"
+    SHELL_OPEN = "shell_open"
+    STOPPED = "stopped"
+    KILLED = "killed"
+
+
+C2_SESSION_STATUS_VALUES: tuple[str, ...] = tuple(status.value for status in C2SessionStatus)
+C2_SESSION_ACTIVE_STATUSES: frozenset[str] = frozenset(
+    {
+        C2SessionStatus.LISTENING.value,
+        C2SessionStatus.CHECKED_IN.value,
+        C2SessionStatus.SHELL_OPEN.value,
+    }
+)
+
+
+class C2Protocol(StrEnum):
+    """Lab-only C2 simulation protocols (dummy data on the sandbox network)."""
+
+    TCP = "tcp"
+    HTTP = "http"
+    HTTPS = "https"
+    DNS = "dns"
+
+
+C2_PROTOCOL_VALUES: tuple[str, ...] = tuple(protocol.value for protocol in C2Protocol)
+
+
+class McpTransport(StrEnum):
+    """Supported MCP server transports."""
+
+    STDIO = "stdio"
+    STREAMABLE_HTTP = "streamable_http"
+
+
+MCP_TRANSPORT_VALUES: tuple[str, ...] = tuple(transport.value for transport in McpTransport)
+
+
+class McpServerStatus(StrEnum):
+    """Registry health lifecycle for an MCP server."""
+
+    REGISTERED = "registered"
+    HEALTHY = "healthy"
+    UNHEALTHY = "unhealthy"
+    STOPPED = "stopped"
+
+
+MCP_SERVER_STATUS_VALUES: tuple[str, ...] = tuple(status.value for status in McpServerStatus)
+
+
+class McpPermission(StrEnum):
+    """Explicit per-tool permissions for MCP tools."""
+
+    READ = "read"
+    EXECUTE = "execute"
+    NETWORK = "network"
+    WRITE_ARTIFACT = "write_artifact"
+
+
+MCP_PERMISSION_VALUES: tuple[str, ...] = tuple(permission.value for permission in McpPermission)

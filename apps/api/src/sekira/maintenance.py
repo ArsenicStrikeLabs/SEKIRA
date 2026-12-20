@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import text
+from sqlalchemy import delete, text
 
+from sekira.audit import run_audit_retention_check
 from sekira.config import Settings
 from sekira.db import Database
+from sekira.models import C2Event
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +43,19 @@ async def run_event_maintenance(database: Database, settings: Settings) -> tuple
             text("SELECT sekira_drop_expired_log_partitions(:retention_days)"),
             {"retention_days": settings.log_retention_days},
         )
+        # C2 simulation events have a 90-day retention window; they are not
+        # part of the immutable audit chain (that chain is append-only).
+        cutoff = datetime.now(UTC) - timedelta(days=settings.c2_event_retention_days)
+        await session.execute(delete(C2Event).where(C2Event.created_at < cutoff))
+        retention = await run_audit_retention_check(
+            session, retention_days=settings.audit_retention_days
+        )
+        if not retention["valid"]:
+            logger.error(
+                "Audit hash chain verification failed at row %s: %s",
+                retention["first_invalid_id"],
+                retention["reason"],
+            )
         await session.commit()
     return settings.event_partition_months_ahead, int(dropped)
 

@@ -7,11 +7,17 @@ from datetime import date, datetime
 from typing import Any
 
 from sekira_core.domain import (
+    C2_PROTOCOL_VALUES,
+    C2_SESSION_STATUS_VALUES,
     ENGAGEMENT_STATUS_VALUES,
+    MCP_SERVER_STATUS_VALUES,
+    MCP_TRANSPORT_VALUES,
     OBJECTIVE_STATUS_VALUES,
     RISK_LEVEL_VALUES,
     RUN_STATUS_VALUES,
     SCOPE_ACTION_VALUES,
+    SHELL_SESSION_MODE_VALUES,
+    SHELL_SESSION_STATUS_VALUES,
     TARGET_ASSET_KIND_VALUES,
     TARGET_ASSET_STATUS_VALUES,
 )
@@ -189,6 +195,14 @@ class Engagement(Base):
     )
     settings: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    # Engagement-level kill switch. While set, execution tools, new shells, C2
+    # sessions, and MCP tool calls are rejected until an operator resets it.
+    kill_switched_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    kill_switched_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -399,11 +413,12 @@ class Objective(Base):
     company_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"), nullable=True
     )
-    # Findings and C2 sessions are introduced in later phases. Keep the
-    # nullable identifiers now so objective intake does not need a migration
-    # when those tables land.
+    # Findings arrive in Phase 3; the identifier stays a nullable forward
+    # reference. C2 sessions exist from Phase 2 and are ownership-validated.
     finding_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
-    c2_session_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    c2_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("c2_sessions.id", ondelete="SET NULL"), nullable=True
+    )
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     target_stage: Mapped[KillChainStage] = mapped_column(killchain_stage_enum, nullable=False)
@@ -674,6 +689,276 @@ class ToolCall(Base):
         ),
         Index("ix_tool_calls_run_id", "run_id"),
         Index("ix_tool_calls_engagement_id", "engagement_id"),
+    )
+
+
+class McpServer(Base):
+    """A registered MCP server (global when ``engagement_id`` is NULL)."""
+
+    __tablename__ = "mcp_servers"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("engagements.id", ondelete="CASCADE"), nullable=True
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    transport: Mapped[str] = mapped_column(String(32), nullable=False)
+    # Non-secret configuration only. Credentials are referenced as OpenBao
+    # paths (``openbao://kv/sekira/mcp/...``) and resolved at runtime.
+    config: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    image: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default=text("'registered'")
+    )
+    last_health_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    tool_permissions: Mapped[list[McpToolPermission]] = relationship(
+        back_populates="server", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"transport IN ({_quoted_values(MCP_TRANSPORT_VALUES)})",
+            name="ck_mcp_servers_transport",
+        ),
+        CheckConstraint(
+            f"status IN ({_quoted_values(MCP_SERVER_STATUS_VALUES)})",
+            name="ck_mcp_servers_status",
+        ),
+        CheckConstraint("length(btrim(name)) > 0", name="ck_mcp_servers_name"),
+        UniqueConstraint(
+            "engagement_id",
+            "name",
+            name="uq_mcp_servers_scope_name",
+            postgresql_nulls_not_distinct=True,
+        ),
+        Index("ix_mcp_servers_engagement_id", "engagement_id"),
+        Index("ix_mcp_servers_status", "status"),
+    )
+
+
+class McpToolPermission(Base):
+    """Explicit permission policy for one tool exposed by an MCP server."""
+
+    __tablename__ = "mcp_tool_permissions"
+
+    mcp_server_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True
+    )
+    tool_name: Mapped[str] = mapped_column(Text, primary_key=True)
+    permissions: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    requires_approval: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    # Optional per-tool destination allowlist; empty means the engagement
+    # scope rules remain the sole destination authority.
+    target_allowlist: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+
+    server: Mapped[McpServer] = relationship(back_populates="tool_permissions")
+
+    __table_args__ = (
+        CheckConstraint("length(btrim(tool_name)) > 0", name="ck_mcp_tool_permissions_name"),
+        CheckConstraint(
+            "jsonb_typeof(permissions) = 'array'", name="ck_mcp_tool_permissions_permissions"
+        ),
+        CheckConstraint(
+            "jsonb_typeof(target_allowlist) = 'array'",
+            name="ck_mcp_tool_permissions_target_allowlist",
+        ),
+    )
+
+
+class ShellSession(Base):
+    """An ephemeral sandbox shell session (interactive PTY or agent-driven)."""
+
+    __tablename__ = "shell_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("engagements.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    c2_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("c2_sessions.id", ondelete="SET NULL"), nullable=True
+    )
+    container_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'interactive'")
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'starting'")
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"status IN ({_quoted_values(SHELL_SESSION_STATUS_VALUES)})",
+            name="ck_shell_sessions_status",
+        ),
+        CheckConstraint(
+            f"mode IN ({_quoted_values(SHELL_SESSION_MODE_VALUES)})",
+            name="ck_shell_sessions_mode",
+        ),
+        Index("ix_shell_sessions_engagement_id", "engagement_id"),
+        Index("ix_shell_sessions_engagement_status", "engagement_id", "status"),
+        Index("ix_shell_sessions_run_id", "run_id"),
+        Index("ix_shell_sessions_c2_session_id", "c2_session_id"),
+    )
+
+
+class CommandLog(Base):
+    """Redacted summary for one command executed in a shell session."""
+
+    __tablename__ = "command_logs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("engagements.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    shell_session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("shell_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    command: Mapped[str] = mapped_column(Text, nullable=False)
+    cwd: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'/workspace'"))
+    exit_code: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    duration_ms: Mapped[int] = mapped_column(Integer(), nullable=False, server_default=text("0"))
+    # Redacted stdout/stderr are stored inline in Phase 2 because the artifact
+    # store download flow arrives in Phase 3; artifact ids stay forward refs.
+    stdout: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    stderr: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    stdout_artifact_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    stderr_artifact_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    redacted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
+
+    __table_args__ = (
+        CheckConstraint("length(btrim(command)) > 0", name="ck_command_logs_command"),
+        CheckConstraint("duration_ms >= 0", name="ck_command_logs_duration"),
+        Index("ix_command_logs_session_id", "shell_session_id", "id"),
+        Index("ix_command_logs_engagement_id", "engagement_id", "created_at"),
+        Index("ix_command_logs_run_id", "run_id"),
+    )
+
+
+class C2Session(Base):
+    """A lab-only simulated C2 listener/implant session on the sandbox network."""
+
+    __tablename__ = "c2_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("engagements.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    target_asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("target_assets.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    protocol: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'listening'")
+    )
+    last_checkin_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # ``metadata`` is reserved by SQLAlchemy's declarative API.
+    session_metadata: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"protocol IN ({_quoted_values(C2_PROTOCOL_VALUES)})",
+            name="ck_c2_sessions_protocol",
+        ),
+        CheckConstraint(
+            f"status IN ({_quoted_values(C2_SESSION_STATUS_VALUES)})",
+            name="ck_c2_sessions_status",
+        ),
+        CheckConstraint("jsonb_typeof(metadata) = 'object'", name="ck_c2_sessions_metadata"),
+        Index("ix_c2_sessions_engagement_id", "engagement_id"),
+        Index("ix_c2_sessions_engagement_status", "engagement_id", "status"),
+        Index("ix_c2_sessions_target_asset_id", "target_asset_id"),
+    )
+
+
+class C2Event(Base):
+    """One append-oriented simulation event for a C2 session."""
+
+    __tablename__ = "c2_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    c2_session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("c2_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
+
+    __table_args__ = (
+        CheckConstraint("jsonb_typeof(payload) = 'object'", name="ck_c2_events_payload"),
+        CheckConstraint("length(btrim(kind)) > 0", name="ck_c2_events_kind"),
+        Index("ix_c2_events_session_id", "c2_session_id", "id"),
+        Index("ix_c2_events_created_at", "created_at"),
     )
 
 

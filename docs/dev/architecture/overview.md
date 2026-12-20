@@ -1,6 +1,6 @@
 # Architecture Overview
 
-> **Status:** Current · **Audience:** Developer · **Phase:** 0–1 · **Last verified:** 2026-12-20
+> **Status:** Current · **Audience:** Developer · **Phase:** 0–2 · **Last verified:** 2026-12-20
 
 SEKIRA is an agentic adversary-simulation framework for authorized red-team and
 lab engagements. The operator sets an **objective** as the final step of the
@@ -8,19 +8,21 @@ kill chain; the agent performs backward planning to determine prerequisites,
 then executes steps forward within the engagement scope. Every action is mapped
 to a kill-chain stage and a MITRE ATT&CK tactic/technique.
 
-Phase 0 and Phase 1 are implemented. Phases 2–5 are planned; see
+Phase 0, Phase 1, and Phase 2 are implemented. Phases 3–5 are planned; see
 [`roadmap.md`](roadmap.md) and the [documentation index](../../README.md).
 
-## Current architecture (Phase 0–1)
+## Current architecture (Phase 0–2)
 
-Two separate planes are used, with the execution plane still limited in
-Phase 1:
+Two separate planes are used:
 
 1. **Control Plane** — Caddy, React SPA, FastAPI API, ARQ worker, PostgreSQL,
    Redis, OpenBao, and the S3-compatible object store.
-2. **Execution Plane** — a hardened `sandbox-runner` placeholder on an
-   internal-only network with execution disabled by default. The full
-   gVisor/Podman/WireGuard plane is planned for Phase 2.
+2. **Execution Plane** — rootless Podman + gVisor `runsc` sandbox runtime
+   (`sekira.sandbox`) creating ephemeral shell and MCP containers on the
+   internal-only sandbox network, with seccomp/AppArmor profiles, WireGuard
+   egress policy rendering, a lab-only C2 simulator, and a kill-switch latch.
+   The hardened `sandbox-runner` placeholder remains on the sandbox network
+   with execution disabled by default.
 
 ```text
 Browser (React SPA)
@@ -51,44 +53,49 @@ Implemented capabilities:
   with per-engagement authorization and lifecycle gates.
 - LLM profiles with ordered fallbacks, write-only OpenBao keys, connection
   tests, and per-attempt `llm_calls` recording.
-- Minimal planner–executor loop with four read-only tools, budget guardrails,
-  cancellation, stale-run recovery, and persisted run transcripts.
+- Minimal planner–executor loop with four read-only tools plus Phase 2
+  policy-guarded shell/MCP/C2 tools, budget guardrails, cancellation,
+  stale-run recovery, and persisted run transcripts.
+- Phase 2 sandbox shell sessions, per-line policy-guarded PTY WebSocket +
+  xterm.js terminal, MCP registry/permissions/health/tool calls, lab-only C2
+  listener/implant simulator, kill switch, runtime scope guard, WireGuard
+  egress policy renderer, secret redaction, and audit chain verification.
 - Statistics/coverage endpoints, append-only partitioned logs, hash-chained
   audit records, and SSE replay/resync with ACLs.
-- SPA pages for login, dashboard, engagements/scope/objectives/stats/logs, and
-  LLM settings.
+- SPA pages for login, dashboard, engagements/scope/objectives/stats/logs,
+  LLM settings, MCP registry, sessions/C2, and the sandbox terminal.
 - Hardened single-node Podman/podman-compose stack with Caddy TLS and
   least-privilege database roles.
 
-## Target v1 architecture (planned)
+## Target v1 architecture (remaining planned)
 
 The following components are part of the fixed v1 target but are **not
 implemented yet**:
 
-- Phase 2: gVisor/Podman/WireGuard execution plane, PTY WebSocket + xterm.js,
-  MCP servers, C2/backdoor simulator, full kill switch.
 - Phase 3: agent chat, skills, YAML playbooks, findings/evidence artifacts,
-  mitmproxy/tcpdump traffic capture, Monaco editor.
+  mitmproxy/tcpdump traffic capture, Monaco editor, approval workflow.
 - Phase 4: attack graph/attack path queries, React Flow + dagre viewer,
   adaptive kill-chain board, ATT&CK coverage matrix, Recharts.
 - Phase 5: reports (Markdown/PDF/JSON), observability exporters/dashboards
-  (Prometheus/Grafana/Loki), backup/restore hardening.
+  (Prometheus/Grafana/Loki), backup/restore hardening, audit archive export.
 
-Planned execution-plane boundary:
+Execution-plane boundary (Phase 2 current; Phase 3 traffic adds mitmproxy and
+tcpdump):
 
 ```text
    Worker / Agent Runtime (Python 3.12)
           ├── Kill-chain planner + ATT&CK mapper
-          ├── Playbook & Skill engine
+          ├── Phase 3: Playbook & Skill engine
           └── Sandbox Orchestrator (Podman 5 rootless)
-                 ├── Shell/PTY sandbox (gVisor runsc)
-                 ├── MCP server sandbox
-                 ├── mitmproxy 11 + tcpdump 4.99 (traffic)
-                 └── C2/backdoor simulator (session + simulated implant)
+                 ├── Shell/PTY sandbox (gVisor runsc)          [Phase 2]
+                 ├── MCP server sandbox                         [Phase 2]
+                 ├── C2/backdoor simulator (session + implant)  [Phase 2]
+                 └── mitmproxy 11 + tcpdump 4.99 (traffic)      [Phase 3]
 ```
 
 The execution plane has no direct access to the database or control-plane
-secrets.
+secrets. Phase 2 integration notes are recorded in
+[ADR 0002](../adr/0002-phase-2-execution-plane-deviations.md).
 
 ## Fixed technology stack
 

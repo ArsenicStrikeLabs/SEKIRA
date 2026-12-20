@@ -1,17 +1,18 @@
 # Adaptive Kill Chain, ATT&CK, and Objective-Driven Execution
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–1 current; 2–4 planned · **Last verified:** 2026-12-20
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–2 current; 3–4 planned · **Last verified:** 2026-12-20
 
 SEKIRA = **Synthetic Entity for Kill-chain Reasoning & Attack**. SEKIRA's
 operating model is not a linear command list. The operator sets the end goal,
 then the agent composes an adaptive chain of steps with reference to the MITRE
 ATT&CK Matrix.
 
-**Implemented today (Phase 0–1):** the 14 canonical stages and their
+**Implemented today (Phase 0–2):** the 14 canonical stages and their
 stage→tactic mapping, the bundled ATT&CK catalog, objective validation
-(stage/tactic/technique, risk, success criteria, constraints), and a validated
-backward plan plus forward execution with read-only tools. Adaptive transition
-state, chat/terminal/C2 intake, kills-chain events, and playbook/graph
+(stage/tactic/technique, risk, success criteria, constraints), a validated
+backward plan plus forward execution with read-only and policy-guarded
+shell/MCP/C2 tools, terminal and C2 objective intake, and the kill switch.
+Adaptive transition state, chat intake, kill-chain events, and playbook/graph
 integration are planned for later phases as labelled below.
 
 ## 1. Kill Chain Stages (Current)
@@ -100,7 +101,7 @@ risk_level: high
 > Phase 1 implements objective intake via the API/SPA, backward planning,
 > forward execution with read-only tools, and terminal-state closure. Chat,
 > terminal, C2 intake, task-graph UI, approval gates, and report generation
-> shown below are planned for Phases 2–5.
+> shown below are planned for Phases 3–5.
 
 1. **Intake** — the operator writes the objective via agent chat, terminal, the
    objective page, or a simulated C2/backdoor session.
@@ -138,15 +139,18 @@ Objectives can be scoped to:
 - Chat does not grant additional permissions. Permissions still come from RBAC
   and scope.
 
-### 4.2 Terminal (Planned — Phase 2)
+### 4.2 Terminal (Current — Phase 2)
 
-- Interactive PTY in the sandbox (xterm.js + WebSocket).
-- The operator can create an objective from the terminal with the internal
-  command `sekira objective set`.
-- Operator input passes through the same scope guard and audit as the agent.
-- Transcripts are stored as artifacts.
+- Interactive line-oriented PTY bridge in the sandbox (xterm.js + WebSocket
+  `/api/v1/sessions/{id}/pty`); attach/detach/resize supported.
+- Objective creation from the terminal internal command is deferred; objective
+  intake is available through the API/SPA and C2 sessions.
+- Operator input passes through the same shell policy/scope guard and audit as
+  the agent.
+- Command summaries and redacted output are stored in `command_logs`;
+  object-store transcripts arrive with Phase 3 artifacts.
 
-### 4.3 Simulated C2 / Backdoor Session (Planned — Phase 2)
+### 4.3 Simulated C2 / Backdoor Session (Current — Phase 2)
 
 - SEKIRA provides a **C2 simulator**, not production malware.
 - The simulator consists of `c2_listener` and `implant_simulator` running on
@@ -190,9 +194,9 @@ Rules:
 
 ## 6. Data Integration (Current `attack_techniques`; additional tables planned)
 
-`attack_techniques` exists in the current schema. The additional tables and
-fields below are planned with Phases 2–4 (see
-[`data-model.md`](data-model.md)).
+`attack_techniques` exists in the current schema; `c2_sessions`/`c2_events` are
+current from Phase 2. The remaining additional tables and fields below are
+planned with Phases 3–4 (see [`data-model.md`](data-model.md)).
 
 Additional tables:
 
@@ -219,7 +223,10 @@ Additional fields on existing tables:
   `graph_nodes.properties.attack_technique`.
 - `graph_edges.properties.killchain_stage`.
 
-## 7. C2 and Impact-Specific Guardrails (Planned — Phase 2)
+## 7. C2 and Impact-Specific Guardrails (Current — Phase 2)
+
+Implemented in `sekira.c2`, scope guard, and kill switch; approval gates for
+critical actions arrive in Phase 3 (Phase 2 rejects them fail-closed).
 
 - The C2 simulator only runs on the engagement sandbox network.
 - C2 egress is limited to lab endpoints recorded in scope.

@@ -8,6 +8,10 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def _split_csv(value: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in value.split(",") if part.strip())
+
+
 class WorkerConfig(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="SEKIRA_",
@@ -39,6 +43,57 @@ class WorkerConfig(BaseSettings):
     agent_default_max_tool_calls: int = 10
     agent_default_max_duration_seconds: int = 300
     agent_max_observation_chars: int = 4_000
+    # Phase 2 sandbox/shell/MCP execution settings used by worker tool calls.
+    sandbox_backend: str = "podman"
+    sandbox_podman_binary: str = "podman"
+    sandbox_runtime: str = "runsc"
+    sandbox_image: str = "sekira-sandbox:local"
+    sandbox_network: str = "sandbox"
+    sandbox_workspace_root: str = "/workspace"
+    sandbox_workspace_size_mb: int = 64
+    sandbox_timeout_seconds: float = 30.0
+    sandbox_max_output_bytes: int = 65_536
+    sandbox_max_command_length: int = 4_096
+    sandbox_max_concurrent_sessions: int = 16
+    sandbox_seccomp_profile: str = "/etc/sekira/seccomp.json"
+    sandbox_apparmor_profile: str = "sekira-sandbox"
+    sandbox_enable_wireguard: bool = True
+    wireguard_config_dir: str = ""
+    wireguard_gateway_endpoint: str = "10.89.30.1:51820"
+    wireguard_gateway_public_key: str = ""
+    wireguard_dns: str = "10.89.30.53"
+    shell_command_allowlist: str = (
+        "echo,printf,pwd,id,whoami,uname,ls,cat,grep,find,head,tail,ip,hostname,"
+        "ping,dig,nslookup,curl,wget,nmap,nc,sh"
+    )
+    shell_rate_limit_requests: int = 30
+    shell_rate_limit_window_seconds: int = 60
+    shell_max_timeout_seconds: int = 60
+    scope_blocked_networks: str = "10.89.20.0/24"
+    scope_blocked_hosts: str = (
+        "api,worker,postgres,redis,openbao,objectstore,caddy,otel-collector,"
+        "metadata,metadata.google.internal,localhost,localhost.localdomain"
+    )
+    mcp_health_timeout_seconds: float = 10.0
+    c2_max_sessions_per_engagement: int = 10
+
+    @property
+    def shell_allowlist_set(self) -> frozenset[str]:
+        """Allowlisted shell executable basenames."""
+
+        return frozenset(part.lower() for part in _split_csv(self.shell_command_allowlist))
+
+    @property
+    def scope_blocked_network_set(self) -> tuple[str, ...]:
+        """Additional control-plane networks blocked by the scope guard."""
+
+        return _split_csv(self.scope_blocked_networks)
+
+    @property
+    def scope_blocked_host_set(self) -> frozenset[str]:
+        """Control-plane hostnames blocked by the scope guard."""
+
+        return frozenset(part.lower() for part in _split_csv(self.scope_blocked_hosts))
 
     @field_validator("redis_url", "database_url", "openbao_addr")
     @classmethod

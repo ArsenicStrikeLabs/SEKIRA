@@ -6,8 +6,8 @@ The order is arranged so the security, data, and kill-chain foundations are
 completed before risky automated execution. The stack follows
 [tech-stack.md](tech-stack.md) without alternatives.
 
-Phase 0 and Phase 1 are **implemented**. Phases 2–5 are **planned** and not
-available in the current codebase.
+Phase 0, Phase 1, and Phase 2 are **implemented**. Phases 3–5 are **planned**
+and not available in the current codebase.
 
 ## Phase 0 — Foundations (1–2 weeks) — implemented
 
@@ -39,7 +39,10 @@ Implementation and audit evidence:
 - Minimal planner–executor agent loop with read-only tools.
 - LLM statistics and live logs over SSE.
 
-## Phase 2 — Sandbox, Shell, MCP & C2 (2–3 weeks) — planned
+## Phase 2 — Sandbox, Shell, MCP & C2 (2–3 weeks) — implemented
+
+Implementation and audit evidence:
+[../implementation/phase-2-sandbox-shell-mcp-c2.md](../implementation/phase-2-sandbox-shell-mcp-c2.md).
 
 - Shell exec in gVisor containers + PTY WebSocket + xterm.js.
 - Scope guard in tool middleware + WireGuard egress.

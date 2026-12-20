@@ -124,6 +124,8 @@ export interface Engagement {
   roe_artifact_id: string | null;
   created_by: string | null;
   settings: Record<string, unknown>;
+  kill_switched_at?: string | null;
+  kill_switched_by?: string | null;
   created_at: string;
   updated_at: string;
   membership_role: string | null;
@@ -438,4 +440,289 @@ export async function testLLMProfile(profileId: string): Promise<LLMTestResult> 
   return apiFetch<LLMTestResult>(`/api/v1/llm-profiles/${profileId}/test`, {
     method: "POST",
   });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: MCP registry, shell sessions, C2 simulator, kill switch, audit
+// ---------------------------------------------------------------------------
+
+export interface McpToolPermission {
+  tool_name: string;
+  permissions: string[];
+  requires_approval: boolean;
+  target_allowlist: string[];
+}
+
+export interface McpServer {
+  id: string;
+  engagement_id: string | null;
+  name: string;
+  transport: string;
+  config: Record<string, unknown>;
+  image: string | null;
+  status: string;
+  last_health_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+  tool_permissions: McpToolPermission[];
+}
+
+export interface McpHealth {
+  ok: boolean;
+  status: string;
+  server_id: string;
+  checked_at: string;
+  error: string | null;
+}
+
+export interface ShellSession {
+  id: string;
+  engagement_id: string;
+  run_id: string | null;
+  c2_session_id: string | null;
+  container_id: string | null;
+  mode: string;
+  status: string;
+  created_by: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ShellCommandLog {
+  id: number;
+  engagement_id: string;
+  shell_session_id: string;
+  run_id: string | null;
+  actor_type: string;
+  actor_id: string | null;
+  command: string;
+  cwd: string;
+  exit_code: number | null;
+  duration_ms: number;
+  stdout: string;
+  stderr: string;
+  redacted: boolean;
+  created_at: string;
+}
+
+export interface ShellExecResult {
+  session_id: string;
+  command_log_id: number;
+  exit_code: number | null;
+  stdout: string;
+  stderr: string;
+  duration_ms: number;
+  truncated: boolean;
+}
+
+export interface C2Session {
+  id: string;
+  engagement_id: string;
+  target_asset_id: string;
+  protocol: string;
+  status: string;
+  last_checkin_at: string | null;
+  metadata: Record<string, unknown>;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface C2Event {
+  id: number;
+  c2_session_id: string;
+  kind: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface KillSwitchResult {
+  scope: string;
+  target_id: string;
+  cancelled_runs: number;
+  cancelled_objectives: number;
+  killed_shell_sessions: number;
+  killed_c2_sessions: number;
+}
+
+export interface AuditLogItem {
+  id: number;
+  engagement_id: string | null;
+  actor_type: string;
+  actor_id: string | null;
+  action: string;
+  subject_type: string | null;
+  subject_id: string | null;
+  attrs: Record<string, unknown>;
+  ip: string | null;
+  created_at: string;
+  prev_hash: string;
+  hash: string;
+}
+
+export interface AuditLogsPage {
+  items: AuditLogItem[];
+  next_cursor: number | null;
+}
+
+export interface AuditVerification {
+  valid: boolean;
+  rows_checked: number;
+  first_invalid_id: number | null;
+  reason: string | null;
+}
+
+export async function listMcpServers(): Promise<McpServer[]> {
+  return apiFetch<McpServer[]>("/api/v1/mcp-servers");
+}
+
+export async function createMcpServer(input: {
+  name: string;
+  transport: string;
+  config: Record<string, unknown>;
+  image?: string;
+  tool_permissions?: McpToolPermission[];
+}): Promise<McpServer> {
+  return apiFetch<McpServer>("/api/v1/mcp-servers", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteMcpServer(serverId: string): Promise<void> {
+  await apiFetch<void>(`/api/v1/mcp-servers/${serverId}`, { method: "DELETE" });
+}
+
+export async function checkMcpServerHealth(serverId: string): Promise<McpHealth> {
+  return apiFetch<McpHealth>(`/api/v1/mcp-servers/${serverId}/health`, {
+    method: "POST",
+  });
+}
+
+export async function listMcpServerTools(serverId: string): Promise<Array<Record<string, unknown>>> {
+  return apiFetch<Array<Record<string, unknown>>>(`/api/v1/mcp-servers/${serverId}/tools`);
+}
+
+export async function listShellSessions(engagementId: string): Promise<ShellSession[]> {
+  return apiFetch<ShellSession[]>(`/api/v1/engagements/${engagementId}/shell-sessions`);
+}
+
+export async function createShellSession(
+  engagementId: string,
+  input: {
+    mode?: string;
+    c2_session_id?: string;
+    target_asset_id?: string;
+  } = {},
+): Promise<ShellSession> {
+  return apiFetch<ShellSession>(`/api/v1/engagements/${engagementId}/shell-sessions`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteShellSession(sessionId: string): Promise<void> {
+  await apiFetch<void>(`/api/v1/shell-sessions/${sessionId}`, { method: "DELETE" });
+}
+
+export async function killShellSession(sessionId: string): Promise<ShellSession> {
+  return apiFetch<ShellSession>(`/api/v1/shell-sessions/${sessionId}/killswitch`, {
+    method: "POST",
+  });
+}
+
+export async function execShellCommand(
+  sessionId: string,
+  input: { command: string; cwd?: string; timeout_seconds?: number },
+): Promise<ShellExecResult> {
+  return apiFetch<ShellExecResult>(`/api/v1/shell-sessions/${sessionId}/exec`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listShellCommands(sessionId: string): Promise<ShellCommandLog[]> {
+  return apiFetch<ShellCommandLog[]>(`/api/v1/shell-sessions/${sessionId}/commands`);
+}
+
+export async function listC2Sessions(engagementId: string): Promise<C2Session[]> {
+  return apiFetch<C2Session[]>(`/api/v1/engagements/${engagementId}/c2-sessions`);
+}
+
+export async function createC2Session(
+  engagementId: string,
+  input: {
+    target_asset_id: string;
+    protocol: string;
+    metadata?: Record<string, unknown>;
+    auto_checkin?: boolean;
+  },
+): Promise<C2Session> {
+  return apiFetch<C2Session>(`/api/v1/engagements/${engagementId}/c2-sessions`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function checkinC2Session(sessionId: string): Promise<C2Session> {
+  return apiFetch<C2Session>(`/api/v1/c2-sessions/${sessionId}/checkin`, {
+    method: "POST",
+  });
+}
+
+export async function stopC2Session(sessionId: string): Promise<C2Session> {
+  return apiFetch<C2Session>(`/api/v1/c2-sessions/${sessionId}/stop`, {
+    method: "POST",
+  });
+}
+
+export async function killC2Session(sessionId: string): Promise<C2Session> {
+  return apiFetch<C2Session>(`/api/v1/c2-sessions/${sessionId}/killswitch`, {
+    method: "POST",
+  });
+}
+
+export async function spawnC2Shell(sessionId: string): Promise<ShellSession> {
+  return apiFetch<ShellSession>(`/api/v1/c2-sessions/${sessionId}/shell`, {
+    method: "POST",
+  });
+}
+
+export async function getC2Events(
+  engagementId: string,
+  sessionId: string,
+): Promise<C2Event[]> {
+  return apiFetch<C2Event[]>(
+    `/api/v1/engagements/${engagementId}/c2-sessions/${sessionId}/events`,
+  );
+}
+
+export async function killEngagement(engagementId: string): Promise<KillSwitchResult> {
+  return apiFetch<KillSwitchResult>(`/api/v1/engagements/${engagementId}/killswitch`, {
+    method: "POST",
+  });
+}
+
+export async function resetEngagementKillswitch(engagementId: string): Promise<Engagement> {
+  return apiFetch<Engagement>(`/api/v1/engagements/${engagementId}/killswitch/reset`, {
+    method: "POST",
+  });
+}
+
+export async function listAuditLogs(
+  engagementId: string,
+  limit = 100,
+): Promise<AuditLogsPage> {
+  return apiFetch<AuditLogsPage>(
+    `/api/v1/engagements/${engagementId}/audit-logs?limit=${limit}`,
+  );
+}
+
+export async function verifyAuditLogs(engagementId: string): Promise<AuditVerification> {
+  return apiFetch<AuditVerification>(
+    `/api/v1/engagements/${engagementId}/audit-logs/verify`,
+  );
 }

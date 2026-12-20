@@ -1,8 +1,8 @@
 # SPA, SSE & API Contract
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–1 current; 2–5 planned · **Last verified:** 2026-12-20
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–2 current; 3–5 planned · **Last verified:** 2026-12-20
 
-This document is the contract for the implemented API/SSE/SPA (Phase 0–1) and a
+This document is the contract for the implemented API/SSE/SPA (Phase 0–2) and a
 separate list of endpoints reserved for future phases. Endpoints in the
 **Planned** sections are not registered in the current API.
 
@@ -21,8 +21,9 @@ separate list of endpoints reserved for future phases. Endpoints in the
   checked by the API.
 - Ephemeral UI state uses Zustand 5.
 - Current SPA routes: `/login`, `/` (dashboard), `/engagements`,
-  `/engagements/$engagementId`, `/settings/llm`, plus the not-found page.
-  The full target route map is in
+  `/engagements/$engagementId`, `/engagements/$engagementId/sessions`,
+  `/engagements/$engagementId/terminal`, `/settings/llm`, `/settings/mcp`,
+  plus the not-found page. The full target route map is in
   [`../design/features-and-modules.md`](../design/features-and-modules.md#9-spa-page-map).
 
 ## SSE (Current)
@@ -55,7 +56,7 @@ The heartbeat is a comment every 15 seconds: `: ping\n\n`.
 
 All event names below are defined in the shared `EventType` vocabulary and have
 Pydantic payload schemas. The **Emitted now** column shows which events the
-current Phase 0–1 code actually publishes; the others are reserved for the
+current Phase 0–2 code actually publishes; the others are reserved for the
 phase that introduces their feature.
 
 | Event | Summary data | Emitted now |
@@ -66,8 +67,8 @@ phase that introduces their feature.
 | `agent.chat.message` | `thread_id`, `message_id`, `role` | Planned (Phase 3) |
 | `tool.call` | `run_id`, `tool_name`, `status` | Yes (Phase 1) |
 | `tool.result` | `run_id`, `tool_name`, `status` | Yes (Phase 1) |
-| `shell.output` | `session_id`, `chunk`, `seq` | Planned (Phase 2) |
-| `c2.session.updated` | `c2_session_id`, `status`, `last_checkin_at` | Planned (Phase 2) |
+| `shell.output` | `session_id`, `chunk`, `seq` | Yes (Phase 2) |
+| `c2.session.updated` | `c2_session_id`, `status`, `last_checkin_at` | Yes (Phase 2) |
 | `log` | `level`, `source`, `message`, `attrs` | Yes (Phase 1) |
 | `traffic.record` | `traffic_id`, request/response summary | Planned (Phase 3) |
 | `graph.updated` | `node_ids`, `edge_ids`, `stage`, `technique` | Planned (Phase 4) |
@@ -78,7 +79,7 @@ phase that introduces their feature.
 | `approval.requested` | `approval_id`, `risk_level` | Planned (Phase 3) |
 | `approval.decided` | `approval_id`, `status` | Planned (Phase 3) |
 | `report.ready` | `report_id`, `artifact_id` | Planned (Phase 5) |
-| `system.killswitch` | `scope`, `target_id` | Planned (Phase 2) |
+| `system.killswitch` | `scope`, `target_id` | Yes (Phase 2) |
 | `resync` | `reason` (server-generated; never persisted) | Yes (Phase 0) |
 
 ### Reconnect & Replay (Current)
@@ -98,8 +99,13 @@ phase that introduces their feature.
 ### SSE and WebSocket Split
 
 - Dashboard, logs, statistics, and current run status use SSE.
-- The planned PTY terminal (Phase 2) will use WebSocket
-  `/api/v1/sessions/{id}/pty`.
+- The PTY terminal (Phase 2) uses WebSocket `/api/v1/sessions/{id}/pty`
+  (session-cookie auth, Origin guard, engagement write RBAC). Client frames
+  are JSON: `{"type":"input","data":"..."}`, `{"type":"resize","cols":N,"rows":N}`,
+  `{"type":"ping"}`; server frames are `ready`, `output` (`data`, `seq`),
+  `error` (`code`, `message`), `exit` (`code`/`reason`), `resized`, `pong`.
+  Each input line passes the same shell policy/scope guard and audit trail as
+  `shell.exec`.
 - WebSocket is not used for dashboards.
 
 ## REST API
@@ -113,7 +119,7 @@ Prefix `/api/v1`. Consistent error format:
 OpenAPI/Swagger is served at `/api/v1/docs` and `/api/v1/openapi.json` only when
 `SEKIRA_ENV` is not `production`.
 
-### Implemented endpoints (Phase 0–1)
+### Implemented endpoints (Phase 0–2)
 
 #### Health, Auth & Me
 
@@ -181,6 +187,38 @@ membership role.
 - `GET /engagements/{id}/attack-coverage`
 - `GET /engagements/{id}/logs?level=&source=&run_id=&cursor=`
 
+#### Phase 2: MCP, Shell, C2, Kill Switch, Audit
+
+- `GET /mcp-servers?engagement_id=`
+- `POST /mcp-servers` (admin)
+- `GET /mcp-servers/{id}`
+- `PATCH /mcp-servers/{id}` (admin)
+- `DELETE /mcp-servers/{id}` (admin)
+- `POST /mcp-servers/{id}/health` (admin)
+- `GET /mcp-servers/{id}/tools`
+- `GET /engagements/{id}/shell-sessions`
+- `POST /engagements/{id}/shell-sessions`
+- `GET /shell-sessions/{id}`
+- `POST /shell-sessions/{id}/exec`
+- `DELETE /shell-sessions/{id}`
+- `GET /shell-sessions/{id}/commands`
+- `POST /shell-sessions/{id}/kill` (alias `/killswitch`; operator/admin)
+- `WS /api/v1/sessions/{id}/pty`
+- `GET /engagements/{id}/c2-sessions`
+- `POST /engagements/{id}/c2-sessions`
+- `GET /c2-sessions/{id}`
+- `GET /engagements/{id}/c2-sessions/{session_id}/events`
+- `POST /c2-sessions/{id}/checkin`
+- `POST /c2-sessions/{id}/stop`
+- `POST /c2-sessions/{id}/shell`
+- `POST /c2-sessions/{id}/kill` (alias `/killswitch`; operator/admin)
+- `POST /engagements/{id}/killswitch` (operator/admin)
+- `POST /engagements/{id}/killswitch/reset` (operator/admin)
+- `GET /engagements/{id}/audit-logs?action=&actor_type=&from=&to=&cursor=&limit=`
+  (admin/auditor)
+- `GET /engagements/{id}/audit-logs/verify` (admin/auditor)
+- `GET /audit-logs/verify` (admin/auditor)
+
 #### LLM Profiles
 
 - `GET /llm-profiles`
@@ -195,13 +233,8 @@ membership role.
 These endpoints are reserved by the target design; the phase is shown for each
 group.
 
-#### Settings & libraries (Phase 2–3)
+#### Settings & libraries (Phase 3)
 
-- `GET /mcp-servers`
-- `POST /mcp-servers`
-- `PATCH /mcp-servers/{id}`
-- `DELETE /mcp-servers/{id}`
-- `POST /mcp-servers/{id}/health`
 - `GET /skills`
 - `POST /skills`
 - `GET /skills/{id}/versions`
@@ -235,22 +268,10 @@ group.
 - `POST /engagements/{id}/graph/snapshots`
 - `GET /engagements/{id}/graph/snapshots/{snap}/diff`
 
-#### C2 & Shell (Phase 2)
-
-- `GET /engagements/{id}/c2-sessions`
-- `POST /engagements/{id}/c2-sessions`
-- `POST /c2-sessions/{id}/stop`
-- `POST /c2-sessions/{id}/shell`
-- `POST /engagements/{id}/shell-sessions`
-- `GET /shell-sessions/{id}`
-- `DELETE /shell-sessions/{id}`
-- `WS /api/v1/sessions/{id}/pty`
-
-#### Traffic, Audit & Reports (Phase 3/5)
+#### Traffic & Reports (Phase 3/5)
 
 - `GET /engagements/{id}/traffic?run_id=&host=&method=&c2_session_id=`
 - `GET /traffic/{id}`
-- `GET /engagements/{id}/audit-logs`
 - `POST /engagements/{id}/reports`
 - `GET /reports/{id}`
 - `GET /artifacts/{id}/download`
@@ -263,25 +284,31 @@ audit. Download URLs are short-lived.
 Tools do not write to the database directly. All tools go through the service
 layer with scope, budget, and audit validation.
 
-### Implemented tools (Phase 1, read-only)
+### Implemented tools (Phase 1 read-only + Phase 2 policy-guarded)
+
+Phase 1 read-only:
 
 - `engagement.get_scope`
 - `objective.get`
 - `attack.search_techniques`
 - `killchain.get_stage`
 
-Every tool call produces a `tool_calls` row and SSE `tool.call`/`tool.result`
-events; tool arguments are validated with strict Pydantic models and outputs
-are treated as untrusted observations.
+Phase 2 execution (all pass the scope guard, kill-switch check, redaction, and
+audit trail; `tool_calls.source` is `shell`, `mcp`, or `c2`):
 
-### Planned tools (Phase 2–5)
-
-- `shell.exec`
 - `shell.open_session`
+- `shell.exec`
 - `c2.list_sessions`
 - `c2.open_shell`
 - `mcp.list_tools`
 - `mcp.call_tool`
+
+Every tool call produces a `tool_calls` row and SSE `tool.call`/`tool.result`
+events; tool arguments are validated with strict Pydantic models and outputs
+are treated as untrusted observations.
+
+### Planned tools (Phase 3–5)
+
 - `skill.load`
 - `playbook.run`
 - `killchain.transition`

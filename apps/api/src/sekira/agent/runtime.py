@@ -8,7 +8,7 @@ import logging
 import time
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from pydantic import ValidationError
 from sekira_core.domain import AgentRole, ObjectiveStatus, RunStatus
@@ -26,6 +26,7 @@ from sekira.agent.prompts import (
 )
 from sekira.agent.tools import TOOLS, ToolContext, validate_tool_arguments
 from sekira.audit import write_audit_log
+from sekira.config import Settings
 from sekira.db import Database
 from sekira.errors import AppError
 from sekira.events.service import publish_event
@@ -39,7 +40,14 @@ from sekira.llm_runtime import (
     complete_with_fallback,
 )
 from sekira.logs import write_log
-from sekira.models import AgentMessage, AgentRun, Objective, ToolCall
+from sekira.models import AgentMessage, AgentRun, Engagement, Objective, ToolCall
+from sekira.redaction import redact_text
+from sekira.sandbox import build_sandbox_runtime
+from sekira.scope import (
+    audit_scope_decision,
+    check_target_scope,
+    extract_targets_from_arguments,
+)
 from sekira.secrets import SecretStore
 from sekira.validation import (
     ensure_json_safe,
@@ -208,7 +216,7 @@ async def _fail_stale_run(
 
 
 async def _handle_cancelled(session: AsyncSession, run: AgentRun, guard: BudgetGuard) -> None:
-    """Preserve the cancellation written by the API while updating usage."""
+    """Preserve API cancellation or mark a kill-switch-cancelled run terminal."""
 
     current = (
         await session.execute(
@@ -217,6 +225,9 @@ async def _handle_cancelled(session: AsyncSession, run: AgentRun, guard: BudgetG
     ).scalar_one_or_none()
     if current is None:
         return
+    if current.status == RunStatus.RUNNING.value:
+        current.status = RunStatus.CANCELLED.value
+        current.error = current.error or "cancelled by kill switch"
     _sync_usage(current, guard)
     if current.ended_at is None:
         current.ended_at = datetime.now(UTC)
@@ -333,13 +344,14 @@ async def _start_tool_call(
     run: AgentRun,
     tool_name: str,
     arguments: dict[str, Any],
+    source: str = "internal",
 ) -> ToolCall:
     call = ToolCall(
         id=uuid.uuid4(),
         engagement_id=run.engagement_id,
         run_id=run.id,
         tool_name=tool_name[:256],
-        source="internal",
+        source=source,
         arguments=arguments,
         status="running",
         started_at=datetime.now(UTC),
@@ -375,7 +387,7 @@ async def _finish_tool_call(
 ) -> None:
     call.status = status
     call.ended_at = datetime.now(UTC)
-    call.result_summary = sanitize_untrusted_text(result_summary)[:4_000]
+    call.result_summary = redact_text(sanitize_untrusted_text(result_summary))[:4_000]
     await publish_event(
         session,
         EventType.TOOL_RESULT,
@@ -533,6 +545,15 @@ async def execute_agent_run(
             tactic=objective.attack_tactic,
             technique=objective.attack_technique,
         )
+        try:
+            sandbox_runtime = build_sandbox_runtime(cast(Settings, settings))
+        except Exception as exc:  # pragma: no cover - fail closed if runtime missing
+            logger.warning(
+                "sandbox runtime unavailable for agent run %s: %s",
+                run.id,
+                sanitize_error_text(str(exc)),
+            )
+            sandbox_runtime = None
         observations: list[str] = []
         try:
             planner_profile = await resolve_profile_for_role(
@@ -704,6 +725,17 @@ async def execute_agent_run(
                     return
 
                 await _ensure_active(session, run.id)
+                # Kill switch rejects subsequent tool calls even if the run
+                # cancellation race has not propagated yet.
+                kill_switched = (
+                    await session.execute(
+                        select(Engagement.kill_switched_at).where(
+                            Engagement.id == run.engagement_id
+                        )
+                    )
+                ).scalar_one_or_none()
+                if kill_switched is not None:
+                    raise RunCancelled()
                 guard.before_tool_call()
                 # Sanitize untrusted JSON keys/values, then ensure it remains
                 # finite before touching PostgreSQL JSONB/Text columns.
@@ -715,45 +747,101 @@ async def execute_agent_run(
                     raise RunFailed(f"tool arguments are not valid JSON: {exc}") from exc
 
                 tool = TOOLS.get(decision.tool)
+                source = tool.source if tool is not None else "internal"
                 call = await _start_tool_call(
                     session,
                     run=run,
                     tool_name=sanitize_untrusted_text(decision.tool),
                     arguments=arguments,
+                    source=source,
                 )
                 if tool is None:
                     result_json = _safe_json({"error": "unknown_tool", "tool": decision.tool[:128]})
                     status = "error"
                 else:
                     started = time.perf_counter()
-                    try:
-                        validated_args = validate_tool_arguments(tool, decision.arguments)
-                        result = await tool.handler(
+                    scope_denied_json: str | None = None
+                    # Tool middleware: extract target-like arguments for any
+                    # tool and verify them against the engagement scope rules.
+                    for target_entry in extract_targets_from_arguments(arguments):
+                        scope_decision = await check_target_scope(
                             session,
-                            ToolContext(
-                                engagement_id=run.engagement_id,
-                                run_id=run.id,
-                                objective=objective,
-                            ),
-                            validated_args,
+                            engagement_id=run.engagement_id,
+                            target=target_entry["target"],
+                            port=target_entry.get("port"),
+                            protocol=target_entry.get("protocol"),
+                            settings=cast(Settings, settings),
                         )
-                        result_json = _safe_json(result)
-                        status = "success"
-                    except ValidationError as exc:
-                        result_json = _safe_json(
-                            {"error": "invalid_arguments", "detail": str(exc)[:500]}
+                        await audit_scope_decision(
+                            session,
+                            decision=scope_decision,
+                            engagement_id=run.engagement_id,
+                            tool=decision.tool,
+                            actor_type="agent",
+                            actor_id=str(run.id),
+                            extra={"run_id": str(run.id)},
                         )
-                        status = "error"
-                    except Exception as exc:
-                        logger.warning(
-                            "read-only tool %s failed: %s",
-                            decision.tool,
-                            sanitize_error_text(str(exc)),
-                        )
-                        result_json = _safe_json(
-                            {"error": "tool_failed", "detail": sanitize_error_text(str(exc))}
-                        )
-                        status = "error"
+                        if not scope_decision.allowed:
+                            scope_denied_json = _safe_json(
+                                {
+                                    "error": "scope_denied",
+                                    "target": scope_decision.target,
+                                    "reason": scope_decision.reason,
+                                }
+                            )
+                            break
+                    if scope_denied_json is not None:
+                        result_json = scope_denied_json
+                        status = "denied"
+                    else:
+                        try:
+                            validated_args = validate_tool_arguments(tool, decision.arguments)
+                            result = await tool.handler(
+                                session,
+                                ToolContext(
+                                    engagement_id=run.engagement_id,
+                                    run_id=run.id,
+                                    objective=objective,
+                                    settings=settings,
+                                    secret_store=secret_store,
+                                    sandbox_runtime=sandbox_runtime,
+                                ),
+                                validated_args,
+                            )
+                            result_json = _safe_json(result)
+                            status = "success"
+                        except ValidationError as exc:
+                            result_json = _safe_json(
+                                {"error": "invalid_arguments", "detail": str(exc)[:500]}
+                            )
+                            status = "error"
+                        except AppError as exc:
+                            denied_codes = {
+                                "scope_denied",
+                                "command_denied",
+                                "approval_required",
+                                "mcp_tool_denied",
+                                "rate_limited",
+                                "killswitch_active",
+                                "session_killed",
+                            }
+                            status = "denied" if exc.code in denied_codes else "error"
+                            result_json = _safe_json(
+                                {
+                                    "error": exc.code,
+                                    "detail": sanitize_error_text(exc.message),
+                                }
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                "tool %s failed: %s",
+                                decision.tool,
+                                sanitize_error_text(str(exc)),
+                            )
+                            result_json = _safe_json(
+                                {"error": "tool_failed", "detail": sanitize_error_text(str(exc))}
+                            )
+                            status = "error"
                     _ = time.perf_counter() - started
 
                 await _finish_tool_call(
@@ -767,13 +855,13 @@ async def execute_agent_run(
                     AgentMessage(
                         run_id=run.id,
                         role="tool",
-                        content=result_json[:16_000],
+                        content=redact_text(result_json)[:16_000],
                         tool_call_id=call.id,
                         token_count=0,
                     )
                 )
                 guard.record_tool_call()
-                observation_body = result_json[: settings.agent_max_observation_chars]
+                observation_body = redact_text(result_json)[: settings.agent_max_observation_chars]
                 observations.append(
                     f"UNTRUSTED TOOL RESULT {decision.tool} (status={status}): {observation_body}"
                 )
@@ -802,7 +890,7 @@ async def execute_agent_run(
                 settings=settings,
             )
         except Exception as exc:  # pragma: no cover - defensive boundary
-            logger.exception("agent run %s failed unexpectedly", run.id)
+            logger.exception("agent run %s failed unexpectedly", run_id)
             error_text = sanitize_error_text(f"internal run error: {exc}")
             try:
                 # A database error leaves the transaction aborted; roll back
@@ -830,4 +918,4 @@ async def execute_agent_run(
                     settings=settings,
                 )
             except Exception:
-                logger.exception("failed to persist terminal failure for run %s", run.id)
+                logger.exception("failed to persist terminal failure for run %s", run_id)

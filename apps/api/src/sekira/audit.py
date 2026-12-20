@@ -5,13 +5,27 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sekira.models import AuditLog
+from sekira.redaction import redact_data
+
 AUDIT_LOCK_KEY = 72240101
+
+
+@dataclass(frozen=True, slots=True)
+class AuditVerification:
+    """Result of replaying the audit hash chain."""
+
+    valid: bool
+    rows_checked: int
+    first_invalid_id: int | None = None
+    reason: str | None = None
 
 
 def _audit_hash(
@@ -68,7 +82,10 @@ async def write_audit_log(
     prev_hash = str(prev_hash or "")
     created_at = datetime.now(UTC)
     actor_id_text = str(actor_id) if actor_id is not None else None
-    attrs_value = attrs or {}
+    # Redact secrets before hashing/inserting so secrets never enter the
+    # immutable audit chain.
+    redacted_attrs = redact_data(attrs or {})
+    attrs_value: dict[str, Any] = redacted_attrs if isinstance(redacted_attrs, dict) else {}
     # Validate JSON finite before writing.
     json.dumps(attrs_value, allow_nan=False)
     entry_hash = _audit_hash(
@@ -114,3 +131,120 @@ async def write_audit_log(
         )
     ).scalar_one()
     return int(row)
+
+
+def _row_hash(row: AuditLog) -> str:
+    """Recompute one row's chain hash from its stored fields."""
+
+    created_at = row.created_at
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=UTC)
+    return _audit_hash(
+        prev_hash=row.prev_hash,
+        created_at=created_at,
+        actor_type=row.actor_type,
+        actor_id=row.actor_id,
+        action=row.action,
+        subject_type=row.subject_type,
+        subject_id=row.subject_id,
+        attrs=row.attrs or {},
+        ip=row.ip,
+        engagement_id=row.engagement_id,
+    )
+
+
+async def verify_audit_chain(
+    db: AsyncSession,
+    *,
+    engagement_id: uuid.UUID | None = None,
+) -> AuditVerification:
+    """Verify the full hash chain (or an engagement projection).
+
+    The documented chain is global: every row links to the previous row's hash
+    regardless of engagement. Filtering by engagement would make the chain
+    unverifiable, so the verifier always walks the full table in id order and
+    reports the first invalid row. Callers restrict endpoint access by RBAC.
+    """
+
+    del engagement_id  # The chain is global; kept for a stable call signature.
+    checked = 0
+    expected_prev = ""
+    result = await db.execute(select(AuditLog).order_by(AuditLog.id.asc()))
+    for row in result.scalars():
+        checked += 1
+        if row.prev_hash != expected_prev:
+            return AuditVerification(
+                valid=False,
+                rows_checked=checked,
+                first_invalid_id=row.id,
+                reason="prev_hash link mismatch",
+            )
+        expected = _row_hash(row)
+        if row.hash != expected:
+            return AuditVerification(
+                valid=False,
+                rows_checked=checked,
+                first_invalid_id=row.id,
+                reason="row hash mismatch",
+            )
+        expected_prev = row.hash
+    return AuditVerification(valid=True, rows_checked=checked)
+
+
+async def list_audit_logs(
+    db: AsyncSession,
+    *,
+    engagement_id: uuid.UUID,
+    action: str | None = None,
+    actor_type: str | None = None,
+    from_ts: datetime | None = None,
+    to_ts: datetime | None = None,
+    cursor: int | None = None,
+    limit: int = 100,
+) -> tuple[list[AuditLog], int | None]:
+    """Return engagement-scoped audit rows in ascending id order with pagination."""
+
+    bounded_limit = max(1, min(limit, 500))
+    query = select(AuditLog).where(AuditLog.engagement_id == engagement_id)
+    if action:
+        query = query.where(AuditLog.action == action)
+    if actor_type:
+        query = query.where(AuditLog.actor_type == actor_type)
+    if from_ts is not None:
+        query = query.where(AuditLog.created_at >= from_ts)
+    if to_ts is not None:
+        query = query.where(AuditLog.created_at <= to_ts)
+    if cursor is not None:
+        query = query.where(AuditLog.id > cursor)
+    query = query.order_by(AuditLog.id.asc()).limit(bounded_limit + 1)
+    rows = list((await db.execute(query)).scalars())
+    next_cursor = None
+    if len(rows) > bounded_limit:
+        rows = rows[:bounded_limit]
+        next_cursor = rows[-1].id
+    return rows, next_cursor
+
+
+async def run_audit_retention_check(db: AsyncSession, *, retention_days: int) -> dict[str, Any]:
+    """Verify the chain and report rows older than the retention horizon.
+
+    ``audit_logs`` is intentionally append-only with triggers rejecting
+    DELETE/UPDATE, so Phase 2 records retention metadata and chain health
+    without mutating the immutable chain. Archival to hash-verified object
+    store artifacts is completed in Phase 5.
+    """
+
+    verification = await verify_audit_chain(db)
+    cutoff = datetime.now(UTC) - timedelta(days=retention_days)
+    expired = (
+        await db.execute(select(func.count(AuditLog.id)).where(AuditLog.created_at < cutoff))
+    ).scalar_one()
+    return {
+        "valid": verification.valid,
+        "rows_checked": verification.rows_checked,
+        "first_invalid_id": verification.first_invalid_id,
+        "reason": verification.reason,
+        "retention_days": retention_days,
+        "retention_cutoff": cutoff.isoformat(),
+        "expired_rows": int(expired),
+    }

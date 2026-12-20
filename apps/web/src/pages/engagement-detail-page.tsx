@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { useParams } from "@tanstack/react-router";
-import { Activity, Play, Plus, Square, Terminal } from "lucide-react";
+import { Link, useParams } from "@tanstack/react-router";
+import { Activity, Play, Plus, RadioTower, ShieldAlert, Square, Terminal } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { AppShell } from "@/components/app-shell";
@@ -19,10 +19,12 @@ import {
   getEngagement,
   getEngagementLogs,
   getEngagementStats,
+  killEngagement,
   listCompanies,
   listObjectives,
   listScopeRules,
   listTargets,
+  resetEngagementKillswitch,
 } from "@/lib/api";
 import { meQueryOptions } from "@/lib/queries";
 
@@ -259,6 +261,26 @@ export function EngagementDetailPage() {
     },
   });
 
+  const killSwitchMutation = useMutation({
+    mutationFn: () => killEngagement(engagementId),
+    onSuccess: async (result) => {
+      setNotice(
+        `Kill switch engaged: ${result.cancelled_runs} runs, ${result.killed_shell_sessions} shells, ${result.killed_c2_sessions} C2 sessions stopped.`,
+      );
+      await refreshEngagement();
+    },
+    onError: (error) => setNotice(errorMessage(error)),
+  });
+
+  const resetKillSwitchMutation = useMutation({
+    mutationFn: () => resetEngagementKillswitch(engagementId),
+    onSuccess: async () => {
+      setNotice("Kill switch reset.");
+      await refreshEngagement();
+    },
+    onError: (error) => setNotice(errorMessage(error)),
+  });
+
   const canWrite =
     engagement.data !== undefined &&
     user.roles.some((role) => role === "admin" || role === "operator") &&
@@ -290,6 +312,41 @@ export function EngagementDetailPage() {
             {engagement.data?.status ?? "…"} · membership{" "}
             {engagement.data?.membership_role ?? "admin"}
           </p>
+          <div className="flex flex-wrap items-center gap-2 pt-2">
+            <Button asChild size="sm" variant="outline">
+              <Link to="/engagements/$engagementId/sessions" params={{ engagementId }}>
+                <RadioTower className="size-4" aria-hidden="true" />
+                Sessions &amp; C2
+              </Link>
+            </Button>
+            <Button asChild size="sm" variant="outline">
+              <Link to="/engagements/$engagementId/terminal" params={{ engagementId }}>
+                <Terminal className="size-4" aria-hidden="true" />
+                Terminal
+              </Link>
+            </Button>
+            {canWrite && engagement.data?.kill_switched_at ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={resetKillSwitchMutation.isPending}
+                onClick={() => resetKillSwitchMutation.mutate()}
+              >
+                Reset kill switch
+              </Button>
+            ) : null}
+            {canWrite && !engagement.data?.kill_switched_at ? (
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={killSwitchMutation.isPending}
+                onClick={() => killSwitchMutation.mutate()}
+              >
+                <ShieldAlert className="size-4" aria-hidden="true" />
+                Kill switch
+              </Button>
+            ) : null}
+          </div>
         </div>
 
         {notice ? (
