@@ -62,6 +62,12 @@ updates:
     commit-message:
       prefix: "deps(web)"
     groups:
+      web-toolchain:
+        patterns:
+          - "vite"
+          - "@vitejs/plugin-react"
+          - "vitest"
+          - "@tailwindcss/vite"
       web-dev-tooling:
         dependency-type: "development"
         update-types:

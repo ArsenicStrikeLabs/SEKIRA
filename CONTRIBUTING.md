@@ -7,7 +7,7 @@ deny scope model, audit trail, and security boundaries.
 ## Prerequisites
 
 - Python 3.12 (managed through `uv`)
-- Node.js 22+ and npm
+- Node.js 26+ and npm
 - PostgreSQL 16 for backend tests (Docker/Podman or local)
 - Podman 5 + `podman-compose` for deployment
 - Caddy 2 is provided by the compose stack
