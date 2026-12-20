@@ -1,0 +1,27 @@
+#include <tunables/global>
+
+profile sekira-sandbox flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  # Read-only system image plus a writable /workspace and /tmp only.
+  / ro,
+  /usr/** r,
+  /bin/** r,
+  /lib/** r,
+  /lib64/** r,
+  /etc/ld.so.cache r,
+  /etc/ld.so.conf r,
+  /etc/ld.so.conf.d/* r,
+  /etc/nsswitch.conf r,
+  /etc/resolv.conf r,
+  /etc/hosts r,
+  /workspace/** rwklm,
+  /tmp/** rwklm,
+
+  # Explicitly deny control-plane and metadata paths even if mounted.
+  deny /proc/sysrq-trigger rwklm,
+  deny /sys/** rwklm,
+  deny /dev/** rwklm,
+  deny /run/secrets/** rwklm,
+  deny /var/run/secrets/** rwklm,
+}

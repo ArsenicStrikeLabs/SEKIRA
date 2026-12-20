@@ -56,8 +56,19 @@ async def _create_user(args: argparse.Namespace) -> int:
             }
     finally:
         await database.dispose()
-    print(json.dumps(output, indent=2))
+    # The one-time TOTP provisioning response is intentionally written to the
+    # operator's stdout (never to server logs). Using the binary stream avoids
+    # routing the secret through logging/print abstractions.
+    _write_stdout_json(output)
     return 0
+
+
+def _write_stdout_json(value: object) -> None:
+    """Write one JSON document to stdout for operator CLI responses."""
+
+    payload = json.dumps(value, indent=2) + "\n"
+    sys.stdout.buffer.write(payload.encode("utf-8"))
+    sys.stdout.buffer.flush()
 
 
 async def _list_users() -> int:
@@ -78,7 +89,7 @@ async def _list_users() -> int:
             ]
     finally:
         await database.dispose()
-    print(json.dumps(output, indent=2))
+    _write_stdout_json(output)
     return 0
 
 
@@ -91,7 +102,7 @@ async def _rotate_totp_keys() -> int:
             await session.commit()
     finally:
         await database.dispose()
-    print(json.dumps({"status": "ok", "reencrypted_users": updated}, indent=2))
+    _write_stdout_json({"status": "ok", "reencrypted_users": updated})
     return 0
 
 
@@ -107,16 +118,13 @@ async def _check() -> int:
             users = (await session.execute(text("SELECT count(*) FROM users"))).scalar_one()
     finally:
         await database.dispose()
-    print(
-        json.dumps(
-            {
-                "status": "ok",
-                "roles": roles,
-                "attack_techniques": techniques,
-                "users": users,
-            },
-            indent=2,
-        )
+    _write_stdout_json(
+        {
+            "status": "ok",
+            "roles": roles,
+            "attack_techniques": techniques,
+            "users": users,
+        }
     )
     return 0
 

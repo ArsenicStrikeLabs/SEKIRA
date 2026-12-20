@@ -171,8 +171,13 @@ class RunnerHandler(BaseHTTPRequestHandler):
         return bool(expected) and hmac.compare_digest(presented, f"Bearer {expected}")
 
     def _run_command(self, command: list[str], timeout: float) -> tuple[int, bytes, bytes, bool]:
+        # Intentional isolated execution boundary: this is the legacy Phase 0
+        # sandbox-runner placeholder API. Requests require the bearer token,
+        # pass an argv list with shell=False, and run inside the internal-only
+        # sandbox container with rate/worker/time/output limits. Phase 2
+        # execution uses sekira.sandbox (rootless Podman + gVisor runsc).
         with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
-            process = subprocess.Popen(  # isolated sandbox container command
+            process = subprocess.Popen(
                 command,
                 cwd="/tmp" if os.path.isdir("/tmp") else None,
                 env={

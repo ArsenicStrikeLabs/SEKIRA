@@ -1,8 +1,12 @@
 # Quick Start (Podman)
 
-> **Status:** Current · **Audience:** Client · **Phase:** 0–1 · **Last verified:** 2026-12-20
+> **Status:** Current · **Audience:** Client · **Phase:** 0–2 · **Last verified:** 2026-12-20
 
-Requirements: rootless Podman 5 with `podman-compose`.
+Requirements: rootless Podman 5 with `podman-compose`. Phase 2 sandbox
+execution additionally requires a host rootless Podman socket/CLI and the gVisor
+`runsc` runtime available to the API/worker, plus the profiles in
+[`deploy/sandbox/`](../../deploy/sandbox/README.md); otherwise execution fails
+closed with `sandbox_unavailable`.
 
 ## 1. Configure
 

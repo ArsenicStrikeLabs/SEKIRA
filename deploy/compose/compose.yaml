@@ -120,6 +120,11 @@ services:
       SEKIRA_FORWARDED_ALLOW_IPS: ${SEKIRA_FORWARDED_ALLOW_IPS:-10.89.20.10}
       SEKIRA_OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
       SEKIRA_LOG_LEVEL: ${SEKIRA_LOG_LEVEL:-INFO}
+      SEKIRA_SANDBOX_BACKEND: ${SEKIRA_SANDBOX_BACKEND:-podman}
+      SEKIRA_SANDBOX_RUNTIME: ${SEKIRA_SANDBOX_RUNTIME:-runsc}
+      SEKIRA_SANDBOX_IMAGE: ${SEKIRA_SANDBOX_IMAGE:-sekira-sandbox:local}
+    volumes:
+      - ../sandbox/seccomp.json:/etc/sekira/seccomp.json:ro,Z
     depends_on:
       postgres:
         condition: service_healthy
@@ -171,6 +176,11 @@ services:
       SEKIRA_OPENBAO_TOKEN: ${SEKIRA_OPENBAO_TOKEN:-}
       SEKIRA_OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
       SEKIRA_LOG_LEVEL: ${SEKIRA_LOG_LEVEL:-INFO}
+      SEKIRA_SANDBOX_BACKEND: ${SEKIRA_SANDBOX_BACKEND:-podman}
+      SEKIRA_SANDBOX_RUNTIME: ${SEKIRA_SANDBOX_RUNTIME:-runsc}
+      SEKIRA_SANDBOX_IMAGE: ${SEKIRA_SANDBOX_IMAGE:-sekira-sandbox:local}
+    volumes:
+      - ../sandbox/seccomp.json:/etc/sekira/seccomp.json:ro,Z
     depends_on:
       postgres:
         condition: service_healthy

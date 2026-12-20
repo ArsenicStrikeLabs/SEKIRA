@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sekira.events.service import publish_event
 from sekira.models import Log
+from sekira.redaction import redact_data, redact_text
 
 LOG_LEVELS: frozenset[str] = frozenset({"debug", "info", "warning", "error", "critical"})
 MAX_LOG_MESSAGE_CHARS = 4_000
@@ -41,8 +42,10 @@ async def write_log(
 
     normalized_level = normalize_log_level(level)
     normalized_source = source.strip()[:32] or "sekira"
-    normalized_message = message[:MAX_LOG_MESSAGE_CHARS]
-    attrs_value = dict(attrs or {})
+    # Redact before the row and SSE payload are created so secrets never land
+    # in PostgreSQL or stream to browsers.
+    normalized_message = redact_text(message)[:MAX_LOG_MESSAGE_CHARS]
+    attrs_value = redact_data(dict(attrs or {}))
     # Reject non-finite values early; JSONB would otherwise raise at commit.
     json.dumps(attrs_value, allow_nan=False)
 

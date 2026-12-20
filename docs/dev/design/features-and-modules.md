@@ -1,10 +1,10 @@
 # Features & Modules (Target Design)
 
-> **Status:** Planned · **Audience:** Developer · **Phase:** 2–5 (Phase 1 subset noted inline) · **Last verified:** 2026-12-20
+> **Status:** Planned · **Audience:** Developer · **Phase:** 3–5 (Phase 0–2 implemented behavior noted inline) · **Last verified:** 2026-12-20
 
 This document details SEKIRA's **target v1** functional requirements. Most
 sections describe features that are **not implemented yet**; each section
-carries its status. Implemented Phase 0–1 behavior is documented in
+carries its status. Implemented Phase 0–2 behavior is documented in
 [`../architecture/overview.md`](../architecture/overview.md) and
 [`../implementation/`](../implementation/). All features are subject to the
 engagement scope and the controls in
@@ -49,7 +49,7 @@ Data source: `llm_calls` and the `metrics_daily` rollup.
 - Objective ratio: `achieved`, `partially_achieved`, `not_achieved`.
 - Detection opportunities recorded per technique.
 
-## 2. Agent Chat, Shell Exec, and C2 Simulator (Planned — Phase 2–3)
+## 2. Agent Chat, Shell Exec, and C2 Simulator (Chat planned Phase 3; shell/C2/MCP current Phase 2)
 
 ### 2.1 Agent Chat (Planned — Phase 3)
 - Per-engagement thread with message history, tool calls, approvals, and
@@ -60,18 +60,21 @@ Data source: `llm_calls` and the `metrics_daily` rollup.
   the policy guard.
 - Chat does not add permissions. RBAC and scope still apply.
 
-### 2.2 Shell Exec (Planned — Phase 2)
-- xterm.js web terminal connected to a PTY in an ephemeral container.
+### 2.2 Shell Exec (Current — Phase 2)
+- xterm.js 5 web terminal connected to the line-oriented PTY WebSocket in an
+  ephemeral gVisor container (see
+  [ADR 0002](../adr/0002-phase-2-execution-plane-deviations.md)).
 - Two modes: interactive operator and agent-driven through the `shell.exec`
   tool.
 - Policy: command allowlist, path restriction, rate limit, timeout, output cap,
-  and approval for high-impact actions.
+  and rejection with `approval_required` for high-impact actions until the
+  Phase 3 approval workflow exists.
 - Audit records `run_id`, `session_id`, `command`, `cwd`, exit code, duration,
   redacted stdout/stderr, and actor.
 - Containers are discarded after the session ends. A persistent workspace per
-  engagement uses a fixed-size ephemeral volume.
+  engagement uses an ephemeral volume.
 
-### 2.3 C2 / Backdoor Simulator (Planned — Phase 2)
+### 2.3 C2 / Backdoor Simulator (Current — Phase 2)
 - `c2_listener` and `implant_simulator` run on the engagement sandbox network.
 - `c2_sessions` stores the target, simulation protocol, check-in status, and
   last-seen time.
@@ -81,12 +84,15 @@ Data source: `llm_calls` and the `metrics_daily` rollup.
 - Persistence, beaconing, and channels are simulated in the lab with dummy data.
 - The kill switch stops the listener, simulator, and related shells.
 
-### 2.4 MCP (Planned — Phase 2)
+### 2.4 MCP (Current — Phase 2)
 - MCP server registry with `stdio` and streamable HTTP transports.
-- Each server runs in a separate container on the sandbox network.
-- Credentials are fetched from OpenBao and injected at runtime.
-- Per-tool permissions: `read`, `execute`, `network`, `write_artifact`, and a
-  target allowlist.
+- Each server runs in a separate container on the sandbox network through the
+  internal JSON-RPC 2.0 client (see
+  [ADR 0002](../adr/0002-phase-2-execution-plane-deviations.md)).
+- Credentials are fetched from OpenBao (`kv/sekira/mcp/...`) and injected at
+  runtime; plaintext config secrets are rejected.
+- Per-tool permissions: `read`, `execute`, `network`, `write_artifact`, plus a
+  `requires_approval` flag and target allowlist.
 - MCP output is treated as untrusted content; it cannot elevate permissions or
   change scope.
 
@@ -153,7 +159,7 @@ steps:
 - Budget guard per engagement and run: tokens, call count, cost, and duration.
   When exhausted, the run stops with `budget_exhausted`.
 
-## 5. PostgreSQL Database (Current — Phase 0–1)
+## 5. PostgreSQL Database (Current — Phase 0–2)
 
 - PostgreSQL 16 is the only source of truth.
 - Schema, indexes, partitions, and queries are in
@@ -206,7 +212,7 @@ steps:
 - Reports are stored in the S3-compatible object store as versioned artifacts with hashes.
 - Report generation is written to the audit log.
 
-## 8. Logs, Traffic & Terminal (Logs current Phase 1 partial; traffic/terminal planned)
+## 8. Logs, Traffic & Terminal (Logs current Phase 1 partial; terminal current Phase 2; traffic planned Phase 3)
 
 ### 8.1 Logs (Current Phase 1 DB rows, filters, live SSE; search planned)
 - Structured JSON logs: `ts`, `level`, `engagement_id`, `run_id`, `agent_id`,
@@ -227,13 +233,14 @@ steps:
 - `Authorization`, `Cookie`, tokens, and secret patterns are redacted before
   storage and display.
 
-### 8.3 Terminal (Planned — Phase 2)
-- xterm.js connects to WebSocket `/api/v1/sessions/{id}/pty`.
+### 8.3 Terminal (Current — Phase 2)
+- xterm.js 5 connects to WebSocket `/api/v1/sessions/{id}/pty`.
 - Features: attach/detach, resize, copy output, recording indicator, and spawn
   from a C2 session.
-- Operator input passes through the same policy guard as the agent.
-- Transcripts are stored in the S3-compatible object store; command summaries are stored in
-  `shell_sessions` and `command_logs`.
+- Operator input passes through the same policy guard as the agent; each line
+  is validated and audited.
+- Redacted command summaries/outputs are stored in `command_logs`; transcripts
+  as S3-compatible object-store artifacts arrive with Phase 3 artifacts.
 - Kill switches per session and per engagement stop the PTY, containers, and
   related C2 sessions.
 
@@ -242,20 +249,20 @@ steps:
 | Route | Page | Status |
 | --- | --- | --- |
 | `/login` | Local auth and TOTP | Current (Phase 0) |
-| `/` | Dashboard with SSE status and empty/summary state | Current (Phase 0–1) |
+| `/` | Dashboard with SSE status and empty/summary state | Current (Phase 0–2) |
 | `/engagements` | Engagement list and creation | Current (Phase 1) |
-| `/engagements/$engagementId` | Engagement workspace: scope, objectives, stats, live logs | Current (Phase 1; findings planned Phase 3) |
+| `/engagements/$engagementId` | Engagement workspace: scope, objectives, stats, live logs, kill switch links | Current (Phase 1–2; findings planned Phase 3) |
 | `/settings/llm` | LLM profiles | Current (Phase 1) |
 | `/engagements/$engagementId/chat` | Agent chat | Planned (Phase 3) |
 | `/engagements/$engagementId/killchain` | Kill chain board and ATT&CK coverage | Planned (Phase 4) |
 | `/engagements/$engagementId/graph` | Attack Graph and Attack Path | Planned (Phase 4) |
 | `/engagements/$engagementId/runs` | Agent runs and playbook runs | Planned (Phase 3) |
-| `/engagements/$engagementId/sessions` | C2 sessions and shell sessions | Planned (Phase 2) |
-| `/engagements/$engagementId/terminal` | PTY terminal | Planned (Phase 2) |
+| `/engagements/$engagementId/sessions` | C2 sessions and shell sessions | Current (Phase 2) |
+| `/engagements/$engagementId/terminal` | PTY terminal | Current (Phase 2) |
 | `/engagements/$engagementId/traffic` | Traffic viewer | Planned (Phase 3) |
 | `/engagements/$engagementId/logs` | Live logs and audit | Current logs panel in workspace; dedicated route planned (Phase 1–3) |
 | `/engagements/$engagementId/reports` | Reports and artifacts | Planned (Phase 5) |
 | `/skills` | Skill library | Planned (Phase 3) |
 | `/playbooks` | Playbook library | Planned (Phase 3) |
-| `/settings/mcp` | MCP server registry | Planned (Phase 2) |
+| `/settings/mcp` | MCP server registry | Current (Phase 2) |
 | `/settings/users` | Users and RBAC | Planned (API current Phase 0; page planned) |

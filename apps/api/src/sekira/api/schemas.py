@@ -37,12 +37,19 @@ from sekira.llm_runtime import (
 from sekira.models import (
     AgentMessage,
     AgentRun,
+    AuditLog,
+    C2Event,
+    C2Session,
+    CommandLog,
     Company,
     Engagement,
     LlmProfile,
     Log,
+    McpServer,
+    McpToolPermission,
     Objective,
     ScopeRule,
+    ShellSession,
     TargetAsset,
     ToolCall,
     User,
@@ -193,6 +200,8 @@ class EngagementOut(BaseModel):
     roe_artifact_id: uuid.UUID | None
     created_by: uuid.UUID | None
     settings: dict[str, Any]
+    kill_switched_at: datetime | None = None
+    kill_switched_by: uuid.UUID | None = None
     created_at: datetime
     updated_at: datetime
     membership_role: str | None = None
@@ -209,6 +218,8 @@ class EngagementOut(BaseModel):
             roe_artifact_id=engagement.roe_artifact_id,
             created_by=engagement.created_by,
             settings=engagement.settings or {},
+            kill_switched_at=getattr(engagement, "kill_switched_at", None),
+            kill_switched_by=getattr(engagement, "kill_switched_by", None),
             created_at=engagement.created_at,
             updated_at=engagement.updated_at,
             membership_role=membership_role,
@@ -832,3 +843,308 @@ class AttackTechniqueCoverageOut(BaseModel):
 class AttackCoverageOut(BaseModel):
     tactics: list[AttackTacticCoverageOut]
     techniques: list[AttackTechniqueCoverageOut]
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: MCP registry, shell sessions, C2 simulator, kill switch, audit
+# ---------------------------------------------------------------------------
+
+
+class McpToolPermissionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tool_name: str = Field(min_length=1, max_length=128)
+    permissions: list[str] = Field(default_factory=list)
+    requires_approval: bool = False
+    target_allowlist: list[str] = Field(default_factory=list)
+
+
+class McpToolPermissionOut(BaseModel):
+    tool_name: str
+    permissions: list[str]
+    requires_approval: bool
+    target_allowlist: list[str]
+
+    @classmethod
+    def from_permission(cls, permission: McpToolPermission) -> Self:
+        return cls(
+            tool_name=permission.tool_name,
+            permissions=list(permission.permissions or []),
+            requires_approval=permission.requires_approval,
+            target_allowlist=list(permission.target_allowlist or []),
+        )
+
+
+class McpServerCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=128)
+    transport: str = Field(min_length=1, max_length=32)
+    config: dict[str, Any] = Field(default_factory=dict)
+    image: str | None = Field(default=None, max_length=512)
+    engagement_id: uuid.UUID | None = None
+    tool_permissions: list[McpToolPermissionInput] = Field(default_factory=list)
+
+
+class McpServerUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    transport: str | None = Field(default=None, min_length=1, max_length=32)
+    config: dict[str, Any] | None = None
+    image: str | None = Field(default=None, max_length=512)
+    tool_permissions: list[McpToolPermissionInput] | None = None
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("at least one field must be provided")
+        _reject_explicit_nulls(self, ("name", "transport", "config", "tool_permissions"))
+        return self
+
+
+class McpServerOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID | None
+    name: str
+    transport: str
+    config: dict[str, Any]
+    image: str | None
+    status: str
+    last_health_at: datetime | None
+    created_by: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+    tool_permissions: list[McpToolPermissionOut] = Field(default_factory=list)
+
+    @classmethod
+    def from_server(
+        cls, server: McpServer, permissions: list[McpToolPermission] | None = None
+    ) -> Self:
+        return cls(
+            id=server.id,
+            engagement_id=server.engagement_id,
+            name=server.name,
+            transport=server.transport,
+            config=server.config or {},
+            image=server.image,
+            status=server.status,
+            last_health_at=server.last_health_at,
+            created_by=server.created_by,
+            created_at=server.created_at,
+            updated_at=server.updated_at,
+            tool_permissions=[
+                McpToolPermissionOut.from_permission(item) for item in (permissions or [])
+            ],
+        )
+
+
+class McpHealthOut(BaseModel):
+    ok: bool
+    status: str
+    server_id: uuid.UUID
+    checked_at: datetime
+    error: str | None
+
+
+class ShellSessionCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: str = Field(default="interactive", max_length=16)
+    run_id: uuid.UUID | None = None
+    c2_session_id: uuid.UUID | None = None
+    target_asset_id: uuid.UUID | None = None
+
+
+class ShellSessionOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    run_id: uuid.UUID | None
+    c2_session_id: uuid.UUID | None
+    container_id: str | None
+    mode: str
+    status: str
+    created_by: uuid.UUID | None
+    started_at: datetime | None
+    ended_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_session(cls, session: ShellSession) -> Self:
+        return cls(
+            id=session.id,
+            engagement_id=session.engagement_id,
+            run_id=session.run_id,
+            c2_session_id=session.c2_session_id,
+            container_id=session.container_id,
+            mode=session.mode,
+            status=session.status,
+            created_by=session.created_by,
+            started_at=session.started_at,
+            ended_at=session.ended_at,
+            created_at=session.created_at,
+            updated_at=session.updated_at,
+        )
+
+
+class CommandLogOut(BaseModel):
+    id: int
+    engagement_id: uuid.UUID
+    shell_session_id: uuid.UUID
+    run_id: uuid.UUID | None
+    actor_type: str
+    actor_id: str | None
+    command: str
+    cwd: str
+    exit_code: int | None
+    duration_ms: int
+    stdout: str
+    stderr: str
+    redacted: bool
+    created_at: datetime
+
+    @classmethod
+    def from_log(cls, log: CommandLog) -> Self:
+        return cls(
+            id=log.id,
+            engagement_id=log.engagement_id,
+            shell_session_id=log.shell_session_id,
+            run_id=log.run_id,
+            actor_type=log.actor_type,
+            actor_id=log.actor_id,
+            command=log.command,
+            cwd=log.cwd,
+            exit_code=log.exit_code,
+            duration_ms=log.duration_ms,
+            stdout=log.stdout,
+            stderr=log.stderr,
+            redacted=log.redacted,
+            created_at=log.created_at,
+        )
+
+
+class ShellExecRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    command: str | list[str]
+    cwd: str | None = Field(default=None, max_length=512)
+    timeout_seconds: float | None = Field(default=None, gt=0, le=3600)
+
+
+class ShellExecOut(BaseModel):
+    session_id: uuid.UUID
+    command_log_id: int
+    exit_code: int | None
+    stdout: str
+    stderr: str
+    duration_ms: int
+    truncated: bool
+
+
+class C2SessionCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_asset_id: uuid.UUID
+    protocol: str = Field(default="tcp", max_length=16)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    auto_checkin: bool = True
+
+
+class C2SessionOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    target_asset_id: uuid.UUID
+    protocol: str
+    status: str
+    last_checkin_at: datetime | None
+    metadata: dict[str, Any]
+    created_by: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_session(cls, session: C2Session) -> Self:
+        return cls(
+            id=session.id,
+            engagement_id=session.engagement_id,
+            target_asset_id=session.target_asset_id,
+            protocol=session.protocol,
+            status=session.status,
+            last_checkin_at=session.last_checkin_at,
+            metadata=session.session_metadata or {},
+            created_by=session.created_by,
+            created_at=session.created_at,
+            updated_at=session.updated_at,
+        )
+
+
+class C2EventOut(BaseModel):
+    id: int
+    c2_session_id: uuid.UUID
+    kind: str
+    payload: dict[str, Any]
+    created_at: datetime
+
+    @classmethod
+    def from_event(cls, event: C2Event) -> Self:
+        return cls(
+            id=event.id,
+            c2_session_id=event.c2_session_id,
+            kind=event.kind,
+            payload=event.payload or {},
+            created_at=event.created_at,
+        )
+
+
+class KillSwitchOut(BaseModel):
+    scope: str
+    target_id: uuid.UUID
+    cancelled_runs: int = 0
+    cancelled_objectives: int = 0
+    killed_shell_sessions: int = 0
+    killed_c2_sessions: int = 0
+
+
+class AuditLogOut(BaseModel):
+    id: int
+    engagement_id: uuid.UUID | None
+    actor_type: str
+    actor_id: str | None
+    action: str
+    subject_type: str | None
+    subject_id: str | None
+    attrs: dict[str, Any]
+    ip: str | None
+    created_at: datetime
+    prev_hash: str
+    hash: str
+
+    @classmethod
+    def from_row(cls, row: AuditLog) -> Self:
+        return cls(
+            id=row.id,
+            engagement_id=row.engagement_id,
+            actor_type=row.actor_type,
+            actor_id=row.actor_id,
+            action=row.action,
+            subject_type=row.subject_type,
+            subject_id=row.subject_id,
+            attrs=row.attrs or {},
+            ip=row.ip,
+            created_at=row.created_at,
+            prev_hash=row.prev_hash,
+            hash=row.hash,
+        )
+
+
+class AuditLogsPageOut(BaseModel):
+    items: list[AuditLogOut]
+    next_cursor: int | None = None
+
+
+class AuditVerificationOut(BaseModel):
+    valid: bool
+    rows_checked: int
+    first_invalid_id: int | None = None
+    reason: str | None = None

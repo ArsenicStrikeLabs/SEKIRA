@@ -1,6 +1,6 @@
 # SEKIRA Overview
 
-> **Status:** Current · **Audience:** Client · **Phase:** 0–1 · **Last verified:** 2026-12-20
+> **Status:** Current · **Audience:** Client · **Phase:** 0–2 · **Last verified:** 2026-12-20
 
 SEKIRA (**Synthetic Entity for Kill-chain Reasoning & Attack**) is a self-hosted,
 model-agnostic control plane for **authorized** adversary simulation. You give it
@@ -15,21 +15,23 @@ then executes forward within an engagement scope with ATT&CK-mapped actions.
 
 ## Current status
 
-**Phase 0 — Foundations** and **Phase 1 — Engagement, Objective & LLM** are
-implemented. Phases 2–5 (sandbox execution/shell/MCP/C2, chat/skills/playbooks/
-traffic, attack graph, reports) are **planned and not available yet**. See
-[`features.md`](features.md) for what is available today and
-[`../dev/architecture/roadmap.md`](../dev/architecture/roadmap.md) for the full
-roadmap.
+**Phase 0 — Foundations**, **Phase 1 — Engagement, Objective & LLM**, and
+**Phase 2 — Sandbox, Shell, MCP & C2** are implemented. Phases 3–5
+(chat/skills/playbooks/traffic, attack graph, reports) are **planned and not
+available yet**. See [`features.md`](features.md) for what is available today
+and [`../dev/architecture/roadmap.md`](../dev/architecture/roadmap.md) for the
+full roadmap.
 
-Phase 1 execution tools are read-only. High-impact execution remains blocked
-pending approval and sandbox work in later phases.
+Phase 2 adds isolated sandbox shell sessions, an xterm.js terminal, a
+policy-guarded MCP registry, a lab-only C2 simulator, runtime scope guard,
+secret redaction, audit verification, and per-session/engagement kill switches.
+High-impact actions remain blocked pending the Phase 3 approval workflow.
 
 ## What SEKIRA is — and is not
 
 SEKIRA combines engagement/scope management, kill-chain and MITRE ATT&CK
-mapping, LLM profiles with fallbacks, an auditable planner–executor loop, and
-live logs/statistics.
+mapping, LLM profiles with fallbacks, an auditable planner–executor loop,
+sandboxed shell/MCP/C2 execution, and live logs/statistics.
 
 It is **not**:
 

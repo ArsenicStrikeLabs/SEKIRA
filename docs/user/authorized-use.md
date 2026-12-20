@@ -1,6 +1,6 @@
 # Authorized Use & Safety Boundaries
 
-> **Status:** Current · **Audience:** Client · **Phase:** 0–1 · **Last verified:** 2026-12-20
+> **Status:** Current · **Audience:** Client · **Phase:** 0–2 · **Last verified:** 2026-12-20
 
 SEKIRA is intended **only** for authorized adversary simulation and lab/red-team
 engagements with explicit permission and a signed Rules of Engagement (RoE).
@@ -20,21 +20,35 @@ engagements with explicit permission and a signed Rules of Engagement (RoE).
 - Using SEKIRA as malware, a public attack service, or an exploit framework.
 - Acting outside the engagement allow/deny scope rules.
 
-## Current safety boundaries (Phase 1)
+## Current safety boundaries (Phase 0–2)
 
-- **Default deny:** targets must match an allow rule and not match a deny rule.
-- **Read-only execution tools:** Phase 1 tools only read control-plane data and
-  cannot modify scope or execute commands.
+- **Default deny:** execution targets must match an allow rule and not match a
+  deny rule; metadata/link-local/loopback and control-plane targets are always
+  blocked, and guard decisions are audited.
+- **Policy-guarded execution:** Phase 2 shell/MCP/C2 tools run only inside the
+  isolated sandbox network with command allowlists, path restrictions, timeouts,
+  output caps, rate limits, and scope verification. High-impact commands,
+  approval-gated MCP tools, and approval-requiring stages are rejected until the
+  Phase 3 approval workflow exists.
+- **Lab-only simulator:** the C2 listener/implant simulator uses synthetic dummy
+  data on the sandbox network and never connects to public networks or plants
+  implants on production systems.
+- **Kill switch:** operators/admins can stop a shell session, C2 session, or
+  entire engagement; the engagement latch blocks subsequent execution until
+  reset.
 - **RBAC + membership:** global `admin`/`operator` roles are required to write,
   combined with engagement membership; `viewer`/`auditor` accounts are
   read-only.
-- **Secrets:** LLM API keys are write-only and stored in OpenBao KV v2;
-  PostgreSQL stores only secret references.
-- **Audit:** security-relevant mutations, runs, and tool calls are recorded in
-  an append-only hash-chained audit log.
-- **Sandbox placeholder:** the sandbox-runner is internal-only and execution is
-  disabled by default; the full gVisor/Podman/WireGuard plane is planned for
-  Phase 2.
+- **Secrets:** LLM API keys and MCP credentials are stored in OpenBao KV v2
+  (reference-only in PostgreSQL) and redacted from logs, audit rows, command
+  output, and tool results.
+- **Audit:** security-relevant mutations, runs, tool calls, shell commands,
+  scope decisions, MCP/C2 actions, and kill switches are recorded in an
+  append-only hash-chained audit log with verification endpoints.
+- **Sandbox runtime:** production uses rootless Podman + gVisor `runsc` with
+  seccomp/AppArmor and the internal-only sandbox network, failing closed if the
+  runtime is unavailable. The sandbox-runner placeholder remains internal-only
+  with execution disabled by default.
 
 ## Reporting a vulnerability
 

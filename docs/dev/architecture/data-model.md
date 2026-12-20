@@ -1,13 +1,13 @@
 # PostgreSQL Data Model
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–1 current; 2–5 planned · **Last verified:** 2026-12-20
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–2 current; 3–5 planned · **Last verified:** 2026-12-20
 
 PostgreSQL 16 is the only source of truth. Redis 7 is only the ARQ queue and
 cache. The S3-compatible object store stores artifacts. OpenBao stores secrets.
 
 This document covers the target v1 schema. Sections marked **(Current)** exist
-in migrations `0001`–`0004`; sections marked **(Planned)** describe tables that
-arrive in Phase 2–5. Columns shown for planned tables are design targets, not
+in migrations `0001`–`0005`; sections marked **(Planned)** describe tables that
+arrive in Phase 3–5. Columns shown for planned tables are design targets, not
 yet in the database.
 
 ## Schema Principles
@@ -39,8 +39,10 @@ secret_refs(id, name UNIQUE, openbao_path, created_at)
 
 ## Engagement, Scope, and Objective (Current)
 
-`finding_id` and `c2_session_id` on `objectives` are nullable forward references
-until the Phase 2–3 tables exist.
+`finding_id` on `objectives` remains a nullable forward reference until the
+Phase 3 findings table exists. `c2_session_id` is a nullable FK to
+`c2_sessions` (Phase 2). `engagements` also stores the kill-switch latch
+(`kill_switched_at`, `kill_switched_by`).
 
 ```sql
 engagements(id, name, client_name, status, starts_at, ends_at,
@@ -123,25 +125,37 @@ approvals(id, engagement_id, subject_type, subject_id, requested_by,
           status, decided_by, decided_at, reason)
 ```
 
-## MCP, Shell, and C2 (Planned — Phase 2)
+## MCP, Shell, and C2 (Current — Phase 2)
 
 ```sql
 mcp_servers(id, engagement_id, name, transport, config JSONB, image,
-            status, last_health_at)
+            status, last_health_at, created_by, created_at, updated_at)
 mcp_tool_permissions(mcp_server_id, tool_name, permissions JSONB,
-                     requires_approval)
+                     requires_approval, target_allowlist JSONB)
 shell_sessions(id, engagement_id, run_id, c2_session_id, container_id,
-               status, created_by, started_at, ended_at)
+               mode, status, created_by, started_at, ended_at,
+               created_at, updated_at)
 command_logs(id, engagement_id, shell_session_id, run_id, actor_type,
              actor_id, command, cwd, exit_code, duration_ms,
-             stdout_artifact_id, stderr_artifact_id, redacted, created_at)
+             stdout, stderr, stdout_artifact_id, stderr_artifact_id,
+             redacted, created_at)
 c2_sessions(id, engagement_id, target_asset_id, protocol, status,
-            last_checkin_at, metadata JSONB)
+            last_checkin_at, metadata JSONB, created_by, created_at,
+            updated_at)
 c2_events(id, c2_session_id, kind, payload JSONB, created_at)
 ```
 
-`c2_sessions.status` uses the values `listening`, `checked_in`, `shell_open`,
-`stopped`, and `killed`.
+`c2_sessions.status` uses `listening`, `checked_in`, `shell_open`, `stopped`,
+and `killed`. `shell_sessions.status` uses `starting`, `active`, `closed`,
+`killed`, and `error`; `mode` is `interactive` or `agent`. MCP `transport` is
+`stdio` or `streamable_http`, permissions are `read`, `execute`, `network`,
+and `write_artifact`, and `config` only holds non-secret values plus
+`openbao://kv/sekira/mcp/...` references (resolved at runtime).
+
+`command_logs` stores redacted `stdout`/`stderr` inline in Phase 2; the
+`stdout_artifact_id`/`stderr_artifact_id` columns are forward references for
+the Phase 3 artifact download flow. Decisions and denials are in `audit_logs`;
+`c2_events` has 90-day retention while `audit_logs` stays append-only.
 
 ## Graph (Planned — Phase 4)
 
@@ -284,7 +298,7 @@ GROUP BY at.tactic, at.technique, at.name
 ORDER BY at.tactic, at.technique;
 ```
 
-### Active C2 Sessions (Planned — Phase 2)
+### Active C2 Sessions (Current)
 
 ```sql
 SELECT id, target_asset_id, protocol, status, last_checkin_at
@@ -296,21 +310,24 @@ ORDER BY last_checkin_at DESC;
 
 ## Retention & Operations
 
-Current (Phase 0–1):
+Current (Phase 0–2):
 
 - `events`: expired monthly partitions are dropped by maintenance (30-day
   retention window).
 - `logs`: 90-day retention, monthly partitions.
-- `audit_logs`: append-only hash chain; retention/archival job is planned.
+- `c2_events`: 90-day retention maintenance (`SEKIRA_C2_EVENT_RETENTION_DAYS`),
+  also deleted with the engagement.
+- `audit_logs`: append-only hash chain; hourly maintenance verifies the chain
+  and reports rows past `SEKIRA_AUDIT_RETENTION_DAYS` without mutating the
+  immutable chain (archive export remains Phase 5).
 - Backups: documented deployment target; automated backup/restore hardening is
   planned for Phase 5.
 
-Planned (Phase 2–5):
+Planned (Phase 3–5):
 
 - `events`: JSONL archive to the S3-compatible object store.
 - `traffic_records`: 90-day metadata retention; PCAP follows the engagement
   policy.
-- `c2_events`: 90-day retention, deleted with the engagement.
 - Daily `pg_dump` and WAL archiving.
 - Encrypted volumes and secrets in OpenBao.
 - A restore test is required every month.

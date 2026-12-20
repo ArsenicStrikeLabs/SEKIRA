@@ -35,7 +35,7 @@ docs/
   user/           Client-facing docs (overview, features, quickstart, authorized use)
   dev/
     architecture/ Current architecture, API/SSE, data model, security, roadmap
-    design/       Planned feature design (Phases 2–5)
+    design/       Planned feature design (Phases 3–5; Phase 0–2 status inline)
     implementation/ Historical phase implementation and audit records
     adr/          Architecture Decision Records
 scripts/

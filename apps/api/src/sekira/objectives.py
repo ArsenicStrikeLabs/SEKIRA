@@ -10,7 +10,6 @@ from typing import Any
 from sekira_core.catalog import load_attack_catalog
 from sekira_core.domain import (
     ACTIVE_RUN_STATUSES,
-    EngagementStatus,
     ObjectiveStatus,
     RiskLevel,
     RunStatus,
@@ -25,20 +24,24 @@ from sekira.agent.runtime import default_run_budget
 from sekira.audit import write_audit_log
 from sekira.auth import AuthContext
 from sekira.config import Settings
+from sekira.engagement_gates import (
+    engagement_for_activity as _engagement_for_activity,
+)
+from sekira.engagement_gates import (
+    ensure_engagement_ready_for_execution as _ensure_engagement_ready_for_execution,
+)
 from sekira.errors import AppError
 from sekira.events.service import publish_event
 from sekira.llm_runtime import RunBudget
 from sekira.logs import write_log
 from sekira.models import (
     AgentRun,
+    C2Session,
     Company,
     Engagement,
-    EngagementMember,
     Objective,
-    ScopeRule,
-    TargetAsset,
 )
-from sekira.validation import ensure_no_nul, normalize_utc_datetime
+from sekira.validation import ensure_no_nul
 
 MAX_TITLE_LENGTH = 500
 MAX_DESCRIPTION_LENGTH = 8_000
@@ -166,113 +169,25 @@ async def _validate_company(
         raise AppError("not_found", "company not found in this engagement", status_code=404)
 
 
-def _now() -> datetime:
-    return datetime.now(UTC)
+async def _validate_c2_session(
+    db: AsyncSession, *, engagement_id: uuid.UUID, c2_session_id: uuid.UUID | None
+) -> None:
+    """Ensure an objective's C2 intake reference belongs to the engagement."""
 
-
-def _ensure_engagement_period(engagement: Engagement, *, now: datetime) -> None:
-    """Reject activities outside an engagement's authorized period."""
-
-    starts_at = normalize_utc_datetime(engagement.starts_at, "starts_at")
-    ends_at = normalize_utc_datetime(engagement.ends_at, "ends_at")
-    if starts_at is not None and now < starts_at:
-        raise AppError(
-            "conflict",
-            "engagement has not started yet",
-            status_code=409,
-        )
-    if ends_at is not None and now > ends_at:
-        raise AppError(
-            "conflict",
-            "engagement period has ended",
-            status_code=409,
-        )
-
-
-async def _engagement_for_activity(db: AsyncSession, engagement_id: uuid.UUID) -> Engagement:
-    engagement = await db.get(Engagement, engagement_id)
-    if engagement is None:
-        raise AppError("not_found", "engagement not found", status_code=404)
-    if engagement.status not in {
-        EngagementStatus.ACTIVE.value,
-        EngagementStatus.DRAFT.value,
-    }:
-        raise AppError(
-            "conflict",
-            "engagement is closed or archived",
-            status_code=409,
-        )
-    _ensure_engagement_period(engagement, now=_now())
-    return engagement
-
-
-async def _ensure_engagement_ready_for_execution(db: AsyncSession, engagement: Engagement) -> None:
-    """Enforce the documented pre-activity engagement prerequisites.
-
-    Before any run is queued the engagement must be active, inside its period,
-    have an owner, and contain at least one company, approved target asset, and
-    allow-list scope rule. This prevents Phase 2 execution tools from ever
-    receiving an empty/ambiguous scope.
-    """
-
-    if engagement.status != EngagementStatus.ACTIVE.value:
-        raise AppError(
-            "conflict",
-            "engagement must be active before executing objectives",
-            status_code=409,
-        )
-    if engagement.starts_at is None or engagement.ends_at is None:
-        raise AppError(
-            "conflict",
-            "engagement must define a start and end period before executing objectives",
-            status_code=409,
-        )
-    if engagement.roe_artifact_id is None:
-        raise AppError(
-            "conflict",
-            "engagement must reference a RoE artifact before executing objectives",
-            status_code=409,
-        )
-    _ensure_engagement_period(engagement, now=_now())
-    owner_id = (
+    if c2_session_id is None:
+        return
+    session = (
         await db.execute(
-            select(EngagementMember.user_id).where(
-                EngagementMember.engagement_id == engagement.id,
-                EngagementMember.role == "owner",
+            select(C2Session).where(
+                C2Session.id == c2_session_id,
+                C2Session.engagement_id == engagement_id,
             )
         )
-    ).first()
-    if owner_id is None:
-        raise AppError(
-            "conflict",
-            "engagement must have an owner before executing objectives",
-            status_code=409,
-        )
-    company_id = (
-        await db.execute(select(Company.id).where(Company.engagement_id == engagement.id).limit(1))
-    ).first()
-    asset_id = (
-        await db.execute(
-            select(TargetAsset.id).where(TargetAsset.engagement_id == engagement.id).limit(1)
-        )
-    ).first()
-    allow_rule_id = (
-        await db.execute(
-            select(ScopeRule.id)
-            .where(
-                ScopeRule.engagement_id == engagement.id,
-                ScopeRule.action == "allow",
-            )
-            .limit(1)
-        )
-    ).first()
-    if company_id is None or asset_id is None or allow_rule_id is None:
-        raise AppError(
-            "conflict",
-            "engagement requires a company, target asset, and allow scope rule "
-            "before executing objectives",
-            status_code=409,
-        )
+    ).scalar_one_or_none()
+    if session is None:
+        raise AppError("not_found", "C2 session not found in this engagement", status_code=404)
+    if session.status in {"stopped", "killed"}:
+        raise AppError("conflict", "C2 session is not active", status_code=409)
 
 
 def _resolve_budget_with_engagement_caps(
@@ -379,6 +294,7 @@ async def create_objective(
         target_stage, attack_tactic, attack_technique
     )
     await _validate_company(db, engagement_id=engagement_id, company_id=company_id)
+    await _validate_c2_session(db, engagement_id=engagement_id, c2_session_id=c2_session_id)
     objective = Objective(
         id=uuid.uuid4(),
         engagement_id=engagement_id,

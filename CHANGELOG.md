@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Phase 2 sandbox, shell, MCP, and C2: fail-closed rootless Podman + gVisor `runsc` runtime (`sekira.sandbox`) with read-only root, dropped capabilities, `no-new-privileges`, non-root UID, resource limits, seccomp/AppArmor profiles, internal sandbox network, and a test-only simulated backend rejected in production; per-engagement workspace volume and ephemeral MCP containers.
+- Phase 2 shell sessions and terminal: shell command allowlist, path restriction, timeout/output cap, per-session rate limit, high-impact rejection with `approval_required`, redacted `command_logs`, `shell.output` SSE, REST shell endpoints, and line-oriented policy-guarded PTY WebSocket `/api/v1/sessions/{id}/pty` with xterm.js 5 terminal UI.
+- Phase 2 runtime scope guard in agent tool middleware and execution services (default deny, deny-wins, DNS/CIDR/IP/domain/port/protocol matching, always-blocked metadata/link-local/loopback/control-plane destinations, audited `scope.check` decisions) plus per-engagement WireGuard egress policy rendering/templates.
+- Phase 2 MCP registry (`mcp_servers`, `mcp_tool_permissions`), stdio/streamable HTTP validation, OpenBao-only `kv/sekira/mcp/...` credential refs, default-deny per-tool permissions (`read`/`execute`/`network`/`write_artifact`, `requires_approval`, target allowlist), health/tools endpoints, JSON-RPC tool calls, and `mcp.list_tools`/`mcp.call_tool` agent tools.
+- Phase 2 lab-only C2 simulator (`c2_sessions`, `c2_events`) with synthetic check-ins, shell spawning, objective intake validation, stop/kill lifecycle, `c2.session.updated` SSE, and `c2.list_sessions`/`c2.open_shell` tools.
+- Phase 2 kill switch for engagements, shell sessions, and C2 sessions: cancels runs/objectives, kills containers/PTYs/C2 sessions, emits `system.killswitch` SSE, latches `engagements.kill_switched_at` until operator reset, rejects subsequent execution, and records audit rows.
+- Phase 2 security/audit work: deterministic secret redaction before logs/audit/command logs/tool results/MCP output; `verify_audit_chain`; admin/auditor audit-log read and chain-verification endpoints; hourly chain verification + retention metadata (append-only preserved) and 90-day `c2_events` retention.
+- Phase 2 SPA pages/routes: `/engagements/$engagementId/sessions`, `/engagements/$engagementId/terminal` (xterm.js), `/settings/mcp`, plus engagement links and kill-switch controls.
 - Phase 1 engagement scope CRUD: engagements, companies, target assets, and allow/deny scope rules with membership RBAC, period validation, audit rows, and per-engagement read/write checks.
 - Phase 1 objective CRUD validated against the kill-chain stage→tactic mapping and ATT&CK catalog, with success criteria, constraints, risk levels, execution/cancellation, and `objective.updated` SSE events.
 - Phase 1 LLM profiles with LiteLLM `<provider>/<model>` validation, ordered fallbacks, per-profile role bindings, write-only OpenBao API keys, `configured` status, connection tests, and per-attempt `llm_calls` recording.
@@ -33,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Phase 2 documentation and implementation record: marked Phase 2 implemented across roadmap/architecture/data-model/API/security/user docs, added `docs/dev/implementation/phase-2-sandbox-shell-mcp-c2.md` and ADR 0002 for MCP JSON-RPC transport, simulated test backend, line-oriented PTY bridge, and operator-provisioned WireGuard gateway notes.
+- Compose `api`/`worker` mount the repo seccomp profile and expose Phase 2 sandbox backend/runtime/image settings; `.env.example` documents sandbox/shell/WireGuard/retention configuration. xterm.js 5.5 added to the web app.
 - Reorganized documentation by audience and status: added `docs/README.md` as the single documentation index, moved client/marketing pages to `docs/user/`, split developer docs into `docs/dev/architecture/` (current), `docs/dev/design/` (planned), `docs/dev/implementation/` (historical), and `docs/dev/adr/`, annotated implemented vs planned features/endpoints/tables, deduplicated the tech-stack table, normalized ADR/doc filenames, and added `scripts/check_docs.py` plus `make docs-check` and CI validation.
 - Restructured the root README into a user-facing landing page (authorized-use warning, current capabilities, screenshot, Podman quick start, workflow, security summary, docs links) and moved development/security details into `CONTRIBUTING.md` and `SECURITY.md`.
 - Added `arq` and LiteLLM 1.x to the API runtime dependencies and made the worker depend on the shared API package for the agent runtime; worker job timeout now defaults to 300 seconds.
@@ -46,6 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sandbox-runner is health-only by default; its opt-in JSON execution API requires a bearer token and enforces rate/worker/output/time limits with structured audit logs.
 
 ### Fixed
+
+- Phase 2 execution hardening: shell policy denies shell operators/path escapes/high-impact executables, scope middleware denies out-of-scope targets before handlers, C2 metadata rejects secrets, MCP config rejects plaintext credentials and blocked URLs, audit verification detects chain tampering, and kill switch rejects subsequent shell/C2/MCP execution until reset.
+- Code scanning hardening: WireGuard egress policy files use canonical UUID hashes plus containment checks (no user-controlled path components), egress allowlists subtract deny rules and always-blocked metadata/control-plane ranges, CLI JSON responses write through an explicit stdout binary helper so one-time TOTP output never traverses logging abstractions, and the legacy sandbox-runner exec boundary is documented as an intentional token-gated isolated capability.
 
 - Phase 1 audit hardening: validated scope patterns/target assets, rejected NUL bytes and non-finite budgets with 422, enforced explicit-null PATCH errors, blocked global viewer/auditor writes, added engagement member management API, and enforced engagement status/period/prerequisite gates plus immutable terminal objectives.
 - Hardened LLM handling: blocked SSRF-prone base URLs (with opt-in private-network flag), restricted OpenBao secret refs to `kv/sekira/llm/`, let keyless fallbacks run when primary secrets are missing, capped and clamped run budgets, recorded stream-options retries as attempts, and persisted prompt/read APIs for run messages and tool calls.

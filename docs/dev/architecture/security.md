@@ -1,13 +1,13 @@
 # Security Architecture
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–1 current; 2–5 planned · **Last verified:** 2026-12-20
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–2 current; 3–5 planned · **Last verified:** 2026-12-20
 
 This document describes the target v1 security architecture. Each section
 labels whether the controls are implemented today or planned for a later phase.
 
 ## Implementation status
 
-Implemented in Phase 0–1:
+Implemented in Phase 0–2:
 
 - Local auth (Argon2id + TOTP + HttpOnly/SameSite cookie), login throttling,
   TOTP replay protection, atomic session refresh/logout, absolute session
@@ -26,13 +26,34 @@ Implemented in Phase 0–1:
 - Hardened `sandbox-runner` placeholder on an internal-only network with
   execution disabled by default; opt-in execution requires a bearer token,
   rate/worker/output/time limits, and structured audit logs.
+- Phase 2 execution plane: rootless Podman + gVisor `runsc` sandbox runtime
+  (`sekira.sandbox`, fail-closed; test-only simulated backend rejected in
+  production), seccomp/AppArmor profiles in `deploy/sandbox/`, WireGuard egress
+  policy renderer/templates, shell command allowlist/path/timeout/output/rate
+  policy, per-line policy-guarded PTY WebSocket + xterm.js terminal.
+- Runtime scope guard in agent tool middleware and shell/MCP/C2 services with
+  audited allow/deny decisions; metadata/link-local/loopback/control-plane
+  destinations are always blocked and deny rules win.
+- MCP registry with sandboxed stdio/streamable HTTP containers, OpenBao-only
+  credential refs under `kv/sekira/mcp/`, default-deny per-tool permissions
+  (`read`, `execute`, `network`, `write_artifact`), target allowlists, and
+  untrusted redacted output.
+- Lab-only C2 listener/implant simulator on the sandbox network
+  (`c2_sessions`, `c2_events`) with synthetic check-ins, shell spawning, and
+  objective intake validation.
+- Engagement/session/C2 kill switch latch (`system.killswitch` SSE) cancelling
+  runs, killing shells/containers/PTYs/C2 sessions, and rejecting subsequent
+  tool calls until operator reset.
+- Secret redaction pipeline applied before logs, audit rows, command logs,
+  tool results, and MCP output; audit chain verification endpoints for
+  admin/auditor, hourly chain verification/retention report, and 90-day
+  `c2_events` retention.
 
-Planned for Phase 2–5:
+Planned for Phase 3–5:
 
-- gVisor/Podman/WireGuard execution plane, shell/MCP/C2 runtime scope guard,
-  PTY terminal, full kill switch, HITL approval workflow, traffic/report
-  redaction pipeline, audit verification/retention/export, observability
-  dashboards, and backup/restore hardening.
+- HITL approval workflow, traffic/report redaction pipeline, audit archive
+  export to hash-verified object-store artifacts, observability dashboards,
+  and backup/restore hardening.
 
 ## Purpose
 
@@ -60,10 +81,14 @@ traffic, and the C2 simulator as later phases are added. Main threats:
 - SEKIRA is for authorized adversary simulation only. SEKIRA does not provide
   public targets outside the engagement.
 
-## Execution Plane Isolation (Planned — Phase 2)
+## Execution Plane Isolation (Current — Phase 2)
 
-> Current state: only a hardened `sandbox-runner` placeholder exists; execution
-> is disabled by default and no shell/MCP/C2 workloads run yet.
+> Current state: `sekira.sandbox` runs production shell/MCP containers with
+> rootless Podman + gVisor `runsc` and fails closed with `sandbox_unavailable`
+> when the host runtime is unavailable. `SEKIRA_SANDBOX_BACKEND=simulated` is
+> a deterministic non-executing backend for tests/dev and is rejected in
+> production. The `sandbox-runner` compose service remains a hardened
+> internal-network placeholder with execution disabled by default.
 
 Fixed isolation stack: **Podman 5 rootless**, **gVisor `runsc`**, **crun**,
 seccomp, AppArmor, and **WireGuard**.
@@ -87,24 +112,30 @@ seccomp, AppArmor, and **WireGuard**.
 - **C2 simulator**: listener and implant simulator run on the engagement sandbox
   network. There is no public internet connection.
 
-## Layered Scope Guard (Current: data/API validation; Planned: runtime enforcement)
+## Layered Scope Guard (Current — Phase 2 runtime enforcement)
 
-Currently, scope patterns and target assets are validated on write, engagement
-execution requires in-scope prerequisites, and Phase 1 tools only read scope
-data. The runtime middleware/network layers below are planned for Phase 2.
+Scope patterns and target assets are validated on write, engagement execution
+requires in-scope prerequisites, and the Phase 2 runtime guard enforces scope
+on every execution path.
 
 1. **Agent layer**: system policy explains scope and prohibitions. This layer is
    not the primary safeguard.
-2. **Tool middleware**: before `shell.exec`, `mcp.call_tool`, `c2.open_shell`,
-   and traffic requests, the target is extracted and verified against
-   `scope_rules`. Verification includes DNS resolution, CIDR, domain allowlist,
-   and rejection of unauthorized internal IPs.
-3. **Network layer**: the WireGuard gateway only allows destinations that pass
-   scope. Link-local, metadata endpoints, and the control plane are blocked.
-4. **Sandbox layer**: no access to the database, Redis, the object store, OpenBao, or
-   control-plane secrets.
+2. **Tool middleware**: before tool execution, nested target arguments are
+   extracted and verified against `scope_rules` in `sekira.scope`; shell network
+   utilities, MCP targets/target allowlists, and C2 target assets are also
+   re-checked in their services. Verification includes DNS resolution with a
+   timeout, CIDR/IP/domain allowlist matching, deny-wins rules, port/protocol
+   matching, and rejection of metadata/link-local/loopback/control-plane
+   destinations.
+3. **Network layer**: the sandbox network is internal-only; `sekira.egress`
+   renders per-engagement WireGuard allowlists (excluding deny rules and
+   blocked ranges) for the operator-provisioned gateway, so only scoped
+   destinations pass.
+4. **Sandbox layer**: containers have no access to the database, Redis, the
+   object store, OpenBao, or control-plane secrets.
 
-Guard decisions are written to the audit log with allow/deny reasons.
+Guard decisions are written to the audit log (`scope.check`) with allow/deny
+reasons and matched rule ids.
 
 ## Human-in-the-Loop (Planned — approval workflow Phase 3; risk validation current)
 
@@ -118,7 +149,10 @@ Guard decisions are written to the audit log with allow/deny reasons.
 - Fully automatic mode still blocks `high` and `critical` actions unless the
   playbook has been approved by an admin.
 
-## C2 / Backdoor Simulator (Planned — Phase 2)
+## C2 / Backdoor Simulator (Current — Phase 2)
+
+Implemented in `sekira.c2` and the `/c2-sessions` API with synthetic events;
+the controls below remain binding.
 
 - The simulator only runs on the engagement sandbox network.
 - `c2_listener` only accepts connections from implant simulators registered to
@@ -134,24 +168,28 @@ Guard decisions are written to the audit log with allow/deny reasons.
 - The kill switch stops the listener, implant simulator, shell sessions, and
   objective runs.
 
-## Secrets & Data (Current for LLM keys; Planned for MCP/traffic/reports)
+## Secrets & Data (Current: LLM/MCP refs + redaction; traffic/reports planned)
 
-- LLM API keys are stored in **OpenBao KV v2** and resolved at call time; the
-  database only stores the `api_key_ref` path. MCP credentials arrive in Phase 2.
-- Secrets are not sent to the agent or prompt. Tools that need credentials will
-  inject them in the executor with output masking; Phase 1 has no such tools.
-- Automatic redaction for `Authorization`, `Cookie`, tokens, passwords, and
-  secret patterns before logs, traffic, reports, and artifacts are stored is a
-  Phase 2–3 deliverable.
+- LLM API keys are stored in **OpenBao KV v2** under `kv/sekira/llm/`; MCP
+  credentials use `kv/sekira/mcp/` refs only, are rejected as plaintext in
+  config, and are resolved at call time to inject into the sandbox
+  environment/headers. PostgreSQL stores only references.
+- Secrets are not sent to the agent or prompt. MCP credentials are injected in
+  the executor/sandbox boundary with output masking.
+- `sekira.redaction` automatically scrubs `Authorization`, `Bearer`, `Cookie`,
+  tokens, passwords, JWTs, provider keys, private keys, URL credentials, and
+  sensitive JSON keys before logs, audit rows, command logs, tool results, and
+  MCP output are stored or streamed. Traffic/report redaction completes in
+  Phase 3/5.
 - Target data is treated as client confidential. Access uses RBAC; retention
   and post-engagement archiving are completed with the later phases.
 
 ## Prompt Injection & Output Handling (Current + Planned)
 
 - Tool output is labeled **untrusted data** and tool arguments are validated
-  with strict Pydantic models; Phase 1 tools only read control-plane data.
-  Instructions inside untrusted content must not change policy, scope,
-  approval, or budget.
+  with strict Pydantic models; Phase 1 tools read control-plane data and
+  Phase 2 shell/MCP/C2 tools are policy- and scope-guarded. Instructions inside
+  untrusted content must not change policy, scope, approval, or budget.
 - The agent cannot elevate its own permissions. Policy changes are made only by
   an operator or admin through a validated API.
 - Tool arguments are validated with Pydantic and JSON Schema. Unknown arguments
@@ -159,36 +197,44 @@ Guard decisions are written to the audit log with allow/deny reasons.
 - Output size is limited. Full content is stored in the S3-compatible object store; a redacted summary is
   sent to the LLM.
 
-## Kill Switch (Planned — Phase 2)
+## Kill Switch (Current — Phase 2)
 
-> Current state: objective/run cancellation exists
-> (`POST /objectives/{id}/cancel`, `POST /runs/{id}/cancel`), but the system-wide
-> kill switch and `system.killswitch` publisher are not implemented yet.
+Implemented in `sekira.killswitch`, `PtyRegistry`, and `/killswitch` endpoints;
+objective/run cancellation endpoints remain available for narrower stops.
 
-- Available in the UI and API for sessions, runs, playbook runs, C2 sessions,
-  and engagements.
-- Stops containers, PTYs, the C2 listener, implant simulators, and worker jobs.
-- Rejects subsequent tool calls and sends `system.killswitch` over SSE.
+- Available in the UI and API for shell sessions, C2 sessions, runs, and
+  engagements (`POST /engagements/{id}/killswitch`,
+  `/shell-sessions/{id}/killswitch`, `/c2-sessions/{id}/killswitch`).
+- Stops containers, attached PTYs, the C2 listener/implant simulator, and
+  cancels active worker runs; publishes `system.killswitch` over SSE.
+- Latches the engagement kill switch (`kill_switched_at/by`), rejects
+  subsequent shell/C2/MCP/tool calls with `killswitch_active`, and requires an
+  operator reset (`POST /engagements/{id}/killswitch/reset`).
 - Only `operator` and `admin` roles can trigger the kill switch.
-- The action is recorded in the audit log.
+- Every action is recorded in the audit log.
 
-## Audit Log (Current append-only writers; verification/retention/redaction planned)
+## Audit Log (Current: verification/retention/redaction; archive export Phase 5)
 
-Current (Phase 0–1):
+Current (Phase 0–2):
 
 - `audit_logs` is append-only with triggers rejecting `UPDATE`/`DELETE`/
-  `TRUNCATE`, and a `prev_hash`/`hash` chain. It records login
-  failures/success, logout, refresh, user changes, SSE connections,
-  engagement/scope/objective/LLM mutations, runs, and tool calls.
+  `TRUNCATE`, and a `prev_hash`/`hash` chain. It records auth events, SSE
+  connections, engagement/scope/objective/LLM mutations, runs, tool calls,
+  shell commands/denials, scope guard decisions, MCP registry/health/calls,
+  C2 lifecycle, and kill-switch actions.
+- Secret redaction is applied before hashing and insertion.
+- `verify_audit_chain` replays the full chain; endpoints
+  `GET /engagements/{id}/audit-logs/verify` and `GET /audit-logs/verify` plus
+  `GET /engagements/{id}/audit-logs` are restricted to `admin` and `auditor`.
+- Hourly maintenance verifies the chain and reports retention metadata
+  (`SEKIRA_AUDIT_RETENTION_DAYS`) without mutating the immutable chain;
+  `c2_events` are pruned after 90 days.
 
-Planned (Phase 2–5):
+Planned (Phase 3–5):
 
-- Full chain verification endpoints/jobs, retention/archival, secret redaction,
-  and audit exports as hash-verified object-store artifacts.
-- Audit records for command execution, kill-chain transitions, approvals,
-  artifact access, report generation, graph/finding changes, and C2 actions
-  arrive with those features.
-- Audit read access for `auditor` and `admin` roles (Phase 2).
+- Audit archive export as hash-verified object-store artifacts.
+- Audit records for kill-chain transitions, approvals, artifact access, report
+  generation, and graph/finding changes arrive with those features.
 
 ## Budget & Rate Limit (Current Phase 1 budgets; additional limits planned)
 

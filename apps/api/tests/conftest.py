@@ -22,6 +22,7 @@ os.environ["SEKIRA_OPENBAO_ADDR"] = "http://127.0.0.1:58200"
 os.environ["SEKIRA_SESSION_COOKIE_SECURE"] = "false"
 os.environ["SEKIRA_SSE_HEARTBEAT_SECONDS"] = "1"
 os.environ["SEKIRA_AGENT_EXECUTION_MODE"] = "inline"
+os.environ["SEKIRA_SANDBOX_BACKEND"] = "simulated"
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 os.environ["LITELLM_TELEMETRY"] = "False"
 os.environ["SEKIRA_LOG_LEVEL"] = "WARNING"
@@ -109,7 +110,9 @@ async def clean_database(database: Database) -> AsyncIterator[None]:
                 "TRUNCATE TABLE events, logs, sessions, users, user_roles, secret_refs, "
                 "login_attempts, audit_logs, engagements, engagement_members, companies, "
                 "target_assets, scope_rules, objectives, llm_profiles, llm_calls, "
-                "agent_runs, agent_messages, tool_calls, metrics_daily "
+                "agent_runs, agent_messages, tool_calls, metrics_daily, "
+                "mcp_servers, mcp_tool_permissions, shell_sessions, command_logs, "
+                "c2_sessions, c2_events "
                 "RESTART IDENTITY CASCADE"
             )
         )

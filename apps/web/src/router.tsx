@@ -16,7 +16,10 @@ import { EngagementDetailPage } from "@/pages/engagement-detail-page";
 import { EngagementsPage } from "@/pages/engagements-page";
 import { LLMSettingsPage } from "@/pages/llm-settings-page";
 import { LoginPage } from "@/pages/login-page";
+import { McpSettingsPage } from "@/pages/mcp-settings-page";
 import { NotFoundPage } from "@/pages/not-found-page";
+import { SessionsPage } from "@/pages/sessions-page";
+import { TerminalPage } from "@/pages/terminal-page";
 
 export interface RouterContext {
   queryClient: QueryClient;
@@ -95,12 +98,44 @@ const llmSettingsRoute = createRoute({
   component: LLMSettingsPage,
 });
 
+const mcpSettingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/settings/mcp",
+  beforeLoad: async ({ context }) => {
+    await requireSession(context);
+  },
+  component: McpSettingsPage,
+});
+
+const sessionsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/engagements/$engagementId/sessions",
+  beforeLoad: async ({ context }) => {
+    await requireSession(context);
+  },
+  component: SessionsPage,
+});
+
+const terminalRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/engagements/$engagementId/terminal",
+  validateSearch: (search: Record<string, unknown>): { session?: string } =>
+    typeof search.session === "string" && search.session ? { session: search.session } : {},
+  beforeLoad: async ({ context }) => {
+    await requireSession(context);
+  },
+  component: TerminalPage,
+});
+
 const routeTree = rootRoute.addChildren([
   loginRoute,
   dashboardRoute,
   engagementsRoute,
   engagementDetailRoute,
   llmSettingsRoute,
+  mcpSettingsRoute,
+  sessionsRoute,
+  terminalRoute,
 ]);
 
 function ErrorPage({ error }: { error: unknown }) {

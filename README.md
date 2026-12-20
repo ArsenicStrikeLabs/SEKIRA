@@ -9,9 +9,10 @@ model-agnostic control plane for **authorized** adversary simulation.
 
 ## Status
 
-**Phase 0 — Foundations** and **Phase 1 — Engagement, Objective & LLM** are
-implemented. Phases 2–5 are planned and not available yet. Phase 1 tools are
-read-only.
+**Phase 0 — Foundations**, **Phase 1 — Engagement, Objective & LLM**, and
+**Phase 2 — Sandbox, Shell, MCP & C2** are implemented. Phases 3–5 are planned
+and not available yet. High-impact actions remain blocked pending the Phase 3
+approval workflow.
 
 ## Quick start
 
