@@ -1,0 +1,146 @@
+# Dependabot configuration for the SEKIRA monorepo.
+# Docs: https://docs.github.com/code-security/dependabot/configuration-options-for-dependency-updates
+#
+# Covered surfaces:
+#   - uv          -> pyproject.toml + uv.lock (workspace: api, worker, sekira-core)
+#   - npm         -> apps/web/package.json + package-lock.json
+#   - docker      -> deploy/containers/*.Containerfile base images
+#   - docker-compose -> deploy/compose/compose.yaml side-car images
+#   - github-actions -> .github/workflows/*.yml pinned action SHAs
+#
+# All third-party dependencies are pinned (exact versions, commit SHAs, digests),
+# so upgrades arrive as small, reviewable PRs that must pass CI before merge.
+
+version: 2
+
+updates:
+  # ---------------------------------------------------------------------------
+  # Python workspace (managed with uv; requires uv v0.11+)
+  # ---------------------------------------------------------------------------
+  - package-ecosystem: "uv"
+    directory: "/"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00"
+      timezone: "UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "python"
+    commit-message:
+      prefix: "deps(python)"
+    groups:
+      python-dev-tooling:
+        dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
+      python-runtime:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # ---------------------------------------------------------------------------
+  # Web frontend (apps/web)
+  # ---------------------------------------------------------------------------
+  - package-ecosystem: "npm"
+    directory: "/apps/web"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:15"
+      timezone: "UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "frontend"
+    commit-message:
+      prefix: "deps(web)"
+    groups:
+      web-dev-tooling:
+        dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
+      web-runtime:
+        dependency-type: "production"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # ---------------------------------------------------------------------------
+  # Container base images (Containerfile is detected by the docker ecosystem)
+  # ---------------------------------------------------------------------------
+  - package-ecosystem: "docker"
+    directory: "/deploy/containers"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "tuesday"
+      time: "05:00"
+      timezone: "UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "containers"
+    commit-message:
+      prefix: "deps(container)"
+    groups:
+      container-base-images:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # ---------------------------------------------------------------------------
+  # Compose stack side-car images (PostgreSQL, Redis, SeaweedFS, OpenBao, OTel)
+  # ---------------------------------------------------------------------------
+  - package-ecosystem: "docker-compose"
+    directory: "/deploy/compose"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "tuesday"
+      time: "05:15"
+      timezone: "UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "containers"
+    commit-message:
+      prefix: "deps(compose)"
+    groups:
+      compose-images:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # ---------------------------------------------------------------------------
+  # GitHub Actions workflow dependencies (keep SHA pins and comment tags aligned)
+  # ---------------------------------------------------------------------------
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "wednesday"
+      time: "05:00"
+      timezone: "UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "ci"
+    commit-message:
+      prefix: "deps(ci)"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
