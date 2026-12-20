@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "SEKIRA ARQ worker (execution orchestration)."
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "arq==0.26.3",
+    "arq==0.28.0",
     "pydantic-settings==2.16.4",
     "redis==5.3.1",
     "sekira-api",

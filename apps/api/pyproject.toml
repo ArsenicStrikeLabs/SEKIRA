@@ -5,13 +5,13 @@ description = "SEKIRA control plane API (FastAPI)."
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic==1.20.1",
-    "argon2-cffi==23.1.0",
-    "arq==0.26.3",
+    "argon2-cffi==25.1.0",
+    "arq==0.28.0",
     "asyncpg==0.30.0",
     "cryptography==51.0.1",
     "email-validator>=2.2,<3",
     "fastapi==0.168.3",
-    "httpx==0.28.1",
+    "httpx==0.29.0",
     "litellm>=1.0,<2",
     "pyjwt==2.15.1",
     "pyotp==2.12.5",
@@ -19,9 +19,9 @@ dependencies = [
     "pydantic-settings==2.16.4",
     "redis==5.3.1",
     "sekira-core",
-    "sse-starlette>=2.4.1,<4",
+    "sse-starlette>=2.4.1,<5",
     "sqlalchemy==2.0.59",
-    "uvicorn[standard]==0.34.3",
+    "uvicorn[standard]==0.58.0",
 ]
 
 [project.optional-dependencies]
