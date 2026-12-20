@@ -1,6 +1,6 @@
 """Canonical SEKIRA kill-chain stages and their MITRE ATT&CK tactic mapping.
 
-The order and values are fixed by ``docs/internal/kill-chain.md``. They are used
+The order and values are fixed by ``docs/dev/architecture/kill-chain.md``. They are used
 verbatim in the PostgreSQL ``killchain_stage`` enum, the graph, and the UI.
 """
 

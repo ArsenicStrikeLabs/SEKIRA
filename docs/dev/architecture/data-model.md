@@ -1,9 +1,19 @@
 # PostgreSQL Data Model
 
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–1 current; 2–5 planned · **Last verified:** 2026-12-20
+
 PostgreSQL 16 is the only source of truth. Redis 7 is only the ARQ queue and
 cache. The S3-compatible object store stores artifacts. OpenBao stores secrets.
 
+This document covers the target v1 schema. Sections marked **(Current)** exist
+in migrations `0001`–`0004`; sections marked **(Planned)** describe tables that
+arrive in Phase 2–5. Columns shown for planned tables are design targets, not
+yet in the database.
+
 ## Schema Principles
+
+Principles for the target v1 schema; implemented tables follow them where the
+feature exists:
 
 - Every operational table has an `engagement_id` and an index.
 - Secrets are not stored in plaintext. The `api_key_ref` and `secret_ref` columns
@@ -17,7 +27,7 @@ cache. The S3-compatible object store stores artifacts. OpenBao stores secrets.
 - The graph is stored in relational tables. Path queries use recursive CTEs.
 - Search uses `tsvector` and `pg_trgm`. PostgreSQL acts as the search store.
 
-## Identity & Access
+## Identity & Access (Current)
 
 ```sql
 users(id, email UNIQUE, password_hash, totp_secret_enc, is_active, created_at)
@@ -27,7 +37,10 @@ sessions(id, user_id, token_hash, expires_at, ip, user_agent)
 secret_refs(id, name UNIQUE, openbao_path, created_at)
 ```
 
-## Engagement, Scope, and Objective
+## Engagement, Scope, and Objective (Current)
+
+`finding_id` and `c2_session_id` on `objectives` are nullable forward references
+until the Phase 2–3 tables exist.
 
 ```sql
 engagements(id, name, client_name, status, starts_at, ends_at,
@@ -49,7 +62,11 @@ objectives(id, engagement_id, company_id, finding_id, c2_session_id,
 `discovery`, `lateral_movement`, `collection`, `command_and_control`,
 `exfiltration`, `impact`.
 
-## Kill Chain & ATT&CK
+## Kill Chain & ATT&CK (Current + Planned)
+
+`attack_techniques` is **(Current)** and seeded from the bundled ATT&CK catalog.
+`killchain_events` is **(Planned — Phase 4)** for full adaptive transition
+tracking.
 
 ```sql
 attack_techniques(id, tactic, technique, name, parent_id, url)
@@ -61,7 +78,11 @@ killchain_events(id, engagement_id, run_id, objective_id, stage,
 `status` uses the values `planned`, `running`, `succeeded`, `failed`,
 `skipped`, `blocked`.
 
-## LLM, Agent, and Chat
+## LLM, Agent, and Chat (Current + Planned)
+
+`llm_profiles`, `llm_calls`, `agent_runs`, `agent_messages`, and `tool_calls`
+are **(Current)**. `agent_threads` and `agent_chat_messages` are
+**(Planned — Phase 3)**.
 
 ```sql
 llm_profiles(id, engagement_id, name, model, base_url, api_key_ref,
@@ -85,7 +106,7 @@ tool_calls(id, engagement_id, run_id, tool_name, source, arguments JSONB,
 
 `source` uses the values `internal`, `mcp`, `shell`, and `c2`.
 
-## Skill & Playbook
+## Skill & Playbook (Planned — Phase 3)
 
 ```sql
 skills(id, slug UNIQUE, name, description, risk_level, tags, created_by)
@@ -102,7 +123,7 @@ approvals(id, engagement_id, subject_type, subject_id, requested_by,
           status, decided_by, decided_at, reason)
 ```
 
-## MCP, Shell, and C2
+## MCP, Shell, and C2 (Planned — Phase 2)
 
 ```sql
 mcp_servers(id, engagement_id, name, transport, config JSONB, image,
@@ -122,7 +143,7 @@ c2_events(id, c2_session_id, kind, payload JSONB, created_at)
 `c2_sessions.status` uses the values `listening`, `checked_in`, `shell_open`,
 `stopped`, and `killed`.
 
-## Graph
+## Graph (Planned — Phase 4)
 
 ```sql
 graph_nodes(id, engagement_id, company_id, kind, label, properties JSONB,
@@ -143,9 +164,12 @@ CREATE INDEX idx_graph_edges_dst ON graph_edges(engagement_id, dst_node_id);
 CREATE INDEX idx_graph_nodes_kind ON graph_nodes(engagement_id, kind);
 ```
 
-Details are in [attack-graph.md](attack-graph.md).
+Details are in [`../design/attack-graph.md`](../design/attack-graph.md).
 
-## Finding, Report, and Artifact
+## Finding, Report, and Artifact (Planned — Phase 3/5)
+
+Findings and evidence artifacts arrive in Phase 3; generated reports arrive in
+Phase 5.
 
 ```sql
 findings(id, engagement_id, objective_id, company_id, title, severity,
@@ -161,7 +185,10 @@ artifacts(id, engagement_id, sha256, filename, content_type, size_bytes,
 
 `format` uses the values `markdown`, `pdf`, and `json`.
 
-## Event, Log, Traffic, and Audit
+## Event, Log, Traffic, and Audit (Current + Planned)
+
+`events`, `logs`, and `audit_logs` are **(Current)**. `traffic_records` is
+**(Planned — Phase 3)**.
 
 ```sql
 events(id BIGSERIAL, engagement_id, run_id, type, payload JSONB,
@@ -181,7 +208,7 @@ audit_logs(id BIGSERIAL, engagement_id, actor_type, actor_id, action,
 
 `events.id` is used as the `Last-Event-ID` for SSE replay.
 
-## Statistics Rollup
+## Statistics Rollup (Current)
 
 ```sql
 metrics_daily(id, day, engagement_id, company_id, profile_id, model,
@@ -194,7 +221,7 @@ metrics_daily(id, day, engagement_id, company_id, profile_id, model,
 
 ## Key Queries
 
-### Attack Path
+### Attack Path (Planned — Phase 4)
 
 ```sql
 WITH RECURSIVE paths AS (
@@ -228,7 +255,7 @@ ORDER BY min_conf DESC, depth ASC
 LIMIT 100;
 ```
 
-### Company Coverage
+### Company Coverage (Current)
 
 ```sql
 SELECT c.id, c.name,
@@ -242,7 +269,7 @@ WHERE c.engagement_id = :engagement_id
 GROUP BY c.id, c.name;
 ```
 
-### ATT&CK Coverage
+### ATT&CK Coverage (Current, catalog-based; full kill-chain event breakdown planned Phase 4)
 
 ```sql
 SELECT at.tactic, at.technique, at.name,
@@ -257,7 +284,7 @@ GROUP BY at.tactic, at.technique, at.name
 ORDER BY at.tactic, at.technique;
 ```
 
-### Active C2 Sessions
+### Active C2 Sessions (Planned — Phase 2)
 
 ```sql
 SELECT id, target_asset_id, protocol, status, last_checkin_at
@@ -269,12 +296,21 @@ ORDER BY last_checkin_at DESC;
 
 ## Retention & Operations
 
-- `events`: 30-day retention and JSONL archive to the S3-compatible object store.
+Current (Phase 0–1):
+
+- `events`: expired monthly partitions are dropped by maintenance (30-day
+  retention window).
 - `logs`: 90-day retention, monthly partitions.
+- `audit_logs`: append-only hash chain; retention/archival job is planned.
+- Backups: documented deployment target; automated backup/restore hardening is
+  planned for Phase 5.
+
+Planned (Phase 2–5):
+
+- `events`: JSONL archive to the S3-compatible object store.
 - `traffic_records`: 90-day metadata retention; PCAP follows the engagement
   policy.
-- `audit_logs`: minimum 1-year retention; archive before dropping partitions.
 - `c2_events`: 90-day retention, deleted with the engagement.
-- Backups: daily `pg_dump` and WAL archiving.
-- Encryption: encrypted volumes and secrets in OpenBao.
+- Daily `pg_dump` and WAL archiving.
+- Encrypted volumes and secrets in OpenBao.
 - A restore test is required every month.

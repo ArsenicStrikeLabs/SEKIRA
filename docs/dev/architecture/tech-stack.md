@@ -1,13 +1,33 @@
 # Final Tech Stack (Fixed)
 
+> **Status:** Fixed decision · **Audience:** Developer · **Phase:** v1 (0–5) · **Last verified:** 2026-12-20
+
 This document is the **fixed decision** for the SEKIRA v1 implementation. Each
 layer has exactly one technology choice. There are no alternative components, no
 implementation fallbacks, and no multiple options at the stack level.
 
 Stack changes may only happen through a new ADR (Architecture Decision Record)
 approved by the maintainers. Until that ADR exists, this document is binding.
-See [ADR 0001](../adr/0001-phase0-stack-deviations.md) for the approved Phase 0
+See [ADR 0001](../adr/0001-phase-0-stack-deviations.md) for the approved Phase 0
 object-store and backend dependency updates.
+
+## Current implementation status
+
+The table below is a status snapshot; the sections that follow remain the
+binding target for v1. Only components listed under **Phase 0–1 (available)**
+are installed and active in the current repository.
+
+| Status | Components |
+| --- | --- |
+| Phase 0–1 (available) | Python 3.12, FastAPI 0.168.x, Uvicorn, Pydantic 2, SQLAlchemy 2 async, asyncpg, Alembic, sse-starlette, PyJWT, argon2-cffi, pyotp, httpx, pytest 9, Ruff, mypy; React 19, Vite 7, TypeScript 5, TanStack Router 1, TanStack Query 5, Tailwind 4, shadcn/ui, Zustand 5, Vitest 3, Playwright 1; PostgreSQL 16, Redis 7, ARQ 0.26, LiteLLM 1.x, OpenBao KV v2, SeaweedFS mini (S3-compatible), Caddy 2, Podman 5 + podman-compose, OpenTelemetry Collector |
+| Phase 2 (planned) | gVisor `runsc`, crun, seccomp/AppArmor profiles, WireGuard, MCP Python SDK, PTY WebSocket/xterm.js |
+| Phase 3 (planned) | Skills/playbook engines, mitmproxy 11, tcpdump 4.99, Monaco Editor |
+| Phase 4 (planned) | @xyflow/react 12, dagre 1, Recharts 3 |
+| Phase 5 (planned) | WeasyPrint, Jinja2 reports, Prometheus 3, Grafana 12, Loki 3, OpenTelemetry SDK instrumentation |
+
+Some Phase 0–1 tables list components introduced later in the same line (for
+example the API's planned WebSocket PTY support); treat the phase table above
+and [`roadmap.md`](roadmap.md) as the implementation status reference.
 
 ## Fixed Principles
 
@@ -219,7 +239,10 @@ Vault. OpenBao is the only secret manager.
 The v1 deployment is **single-node self-hosted** with podman-compose.
 Kubernetes, Helm, Docker Swarm, and Nomad are not used.
 
-Required services in compose:
+Required services in the target v1 compose stack (Phase 0–1 currently includes
+`caddy, web, api, worker, postgres, redis, objectstore, openbao,
+otel-collector, sandbox-runner`; Prometheus, Grafana, and Loki arrive in
+Phase 5):
 
 ```text
 caddy, web, api, worker, postgres, redis, objectstore, openbao,

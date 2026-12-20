@@ -1,12 +1,14 @@
 # ADR 0001: Phase 0 stack deviations (object store and backend versions)
 
+> **Status:** Accepted · **Audience:** Developer · **Phase:** 0 · **Last verified:** 2026-12-20
+
 - **Status:** Accepted
 - **Date:** 2026-12-19
 - **Scope:** Phase 0 — Foundations
 
 ## Context
 
-The fixed stack in [`docs/internal/tech-stack.md`](../internal/tech-stack.md)
+The fixed stack in [`docs/dev/architecture/tech-stack.md`](../architecture/tech-stack.md)
 requires MinIO for artifact/evidence storage and originally pinned FastAPI
 0.115.x and pytest 8.x. During the Phase 0 audit hardening:
 
@@ -62,6 +64,8 @@ known deviation until a dedicated Vitest upgrade ADR.
   `uv.lock`; `make pip-audit` reports no known vulnerabilities.
 - The fixed stack documents, Phase 0 implementation matrix, and roadmap now
   reference the object store service and link to this ADR.
+- Document locations were reorganized under `docs/dev/` in a later docs
+  restructure; the decision itself is unchanged.
 - Rollback requires reverting the pinned Python dependencies together with
   `uv.lock` and the object-store image/entrypoint; S3-compatible clients do not
   need application-level changes.

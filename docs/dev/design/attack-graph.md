@@ -1,5 +1,11 @@
 # Attack Graph & Attack Path
 
+> **Status:** Planned · **Audience:** Developer · **Phase:** 4 · **Last verified:** 2026-12-20
+
+> This is a target design for Phase 4. The graph tables, APIs, SSE
+> `graph.updated` publisher, and React Flow UI are **not implemented** in the
+> current codebase.
+
 ## Purpose
 
 - Present the simulation state as a traceable graph: from the entry point to the
@@ -31,7 +37,7 @@ engagement. The graph is not a recommendation for real-world attacks.
 
 Every node has `properties.killchain_stage` and
 `properties.attack_technique`. Stage values use the enum in
-[kill-chain.md](kill-chain.md).
+[`../architecture/kill-chain.md`](../architecture/kill-chain.md).
 
 ### Edges (`graph_edges.kind`)
 
@@ -76,7 +82,7 @@ Rules:
 - Each path includes the list of stages and ATT&CK techniques traversed.
 
 The recursive CTE query is in
-[postgresql-data-model.md](postgresql-data-model.md). Required indexes:
+[`../architecture/data-model.md`](../architecture/data-model.md). Required indexes:
 
 ```sql
 CREATE INDEX idx_graph_edges_src ON graph_edges(engagement_id, src_node_id);

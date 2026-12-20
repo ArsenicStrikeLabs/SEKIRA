@@ -1,9 +1,14 @@
-# Deployment (Phase 0)
+# Deployment & Operations
+
+> **Status:** Current · **Audience:** Operator · **Phase:** 0–1 · **Last verified:** 2026-12-20
 
 SEKIRA runs as a single-node, self-hosted stack on **rootless Podman 5** with
 `podman-compose`. Caddy 2 is the only public entrypoint. The `web` service is
 only on the `edge` network; the `api` service is only on the `control` network,
 so a compromised web container cannot bypass Caddy to reach `api:8000`.
+
+For the full documentation index see [`../docs/README.md`](../docs/README.md);
+for development setup see [`../CONTRIBUTING.md`](../CONTRIBUTING.md).
 
 ## Required services
 

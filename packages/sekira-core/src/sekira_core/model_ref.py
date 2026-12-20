@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# Fixed provider prefixes from ``docs/internal/tech-stack.md``. A profile can
+# Fixed provider prefixes from ``docs/dev/architecture/tech-stack.md``. A profile can
 # still point at an OpenAI-compatible endpoint by using ``openai/`` plus a
 # custom ``base_url``.
 SUPPORTED_LLM_PROVIDERS: frozenset[str] = frozenset(

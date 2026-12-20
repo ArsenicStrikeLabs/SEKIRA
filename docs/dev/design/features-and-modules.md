@@ -1,17 +1,25 @@
-# Features & Modules
+# Features & Modules (Target Design)
 
-This document details SEKIRA's functional requirements. All features are subject
-to the engagement scope and the controls in
-[sandbox-and-security.md](sandbox-and-security.md). The kill-chain and objective
-model is described in [kill-chain.md](kill-chain.md).
+> **Status:** Planned · **Audience:** Developer · **Phase:** 2–5 (Phase 1 subset noted inline) · **Last verified:** 2026-12-20
 
-## 1. Statistics
+This document details SEKIRA's **target v1** functional requirements. Most
+sections describe features that are **not implemented yet**; each section
+carries its status. Implemented Phase 0–1 behavior is documented in
+[`../architecture/overview.md`](../architecture/overview.md) and
+[`../implementation/`](../implementation/). All features are subject to the
+engagement scope and the controls in
+[`../architecture/security.md`](../architecture/security.md). The kill-chain
+and objective model is described in
+[`../architecture/kill-chain.md`](../architecture/kill-chain.md).
 
-The React dashboard uses Recharts and receives SSE `stats.updated` updates.
-Fixed filters: engagement, company, time range, LLM model, kill-chain stage, and
-ATT&CK tactic.
+## 1. Statistics (Phase 1 partial; charts planned Phase 4)
 
-### 1.1 LLM Statistics
+The target React dashboard uses Recharts (planned Phase 4) and receives SSE
+`stats.updated` updates. Phase 1 already provides the statistics/coverage APIs
+and a summary UI. Target filters: engagement, company, time range, LLM model,
+kill-chain stage, and ATT&CK tactic.
+
+### 1.1 LLM Statistics (Current — Phase 1)
 - Request count per `<provider>/<model>`, successes, failures, and fallbacks.
 - Input, output, and cache tokens, plus estimated cost per model.
 - p50/p95 latency, time-to-first-token, retry rate, and error rate.
@@ -21,29 +29,29 @@ ATT&CK tactic.
 
 Data source: `llm_calls` and the `metrics_daily` rollup.
 
-### 1.2 Target Coverage (Company)
+### 1.2 Target Coverage (Company) (Current — Phase 1)
 - A `company` has `target_assets` and `scope_rules` allow/deny.
 - Coverage is computed from in-scope assets that are `discovered`, `tested`, and
   have status `finding`, `clean`, or `not_applicable`.
 - Metrics: coverage percentage per company, per asset type, and a gap list.
 - Daily coverage history for trends.
 
-### 1.3 Finding Statistics
+### 1.3 Finding Statistics (Planned — Phase 3)
 - Severity and status distribution.
 - New and closed finding trends, MTTR, and engagement comparison.
 - Top CWE, OWASP, and ATT&CK technique categories.
 - Drill-down to the filtered finding list.
 
-### 1.4 Kill Chain & ATT&CK Statistics
+### 1.4 Kill Chain & ATT&CK Statistics (Current Phase 1 coverage endpoints; full kill-chain breakdown planned Phase 4)
 - Coverage per stage: `reconnaissance` through `impact`.
 - Coverage per ATT&CK tactic and technique: `tested`, `succeeded`, `failed`,
   `not_tested`.
 - Objective ratio: `achieved`, `partially_achieved`, `not_achieved`.
 - Detection opportunities recorded per technique.
 
-## 2. Agent Chat, Shell Exec, and C2 Simulator
+## 2. Agent Chat, Shell Exec, and C2 Simulator (Planned — Phase 2–3)
 
-### 2.1 Agent Chat
+### 2.1 Agent Chat (Planned — Phase 3)
 - Per-engagement thread with message history, tool calls, approvals, and
   evidence summaries.
 - The operator writes objectives and constraints in natural language.
@@ -52,7 +60,7 @@ Data source: `llm_calls` and the `metrics_daily` rollup.
   the policy guard.
 - Chat does not add permissions. RBAC and scope still apply.
 
-### 2.2 Shell Exec
+### 2.2 Shell Exec (Planned — Phase 2)
 - xterm.js web terminal connected to a PTY in an ephemeral container.
 - Two modes: interactive operator and agent-driven through the `shell.exec`
   tool.
@@ -63,7 +71,7 @@ Data source: `llm_calls` and the `metrics_daily` rollup.
 - Containers are discarded after the session ends. A persistent workspace per
   engagement uses a fixed-size ephemeral volume.
 
-### 2.3 C2 / Backdoor Simulator
+### 2.3 C2 / Backdoor Simulator (Planned — Phase 2)
 - `c2_listener` and `implant_simulator` run on the engagement sandbox network.
 - `c2_sessions` stores the target, simulation protocol, check-in status, and
   last-seen time.
@@ -73,7 +81,7 @@ Data source: `llm_calls` and the `metrics_daily` rollup.
 - Persistence, beaconing, and channels are simulated in the lab with dummy data.
 - The kill switch stops the listener, simulator, and related shells.
 
-### 2.4 MCP
+### 2.4 MCP (Planned — Phase 2)
 - MCP server registry with `stdio` and streamable HTTP transports.
 - Each server runs in a separate container on the sandbox network.
 - Credentials are fetched from OpenBao and injected at runtime.
@@ -82,7 +90,7 @@ Data source: `llm_calls` and the `metrics_daily` rollup.
 - MCP output is treated as untrusted content; it cannot elevate permissions or
   change scope.
 
-## 3. Skills & Playbook
+## 3. Skills & Playbook (Planned — Phase 3)
 
 ### 3.1 Skills
 - Reusable capability units: `SKILL.md` and `skill.yaml`, with scripts/tools
@@ -94,7 +102,7 @@ Data source: `llm_calls` and the `metrics_daily` rollup.
 - Skills provide guidance; execution still goes through sandbox tools limited
   by policy.
 
-### 3.2 Playbook
+### 3.2 Playbook (Planned — Phase 3)
 - YAML step DAG validated by Pydantic.
 - Features: input variables, preconditions, success criteria, timeout, retry,
   `approval_gate`, conditional branches, and objective, kill-chain stage, and
@@ -125,7 +133,7 @@ steps:
     depends_on: [validate]
 ```
 
-## 4. LLM Profile Config
+## 4. LLM Profile Config (Current — Phase 1)
 
 - A profile stores `name`, `model` in `<provider>/<model>` format, `base_url`
   for OpenAI-compatible endpoints, `api_key_ref` in OpenBao, generation
@@ -145,16 +153,16 @@ steps:
 - Budget guard per engagement and run: tokens, call count, cost, and duration.
   When exhausted, the run stops with `budget_exhausted`.
 
-## 5. PostgreSQL Database
+## 5. PostgreSQL Database (Current — Phase 0–1)
 
 - PostgreSQL 16 is the only source of truth.
 - Schema, indexes, partitions, and queries are in
-  [postgresql-data-model.md](postgresql-data-model.md).
+  [`../architecture/data-model.md`](../architecture/data-model.md).
 - Redis 7 is only the ARQ queue and cache. Losing Redis does not lose important
   state.
 - Migrations use Alembic. Daily backups use `pg_dump` and WAL archiving.
 
-## 6. Graph: Attack Graph & Attack Path
+## 6. Graph: Attack Graph & Attack Path (Planned — Phase 4)
 
 - Nodes/edges represent assets, hosts, services, vulnerabilities, credentials,
   actions, entry points, and objectives.
@@ -163,23 +171,25 @@ steps:
 - Attack Paths are computed with recursive CTEs and displayed in React Flow.
 - The graph is updated by tools/playbooks, then the `graph.updated` event is
   sent over SSE.
-- Model and query details: [attack-graph.md](attack-graph.md).
+- Model and query details: [`attack-graph.md`](attack-graph.md).
 
-## 7. Objective, Finding & Report
+## 7. Objective, Finding & Report (Objective current Phase 1; findings/reports planned)
 
-### 7.1 Objective
+### 7.1 Objective (Current + Planned — Phase 1 subset implemented)
 - An objective is the final kill-chain step set by the operator.
 - Fields: title, description, `target_stage`, `attack_tactic`,
   `attack_technique`, success criteria, target company/assets, constraints, risk
   level, and status.
-- Scope: engagement, finding, and access session.
-- Intake via agent chat, terminal, objective page, and C2 session.
+- Scope: engagement, finding, and access session (finding/access-session links
+  are forward references until later phases).
+- Intake: objective page/API is current (Phase 1); agent chat, terminal, and C2
+  session intake are planned (Phase 2–3).
 - The agent performs backward planning from the objective, creates a task graph,
   then executes forward adaptively.
 - Status: `draft`, `active`, `achieved`, `partially_achieved`, `not_achieved`,
   `cancelled`.
 
-### 7.2 Finding
+### 7.2 Finding (Planned — Phase 3)
 - Fields: title, severity, CVSS, CWE/OWASP, ATT&CK technique, kill-chain stage,
   target, description, impact, evidence artifact, redacted reproduction steps,
   remediation, status, and owner.
@@ -187,7 +197,7 @@ steps:
 - A `confirmed` finding requires validated evidence.
 - False positives are stored with their reason.
 
-### 7.3 Report
+### 7.3 Report (Planned — Phase 5)
 - Fixed formats: Markdown, PDF (WeasyPrint), and JSON.
 - Sections: executive summary, scope and RoE, methodology, attack path, ATT&CK
   coverage, findings, detection opportunities, recommendations, and evidence
@@ -196,17 +206,18 @@ steps:
 - Reports are stored in the S3-compatible object store as versioned artifacts with hashes.
 - Report generation is written to the audit log.
 
-## 8. Logs, Traffic & Terminal
+## 8. Logs, Traffic & Terminal (Logs current Phase 1 partial; traffic/terminal planned)
 
-### 8.1 Logs
+### 8.1 Logs (Current Phase 1 DB rows, filters, live SSE; search planned)
 - Structured JSON logs: `ts`, `level`, `engagement_id`, `run_id`, `agent_id`,
   `tool`, `message`, `attrs`.
 - Sources: API, worker, agent loop, tools/MCP, sandbox, and audit.
-- Live tail uses SSE. Filter by level, source, run, stage, and technique.
-- Search uses PostgreSQL full-text search and `pg_trgm`.
+- Live tail uses SSE. Current Phase 1 filters: level, source, run; stage/
+  technique filters arrive with kill-chain events (planned).
+- Search uses PostgreSQL full-text search and `pg_trgm` (planned).
 - Operational log retention is separate from the audit log.
 
-### 8.2 Traffic
+### 8.2 Traffic (Planned — Phase 3)
 - mitmproxy 11 records HTTP(S) requests/responses: method, host, path, status,
   size, timing, and limited redacted bodies.
 - tcpdump 4.99 records PCAP for labs covered by scope.
@@ -216,7 +227,7 @@ steps:
 - `Authorization`, `Cookie`, tokens, and secret patterns are redacted before
   storage and display.
 
-### 8.3 Terminal
+### 8.3 Terminal (Planned — Phase 2)
 - xterm.js connects to WebSocket `/api/v1/sessions/{id}/pty`.
 - Features: attach/detach, resize, copy output, recording indicator, and spawn
   from a C2 session.
@@ -228,23 +239,23 @@ steps:
 
 ## 9. SPA Page Map
 
-| Route | Page |
-| --- | --- |
-| `/login` | Local auth and TOTP |
-| `/` | Statistics dashboard |
-| `/engagements` | Engagement list and creation |
-| `/engagements/:id` | Overview, objectives, coverage, findings |
-| `/engagements/:id/chat` | Agent chat |
-| `/engagements/:id/killchain` | Kill chain board and ATT&CK coverage |
-| `/engagements/:id/graph` | Attack Graph and Attack Path |
-| `/engagements/:id/runs` | Agent runs and playbook runs |
-| `/engagements/:id/sessions` | C2 sessions and shell sessions |
-| `/engagements/:id/terminal` | PTY terminal |
-| `/engagements/:id/traffic` | Traffic viewer |
-| `/engagements/:id/logs` | Live logs and audit |
-| `/engagements/:id/reports` | Reports and artifacts |
-| `/skills` | Skill library |
-| `/playbooks` | Playbook library |
-| `/settings/llm` | LLM profiles |
-| `/settings/mcp` | MCP server registry |
-| `/settings/users` | Users and RBAC |
+| Route | Page | Status |
+| --- | --- | --- |
+| `/login` | Local auth and TOTP | Current (Phase 0) |
+| `/` | Dashboard with SSE status and empty/summary state | Current (Phase 0–1) |
+| `/engagements` | Engagement list and creation | Current (Phase 1) |
+| `/engagements/$engagementId` | Engagement workspace: scope, objectives, stats, live logs | Current (Phase 1; findings planned Phase 3) |
+| `/settings/llm` | LLM profiles | Current (Phase 1) |
+| `/engagements/$engagementId/chat` | Agent chat | Planned (Phase 3) |
+| `/engagements/$engagementId/killchain` | Kill chain board and ATT&CK coverage | Planned (Phase 4) |
+| `/engagements/$engagementId/graph` | Attack Graph and Attack Path | Planned (Phase 4) |
+| `/engagements/$engagementId/runs` | Agent runs and playbook runs | Planned (Phase 3) |
+| `/engagements/$engagementId/sessions` | C2 sessions and shell sessions | Planned (Phase 2) |
+| `/engagements/$engagementId/terminal` | PTY terminal | Planned (Phase 2) |
+| `/engagements/$engagementId/traffic` | Traffic viewer | Planned (Phase 3) |
+| `/engagements/$engagementId/logs` | Live logs and audit | Current logs panel in workspace; dedicated route planned (Phase 1–3) |
+| `/engagements/$engagementId/reports` | Reports and artifacts | Planned (Phase 5) |
+| `/skills` | Skill library | Planned (Phase 3) |
+| `/playbooks` | Playbook library | Planned (Phase 3) |
+| `/settings/mcp` | MCP server registry | Planned (Phase 2) |
+| `/settings/users` | Users and RBAC | Planned (API current Phase 0; page planned) |

@@ -1,8 +1,13 @@
 # Phase 1 — Engagement, Objective & LLM: Implementation & Audit
 
-Status: **complete (post-audit hardening applied)**
+> **Status:** Historical · **Audience:** Developer · **Phase:** 1 · **Last verified:** 2026-12-20
+
+Record status: **complete (post-audit hardening applied)**
 Date: 2026-12-20
-Scope source: [`docs/internal/roadmap.md`](../internal/roadmap.md)
+Scope source: [`docs/dev/architecture/roadmap.md`](../architecture/roadmap.md)
+
+> This is a dated implementation/audit record, not a live contract. Current
+> behavior is documented under [`../architecture/`](../architecture/).
 
 This note records how each Phase 1 roadmap requirement is implemented, the
 design decisions made to keep the slice small and auditable, and the
