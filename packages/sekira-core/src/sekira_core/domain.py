@@ -2,8 +2,8 @@
 
 These enums are used by the API, worker, database checks, and tests so that
 status values cannot drift between processes. They intentionally mirror the
-values documented in ``docs/internal/features-and-modules.md`` and
-``docs/internal/postgresql-data-model.md``.
+values documented in ``docs/dev/design/features-and-modules.md`` and
+``docs/dev/architecture/data-model.md``.
 """
 
 from __future__ import annotations

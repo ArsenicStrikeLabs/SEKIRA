@@ -61,6 +61,9 @@ release and monitor `CHANGELOG.md` for security-relevant fixes.
 - Compose services run read-only, non-root, with dropped capabilities and
   resource limits; `web` and `api` are on separate networks so Caddy is the only
   API entrypoint.
-- See [`docs/internal/sandbox-and-security.md`](docs/internal/sandbox-and-security.md)
-  and [`docs/adr/0001-phase0-stack-deviations.md`](docs/adr/0001-phase0-stack-deviations.md)
+- See [`docs/dev/architecture/security.md`](docs/dev/architecture/security.md)
+  and [`docs/dev/adr/0001-phase-0-stack-deviations.md`](docs/dev/adr/0001-phase-0-stack-deviations.md)
   for the full boundaries and tracked dependency deviations.
+- See [`docs/README.md`](docs/README.md) for the documentation index and
+  [`docs/user/authorized-use.md`](docs/user/authorized-use.md) for the
+  client-facing authorized-use policy.

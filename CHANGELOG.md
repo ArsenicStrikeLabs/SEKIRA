@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Reorganized documentation by audience and status: added `docs/README.md` as the single documentation index, moved client/marketing pages to `docs/user/`, split developer docs into `docs/dev/architecture/` (current), `docs/dev/design/` (planned), `docs/dev/implementation/` (historical), and `docs/dev/adr/`, annotated implemented vs planned features/endpoints/tables, deduplicated the tech-stack table, normalized ADR/doc filenames, and added `scripts/check_docs.py` plus `make docs-check` and CI validation.
 - Restructured the root README into a user-facing landing page (authorized-use warning, current capabilities, screenshot, Podman quick start, workflow, security summary, docs links) and moved development/security details into `CONTRIBUTING.md` and `SECURITY.md`.
 - Added `arq` and LiteLLM 1.x to the API runtime dependencies and made the worker depend on the shared API package for the agent runtime; worker job timeout now defaults to 300 seconds.
 - Compose exposes optional `SEKIRA_OPENBAO_TOKEN` to the API/worker for KV v2 LLM key resolution and pins `SEKIRA_AGENT_EXECUTION_MODE=worker` in the API service.

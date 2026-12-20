@@ -1,0 +1,300 @@
+# SPA, SSE & API Contract
+
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–1 current; 2–5 planned · **Last verified:** 2026-12-20
+
+This document is the contract for the implemented API/SSE/SPA (Phase 0–1) and a
+separate list of endpoints reserved for future phases. Endpoints in the
+**Planned** sections are not registered in the current API.
+
+## SPA Pattern (Current)
+
+- The frontend is a React 19 SPA built with Vite 7. The production build is
+  served by the Node static server behind Caddy 2. All non-`/api` routes fall
+  back to `index.html` after the Caddy route auth gate.
+- Routing uses TanStack Router 1. Data caching uses TanStack Query 5.
+- The source of truth is on the server. SSE events invalidate queries or update
+  the cache directly with `queryClient.setQueryData`.
+- Auth uses an `HttpOnly`, `Secure`, `SameSite=Lax` session cookie.
+  `EventSource` uses that cookie. Caddy validates SPA navigations with
+  `forward_auth` to `/api/v1/me`.
+- The only public route is `/login`. Other routes require a session and a role
+  checked by the API.
+- Ephemeral UI state uses Zustand 5.
+- Current SPA routes: `/login`, `/` (dashboard), `/engagements`,
+  `/engagements/$engagementId`, `/settings/llm`, plus the not-found page.
+  The full target route map is in
+  [`../design/features-and-modules.md`](../design/features-and-modules.md#9-spa-page-map).
+
+## SSE (Current)
+
+### Endpoints
+
+- `GET /api/v1/engagements/{engagement_id}/stream` — engagement event stream
+  (requires engagement membership; admin bypass).
+- `GET /api/v1/me/stream` — global notifications for the current user
+  (`approval.requested`, `approval.decided`, `report.ready`,
+  `system.killswitch`; global notifications are visible to operator/admin).
+- Query `types=log,graph.updated,killchain.updated` filters events on the
+  server.
+
+### Event Format
+
+SSE uses `id` so the browser sends `Last-Event-ID` on reconnect.
+
+```text
+id: 1048576
+event: killchain.updated
+retry: 3000
+data: {"v":1,"type":"killchain.updated","ts":"2026-12-18T10:00:00Z","engagement_id":"...","run_id":"...","data":{"objective_id":"...","from_stage":"discovery","to_stage":"lateral_movement","tactic":"TA0008","technique":"T1021"}}
+
+```
+
+The heartbeat is a comment every 15 seconds: `: ping\n\n`.
+
+### Event Types
+
+All event names below are defined in the shared `EventType` vocabulary and have
+Pydantic payload schemas. The **Emitted now** column shows which events the
+current Phase 0–1 code actually publishes; the others are reserved for the
+phase that introduces their feature.
+
+| Event | Summary data | Emitted now |
+| --- | --- | --- |
+| `run.started` | `run_id`, `objective_id`, `stage` | Yes (Phase 1) |
+| `run.finished` | `run_id`, `status`, `usage` | Yes (Phase 1) |
+| `agent.message.delta` | `run_id`, `message_id`, `delta` | Planned (Phase 3) |
+| `agent.chat.message` | `thread_id`, `message_id`, `role` | Planned (Phase 3) |
+| `tool.call` | `run_id`, `tool_name`, `status` | Yes (Phase 1) |
+| `tool.result` | `run_id`, `tool_name`, `status` | Yes (Phase 1) |
+| `shell.output` | `session_id`, `chunk`, `seq` | Planned (Phase 2) |
+| `c2.session.updated` | `c2_session_id`, `status`, `last_checkin_at` | Planned (Phase 2) |
+| `log` | `level`, `source`, `message`, `attrs` | Yes (Phase 1) |
+| `traffic.record` | `traffic_id`, request/response summary | Planned (Phase 3) |
+| `graph.updated` | `node_ids`, `edge_ids`, `stage`, `technique` | Planned (Phase 4) |
+| `killchain.updated` | `objective_id`, `from_stage`, `to_stage`, `tactic`, `technique` | Planned (Phase 4) |
+| `objective.updated` | `objective_id`, `status`, `progress` | Yes (Phase 1) |
+| `finding.updated` | `finding_id`, `status`, `severity` | Planned (Phase 3) |
+| `stats.updated` | summary metrics that changed | Yes (Phase 1) |
+| `approval.requested` | `approval_id`, `risk_level` | Planned (Phase 3) |
+| `approval.decided` | `approval_id`, `status` | Planned (Phase 3) |
+| `report.ready` | `report_id`, `artifact_id` | Planned (Phase 5) |
+| `system.killswitch` | `scope`, `target_id` | Planned (Phase 2) |
+| `resync` | `reason` (server-generated; never persisted) | Yes (Phase 0) |
+
+### Reconnect & Replay (Current)
+
+- Persistent events are written to the `events` table with `id BIGSERIAL` in the
+  same transaction as the state change.
+- The browser sends `Last-Event-ID`. The server replays at most the last 500
+  events or the last 5 minutes, then continues with the live tail.
+- If replay is too far behind, the server sends a `resync` event. The SPA
+  refetches the REST snapshot.
+- Backpressure: the per-connection buffer is bounded. Slow clients are
+  disconnected and directed to replay.
+- Caddy 2 must use `flush_interval -1`. Stream timeout is 1 hour.
+- Streams revalidate session/role on every event and idle interval; connection
+  limits reject excess streams with `429`.
+
+### SSE and WebSocket Split
+
+- Dashboard, logs, statistics, and current run status use SSE.
+- The planned PTY terminal (Phase 2) will use WebSocket
+  `/api/v1/sessions/{id}/pty`.
+- WebSocket is not used for dashboards.
+
+## REST API
+
+Prefix `/api/v1`. Consistent error format:
+
+```json
+{ "error": { "code": "scope_denied", "message": "target out of scope", "details": null } }
+```
+
+OpenAPI/Swagger is served at `/api/v1/docs` and `/api/v1/openapi.json` only when
+`SEKIRA_ENV` is not `production`.
+
+### Implemented endpoints (Phase 0–1)
+
+#### Health, Auth & Me
+
+- `GET /health/live` — liveness probe.
+- `GET /health/ready` — authenticated cached readiness check.
+- `POST /auth/login`
+- `POST /auth/logout`
+- `POST /auth/refresh`
+- `GET /me`
+- `GET /me/stream`
+
+#### Users & RBAC
+
+- `GET /users`
+- `POST /users`
+- `PATCH /users/{user_id}`
+
+#### Engagement & Scope
+
+- `GET /engagements`
+- `POST /engagements`
+- `GET /engagements/{id}`
+- `PATCH /engagements/{id}`
+- `DELETE /engagements/{id}`
+- `GET /engagements/{id}/members`
+- `POST /engagements/{id}/members`
+- `PATCH /engagements/{id}/members/{user_id}`
+- `DELETE /engagements/{id}/members/{user_id}`
+- `GET /engagements/{id}/companies`
+- `POST /engagements/{id}/companies`
+- `PATCH /engagements/{id}/companies/{company_id}`
+- `DELETE /engagements/{id}/companies/{company_id}`
+- `GET /engagements/{id}/scope-rules`
+- `POST /engagements/{id}/scope-rules`
+- `PATCH /engagements/{id}/scope-rules/{rule_id}`
+- `DELETE /engagements/{id}/scope-rules/{rule_id}`
+- `GET /engagements/{id}/targets`
+- `POST /engagements/{id}/targets`
+- `PATCH /engagements/{id}/targets/{asset_id}`
+- `DELETE /engagements/{id}/targets/{asset_id}`
+
+Engagement member mutations (`POST`/`PATCH`/`DELETE`) require an engagement
+`owner` or global `admin`; the last remaining owner cannot be removed or
+demoted. Global `viewer`/`auditor` accounts remain read-only regardless of
+membership role.
+
+#### Objectives, Runs, Stats & Logs
+
+- `GET /engagements/{id}/objectives`
+- `POST /engagements/{id}/objectives`
+- `GET /objectives/{id}`
+- `PATCH /objectives/{id}`
+- `DELETE /objectives/{id}`
+- `POST /objectives/{id}/execute`
+- `POST /objectives/{id}/cancel`
+- `GET /engagements/{id}/runs`
+- `POST /engagements/{id}/runs`
+- `GET /runs/{id}`
+- `GET /runs/{id}/messages`
+- `GET /runs/{id}/tool-calls`
+- `POST /runs/{id}/cancel`
+- `GET /engagements/{id}/stats?from=&to=&company_id=&stage=&tactic=&model=&role=&profile_id=`
+- `GET /engagements/{id}/coverage`
+- `GET /engagements/{id}/killchain`
+- `GET /engagements/{id}/attack-coverage`
+- `GET /engagements/{id}/logs?level=&source=&run_id=&cursor=`
+
+#### LLM Profiles
+
+- `GET /llm-profiles`
+- `POST /llm-profiles`
+- `GET /llm-profiles/{id}`
+- `PATCH /llm-profiles/{id}`
+- `DELETE /llm-profiles/{id}`
+- `POST /llm-profiles/{id}/test`
+
+### Planned endpoints (not implemented yet)
+
+These endpoints are reserved by the target design; the phase is shown for each
+group.
+
+#### Settings & libraries (Phase 2–3)
+
+- `GET /mcp-servers`
+- `POST /mcp-servers`
+- `PATCH /mcp-servers/{id}`
+- `DELETE /mcp-servers/{id}`
+- `POST /mcp-servers/{id}/health`
+- `GET /skills`
+- `POST /skills`
+- `GET /skills/{id}/versions`
+- `POST /skills/{id}/versions`
+
+#### Agent Chat & Findings (Phase 3)
+
+- `GET /engagements/{id}/threads`
+- `POST /engagements/{id}/threads`
+- `GET /threads/{id}/messages`
+- `POST /threads/{id}/messages`
+- `GET /engagements/{id}/findings`
+- `POST /engagements/{id}/findings`
+- `PATCH /findings/{id}`
+- `POST /approvals/{id}/decide`
+
+#### Playbooks (Phase 3)
+
+- `GET /playbooks`
+- `POST /playbooks`
+- `POST /engagements/{id}/playbooks/{slug}/run`
+- `GET /playbook-runs/{id}`
+- `POST /playbook-runs/{id}/cancel`
+
+#### Graph (Phase 4)
+
+- `GET /engagements/{id}/graph`
+- `GET /engagements/{id}/graph/paths?start=&objective=&max_depth=`
+- `POST /engagements/{id}/graph/nodes`
+- `POST /engagements/{id}/graph/edges`
+- `POST /engagements/{id}/graph/snapshots`
+- `GET /engagements/{id}/graph/snapshots/{snap}/diff`
+
+#### C2 & Shell (Phase 2)
+
+- `GET /engagements/{id}/c2-sessions`
+- `POST /engagements/{id}/c2-sessions`
+- `POST /c2-sessions/{id}/stop`
+- `POST /c2-sessions/{id}/shell`
+- `POST /engagements/{id}/shell-sessions`
+- `GET /shell-sessions/{id}`
+- `DELETE /shell-sessions/{id}`
+- `WS /api/v1/sessions/{id}/pty`
+
+#### Traffic, Audit & Reports (Phase 3/5)
+
+- `GET /engagements/{id}/traffic?run_id=&host=&method=&c2_session_id=`
+- `GET /traffic/{id}`
+- `GET /engagements/{id}/audit-logs`
+- `POST /engagements/{id}/reports`
+- `GET /reports/{id}`
+- `GET /artifacts/{id}/download`
+
+Artifact downloads (when implemented) pass through RBAC authorization and
+audit. Download URLs are short-lived.
+
+## Internal Tool Contract
+
+Tools do not write to the database directly. All tools go through the service
+layer with scope, budget, and audit validation.
+
+### Implemented tools (Phase 1, read-only)
+
+- `engagement.get_scope`
+- `objective.get`
+- `attack.search_techniques`
+- `killchain.get_stage`
+
+Every tool call produces a `tool_calls` row and SSE `tool.call`/`tool.result`
+events; tool arguments are validated with strict Pydantic models and outputs
+are treated as untrusted observations.
+
+### Planned tools (Phase 2–5)
+
+- `shell.exec`
+- `shell.open_session`
+- `c2.list_sessions`
+- `c2.open_shell`
+- `mcp.list_tools`
+- `mcp.call_tool`
+- `skill.load`
+- `playbook.run`
+- `killchain.transition`
+- `attack.map_technique`
+- `graph.upsert_node`
+- `graph.upsert_edge`
+- `graph.find_paths`
+- `finding.create`
+- `finding.update`
+- `objective.update_progress`
+- `artifact.store`
+- `traffic.record`
+- `approval.request`
+
+Long output will be truncated and stored in the S3-compatible object store as
+an artifact when that capability arrives.

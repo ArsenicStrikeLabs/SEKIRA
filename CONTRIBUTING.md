@@ -31,9 +31,15 @@ deploy/
   objectstore/    SeaweedFS mini S3 identity/bucket bootstrap
   postgres/       Runtime role bootstrap init script
 docs/
-  adr/            Architecture Decision Records
-  internal/       Architecture, security, data model, roadmap
-  implementation/ Phase implementation and audit records
+  README.md       Documentation index, status legend, canonical sources
+  user/           Client-facing docs (overview, features, quickstart, authorized use)
+  dev/
+    architecture/ Current architecture, API/SSE, data model, security, roadmap
+    design/       Planned feature design (Phases 2–5)
+    implementation/ Historical phase implementation and audit records
+    adr/          Architecture Decision Records
+scripts/
+  check_docs.py   Documentation link/metadata validation
 ```
 
 ## Local development
@@ -127,9 +133,26 @@ make cve-scan
 
 ## Documentation expectations
 
+- Start at [`docs/README.md`](docs/README.md) for the document map, status
+  legend, canonical sources, and naming conventions.
+- Keep each topic in one canonical file: architecture/contracts under
+  `docs/dev/architecture/`, planned design under `docs/dev/design/`, dated
+  phase records under `docs/dev/implementation/`, and decisions under
+  `docs/dev/adr/`.
+- Use statuses explicitly: `Current` (matches code today), `Planned` (future
+  phase, not implemented), `Historical` (dated record), `Fixed decision`, or
+  `Accepted` (ADR). Every doc under `docs/` starts with the metadata line
+  (`Status`, `Audience`, `Phase`, `Last verified`). See `docs/README.md`.
+- Client-facing content lives only in `docs/user/` and the root `README.md`.
+  Never present planned features as available.
+- Naming conventions: docs use lowercase kebab-case (`phase-0-foundations.md`);
+  ADRs use `NNNN-kebab-title.md`; Python migrations use modules with
+  underscores (`NNNN_phase<phase>_<slug>.py`, e.g.
+  `0003_phase1_engagement_llm.py`). Do not rename released migrations; add a
+  new migration with the next sequence number.
 - Update `CHANGELOG.md` for user-visible changes.
-- Keep implementation/audit notes under `docs/implementation/` and architecture
-  contracts under `docs/internal/` in sync with code.
+- Run `make docs-check` to validate relative links and doc metadata before
+  opening a PR.
 - Do not commit real secrets, tokens, engagement data, or unredacted target
   output.
 - Add regression tests for bug fixes and security hardening.

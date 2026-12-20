@@ -1,14 +1,19 @@
 # Phase 0 — Foundations: Implementation & Audit
 
-Status: **complete (post-audit hardening applied)**
+> **Status:** Historical · **Audience:** Developer · **Phase:** 0 · **Last verified:** 2026-12-19
+
+Record status: **complete (post-audit hardening applied)**
 Date: 2026-12-19
-Scope source: [`docs/internal/roadmap.md`](../internal/roadmap.md)
+Scope source: [`docs/dev/architecture/roadmap.md`](../architecture/roadmap.md)
+
+> This is a dated implementation/audit record, not a live contract. Current
+> behavior is documented under [`../architecture/`](../architecture/).
 
 This note records what was implemented for Phase 0, how each roadmap bullet is
 satisfied, and the verification performed.
 
 > **Post-audit hardening:** The Phase 0 audit findings were resolved in the
-> hardening pass tracked in [`CHANGELOG.md`](../../CHANGELOG.md). Highlights
+> hardening pass tracked in [`CHANGELOG.md`](../../../CHANGELOG.md). Highlights
 > include login throttling, TOTP replay protection, atomic session
 > rotation/revocation, absolute session lifetimes, allowlisted CSRF origins,
 > engagement/notification SSE ACLs, revalidated/limited SSE connections,
@@ -18,7 +23,7 @@ satisfied, and the verification performed.
 > a pinned S3-compatible object store, and supply-chain/CVE gates.
 >
 > Fixed-stack deviations made during hardening are recorded in
-> [`docs/adr/0001-phase0-stack-deviations.md`](../adr/0001-phase0-stack-deviations.md).
+> [`docs/dev/adr/0001-phase-0-stack-deviations.md`](../adr/0001-phase-0-stack-deviations.md).
 
 ## Requirement matrix
 
@@ -110,7 +115,7 @@ not install unused heavy dependencies:
 2. **Object-store packaging.** The official anonymous MinIO image repositories
    were unavailable and the Bitnami Legacy packaging is deprecated, so compose
    pins Apache-2.0 SeaweedFS mini as the S3-compatible artifact store. This is
-   recorded in [ADR 0001](../adr/0001-phase0-stack-deviations.md); production
+   recorded in [ADR 0001](../adr/0001-phase-0-stack-deviations.md); production
    may mirror an official MinIO release and update the pinned image.
 3. **Vitest advisories.** The fixed stack mandates Vitest 3.x; current npm
    advisories affect its dev-only worker tooling (`tinypool`/`@vitest/mocker`)

@@ -1,11 +1,20 @@
 # Adaptive Kill Chain, ATT&CK, and Objective-Driven Execution
 
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–1 current; 2–4 planned · **Last verified:** 2026-12-20
+
 SEKIRA = **Synthetic Entity for Kill-chain Reasoning & Attack**. SEKIRA's
 operating model is not a linear command list. The operator sets the end goal,
 then the agent composes an adaptive chain of steps with reference to the MITRE
 ATT&CK Matrix.
 
-## 1. Kill Chain Stages
+**Implemented today (Phase 0–1):** the 14 canonical stages and their
+stage→tactic mapping, the bundled ATT&CK catalog, objective validation
+(stage/tactic/technique, risk, success criteria, constraints), and a validated
+backward plan plus forward execution with read-only tools. Adaptive transition
+state, chat/terminal/C2 intake, kills-chain events, and playbook/graph
+integration are planned for later phases as labelled below.
+
+## 1. Kill Chain Stages (Current)
 
 Canonical stages used in the database, graph, and UI:
 
@@ -31,7 +40,11 @@ Each stage defines entry evidence (`entry_evidence`), success criteria
 `exfiltration` stages only run in isolated labs with dummy data and explicit
 approval.
 
-## 2. Adaptive, Not Linear
+## 2. Adaptive, Not Linear (Planned — Phase 4)
+
+> Current Phase 1 planner produces a validated backward plan toward the
+> objective target stage; the adaptive transition state machine and
+> `killchain_events` persistence below are planned.
 
 The agent uses a state machine whose transitions can:
 
@@ -52,10 +65,11 @@ Transition rules:
 4. The scope guard validates the target at every step, including steps proposed
    by the planner.
 
-## 3. Objective as the Final Step
+## 3. Objective as the Final Step (Current + Planned)
 
 The operator provides an objective as the outcome to prove, not as a command
-list. Example objectives:
+list. In Phase 1 objectives are created through the API/SPA objective page and
+executed through the planner–executor loop. Example objectives:
 
 - "Prove read access to dummy data in application X without modifying data."
 - "Prove that host Y in subnet Z is reachable from entry point W."
@@ -83,6 +97,11 @@ risk_level: high
 
 ### Objective-Driven Flow
 
+> Phase 1 implements objective intake via the API/SPA, backward planning,
+> forward execution with read-only tools, and terminal-state closure. Chat,
+> terminal, C2 intake, task-graph UI, approval gates, and report generation
+> shown below are planned for Phases 2–5.
+
 1. **Intake** — the operator writes the objective via agent chat, terminal, the
    objective page, or a simulated C2/backdoor session.
 2. **Backward planning** — the planner reads the objective, scope, graph,
@@ -103,9 +122,12 @@ Objectives can be scoped to:
 - **Finding** — prove or deepen a single finding.
 - **Access session** — leverage an existing simulated shell/C2 session.
 
-## 4. Operator Execution Surfaces
+## 4. Operator Execution Surfaces (Planned — Phase 2–3)
 
-### 4.1 Agent Chat
+> None of the chat, PTY terminal, or simulated C2 surfaces below are available
+> in Phase 1.
+
+### 4.1 Agent Chat (Planned — Phase 3)
 
 - Conversation thread per engagement.
 - The operator writes objectives, constraints, and instructions.
@@ -116,7 +138,7 @@ Objectives can be scoped to:
 - Chat does not grant additional permissions. Permissions still come from RBAC
   and scope.
 
-### 4.2 Terminal
+### 4.2 Terminal (Planned — Phase 2)
 
 - Interactive PTY in the sandbox (xterm.js + WebSocket).
 - The operator can create an objective from the terminal with the internal
@@ -124,7 +146,7 @@ Objectives can be scoped to:
 - Operator input passes through the same scope guard and audit as the agent.
 - Transcripts are stored as artifacts.
 
-### 4.3 Simulated C2 / Backdoor Session
+### 4.3 Simulated C2 / Backdoor Session (Planned — Phase 2)
 
 - SEKIRA provides a **C2 simulator**, not production malware.
 - The simulator consists of `c2_listener` and `implant_simulator` running on
@@ -139,7 +161,11 @@ Objectives can be scoped to:
   lab. No implant is planted on production systems.
 - All sessions are stopped by the engagement kill switch.
 
-## 5. ATT&CK Mapping
+## 5. ATT&CK Mapping (Current catalog/objectives; full action mapping planned)
+
+Phase 1 validates objective tactic/technique IDs against the bundled
+`attack_techniques` catalog. The full mapping across actions/findings/playbooks/
+graph nodes and UI matrix arrives with later phases.
 
 Every action, finding, playbook step, and graph node carries ATT&CK metadata:
 
@@ -162,7 +188,11 @@ Rules:
   tested, succeeded, failed, and not yet tested.
 - Reports include detection opportunities for the blue team.
 
-## 6. Data Integration
+## 6. Data Integration (Current `attack_techniques`; additional tables planned)
+
+`attack_techniques` exists in the current schema. The additional tables and
+fields below are planned with Phases 2–4 (see
+[`data-model.md`](data-model.md)).
 
 Additional tables:
 
@@ -189,7 +219,7 @@ Additional fields on existing tables:
   `graph_nodes.properties.attack_technique`.
 - `graph_edges.properties.killchain_stage`.
 
-## 7. C2 and Impact-Specific Guardrails
+## 7. C2 and Impact-Specific Guardrails (Planned — Phase 2)
 
 - The C2 simulator only runs on the engagement sandbox network.
 - C2 egress is limited to lab endpoints recorded in scope.
@@ -201,7 +231,7 @@ Additional fields on existing tables:
 - The kill switch stops the listener, implant simulator, shell sessions, and
   objective runs in sequence.
 
-## 8. Simulation Output
+## 8. Simulation Output (Planned — Phase 3–5)
 
 - **Attack Graph** with nodes/edges containing stage and technique.
 - **Attack Path** from entry point to objective node.

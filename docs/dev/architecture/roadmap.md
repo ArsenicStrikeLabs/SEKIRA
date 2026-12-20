@@ -1,8 +1,13 @@
 # Implementation Roadmap
 
+> **Status:** Current · **Audience:** Developer · **Phase:** 0–5 · **Last verified:** 2026-12-20
+
 The order is arranged so the security, data, and kill-chain foundations are
 completed before risky automated execution. The stack follows
 [tech-stack.md](tech-stack.md) without alternatives.
+
+Phase 0 and Phase 1 are **implemented**. Phases 2–5 are **planned** and not
+available in the current codebase.
 
 ## Phase 0 — Foundations (1–2 weeks) — implemented
 
@@ -12,7 +17,7 @@ Implementation and audit evidence:
 - Repo structure: `apps/web` (React 19 + Vite 7), `apps/api` (FastAPI),
   `apps/worker` (ARQ), `packages/`, `deploy/compose`.
 - PostgreSQL 16 + Alembic, Redis 7, S3-compatible object store (SeaweedFS mini
-  in compose; see [ADR 0001](../adr/0001-phase0-stack-deviations.md)), OpenBao
+  in compose; see [ADR 0001](../adr/0001-phase-0-stack-deviations.md)), OpenBao
   (raft-backed).
 - Local auth with Argon2id + TOTP, session cookie, RBAC.
 - Podman 5 + podman-compose + Caddy 2: `web`, `api`, `worker`, `postgres`,
@@ -34,7 +39,7 @@ Implementation and audit evidence:
 - Minimal planner–executor agent loop with read-only tools.
 - LLM statistics and live logs over SSE.
 
-## Phase 2 — Sandbox, Shell, MCP & C2 (2–3 weeks)
+## Phase 2 — Sandbox, Shell, MCP & C2 (2–3 weeks) — planned
 
 - Shell exec in gVisor containers + PTY WebSocket + xterm.js.
 - Scope guard in tool middleware + WireGuard egress.
@@ -45,7 +50,7 @@ Implementation and audit evidence:
   `c2_events`, and shell spawning.
 - Kill switch for sessions, C2 sessions, and engagements.
 
-## Phase 3 — Chat, Skill, Playbook & Traffic (2–3 weeks)
+## Phase 3 — Chat, Skill, Playbook & Traffic (2–3 weeks) — planned
 
 - Agent chat: threads, messages, tool calls, approvals, and objective intake.
 - Skill loader + versioning with stage and ATT&CK metadata.
@@ -53,7 +58,7 @@ Implementation and audit evidence:
 - Finding CRUD + S3-compatible object-store evidence artifacts.
 - mitmproxy 11 and tcpdump 4.99 for traffic records, viewer, and live SSE.
 
-## Phase 4 — Graph, Kill Chain & ATT&CK (2 weeks)
+## Phase 4 — Graph, Kill Chain & ATT&CK (2 weeks) — planned
 
 - Node/edge graph with stage and technique.
 - Recursive CTE attack paths, snapshots, and diffs.
@@ -61,15 +66,14 @@ Implementation and audit evidence:
 - Adaptive kill-chain board and ATT&CK coverage matrix.
 - Objective-driven backward planning and forward execution.
 
-## Phase 5 — Report & Hardening (2 weeks)
+## Phase 5 — Report & Hardening (2 weeks) — planned
 
 - Markdown, WeasyPrint PDF, and JSON reports with redaction.
 - gVisor isolation tests, escape tests, scope guard tests, and prompt-injection
   evaluation.
 - Budget guard, rate limit, OpenTelemetry, Prometheus, Grafana, and Loki.
 - Backup and restore for PostgreSQL, the object store, and OpenBao.
-- Security checklist in [sandbox-and-security.md](sandbox-and-security.md) is
-  satisfied.
+- Security checklist in [security.md](security.md) is satisfied.
 
 ## Post-v1
 

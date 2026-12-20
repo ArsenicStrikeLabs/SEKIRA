@@ -5,7 +5,7 @@ Usage:
     python build_attack_catalog.py /path/to/enterprise-attack.json \
         src/sekira_core/data/attack_techniques.json
 
-Only the 14 canonical tactics fixed by docs/internal/kill-chain.md are kept.
+Only the 14 canonical tactics fixed by docs/dev/architecture/kill-chain.md are kept.
 The generated JSON is committed so runtime and migrations need no network
 access.
 """
