@@ -9,8 +9,9 @@ execution plane:
 - `apparmor-profile` — `sekira-sandbox` AppArmor profile loaded on the host
   and applied with `--security-opt apparmor=sekira-sandbox`.
 - `wireguard/wg0.conf.example` — gateway template for per-engagement egress.
-  `sekira.egress.sync_egress_policy` writes `<engagement_id>.json` and
-  `<engagement_id>.conf` into `SEKIRA_WIREGUARD_CONFIG_DIR` when configured.
+  `sekira.egress.sync_egress_policy` writes `egress-<sha256>.json` and
+  `egress-<sha256>.conf` into `SEKIRA_WIREGUARD_CONFIG_DIR` when configured
+  (hashed filenames prevent path injection).
 
 ## Runtime requirements
 

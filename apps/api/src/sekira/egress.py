@@ -8,6 +8,7 @@ only written when ``SEKIRA_WIREGUARD_CONFIG_DIR`` is configured.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import uuid
@@ -56,8 +57,23 @@ def _blocked_networks(settings: Settings | None) -> list[IPNetwork]:
     return networks
 
 
-def _is_blocked(network: IPNetwork, blocked: list[IPNetwork]) -> bool:
-    return any(network.version == item.version and network.overlaps(item) for item in blocked)
+def _subtract_networks(network: IPNetwork, exclusions: list[IPNetwork]) -> list[IPNetwork]:
+    """Return ``network`` with every overlapping exclusion removed."""
+
+    remaining: list[IPNetwork] = [network]
+    for excluded in exclusions:
+        if excluded.version != network.version:
+            continue
+        next_remaining: list[IPNetwork] = []
+        for candidate in remaining:
+            if candidate.subnet_of(excluded):  # type: ignore[arg-type]
+                continue
+            if excluded.subnet_of(candidate):  # type: ignore[arg-type]
+                next_remaining.extend(candidate.address_exclude(excluded))  # type: ignore[arg-type]
+            elif not candidate.overlaps(excluded):
+                next_remaining.append(candidate)
+        remaining = next_remaining
+    return remaining
 
 
 def build_egress_policy(
@@ -91,25 +107,10 @@ def build_egress_policy(
                 domains.append(host)
             ports.update(rule.ports or [])
             continue
-        # A broad allow rule must never punch through metadata/control-plane
-        # protection; narrower child networks are still allowed.
-        if _is_blocked(network, blocked) and network.prefixlen <= 24:
-            continue
-        if any(
-            (
-                isinstance(network, ipaddress.IPv4Network)
-                and isinstance(denied, ipaddress.IPv4Network)
-                and network.subnet_of(denied)
-            )
-            or (
-                isinstance(network, ipaddress.IPv6Network)
-                and isinstance(denied, ipaddress.IPv6Network)
-                and network.subnet_of(denied)
-            )
-            for denied in deny_networks
-        ):
-            continue
-        cidrs.append(str(network))
+        # Subtract deny rules and always-blocked metadata/control-plane ranges
+        # so a broad allow rule cannot punch through them.
+        allowed_networks = _subtract_networks(network, deny_networks + blocked)
+        cidrs.extend(str(item) for item in allowed_networks)
         ports.update(rule.ports or [])
     return EgressPolicy(
         engagement_id=str(engagement_id),
@@ -142,25 +143,41 @@ def render_wireguard_peer_config(
     )
 
 
+def _egress_file_stem(engagement_id: uuid.UUID) -> str:
+    """Return a filesystem-safe deterministic stem for an engagement policy.
+
+    The caller-provided UUID is canonicalized and hashed so no user-controlled
+    string can become a path component (prevents path traversal/injection).
+    """
+
+    canonical = uuid.UUID(str(engagement_id))
+    return hashlib.sha256(canonical.bytes).hexdigest()
+
+
 def sync_egress_policy(
     engagement_id: uuid.UUID, rules: list[ScopeRule], settings: Settings
 ) -> EgressPolicy:
     """Build and optionally persist the engagement egress policy.
 
     When ``SEKIRA_WIREGUARD_CONFIG_DIR`` is set, the gateway-readable JSON
-    policy and peer config are written atomically. The private key itself is
+    policy and peer config are written under hashed filenames
+    (``egress-<sha256>.json`` / ``.conf``). The private key itself is
     provisioned by the deployment/OpenBao flow, never stored in PostgreSQL.
     """
 
     policy = build_egress_policy(engagement_id, rules, settings)
     if settings.wireguard_config_dir:
-        directory = Path(settings.wireguard_config_dir)
+        directory = Path(settings.wireguard_config_dir).resolve()
         directory.mkdir(parents=True, exist_ok=True)
-        policy_path = directory / f"{engagement_id}.json"
+        stem = _egress_file_stem(engagement_id)
+        policy_path = directory / f"egress-{stem}.json"
+        config_path = directory / f"egress-{stem}.conf"
+        # Defense in depth: hashed filenames are always direct children.
+        if policy_path.parent != directory or config_path.parent != directory:
+            raise ValueError("egress policy path escaped the configured directory")
         policy_path.write_text(
             json.dumps(policy.to_dict(), sort_keys=True, indent=2), encoding="utf-8"
         )
-        config_path = directory / f"{engagement_id}.conf"
         config_path.write_text(
             render_wireguard_peer_config(policy, settings=settings), encoding="utf-8"
         )

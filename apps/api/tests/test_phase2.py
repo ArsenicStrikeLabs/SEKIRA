@@ -162,6 +162,43 @@ def test_scope_guard_default_deny_and_blocked_destinations() -> None:
     ).allowed
 
 
+def test_egress_policy_rendering_and_safe_hashed_filenames(tmp_path: Any) -> None:
+    import ipaddress
+
+    from sekira.egress import build_egress_policy, sync_egress_policy
+
+    settings = get_settings().model_copy(update={"wireguard_config_dir": str(tmp_path)})
+    engagement_id = uuid.uuid4()
+    rules = [
+        _rule(pattern="10.10.0.0/24", ports=[443], protocols=["tcp"]),
+        _rule(pattern="dummy.lab.test"),
+        _rule(action="deny", pattern="10.10.0.5/32"),
+        _rule(pattern="169.254.0.0/16"),
+        _rule(pattern="10.0.0.0/8"),
+    ]
+    policy = build_egress_policy(engagement_id, rules, settings)
+    allowed_networks = [ipaddress.ip_network(item) for item in policy.allowed_cidrs]
+    assert allowed_networks
+    assert not any(ipaddress.ip_address("10.10.0.5") in network for network in allowed_networks)
+    assert any(ipaddress.ip_address("10.10.0.6") in network for network in allowed_networks)
+    assert "dummy.lab.test" in policy.allowed_domains
+    assert not any(
+        ipaddress.ip_address("169.254.169.254") in network for network in allowed_networks
+    )
+    assert not any(ipaddress.ip_address("10.89.20.5") in network for network in allowed_networks)
+    assert 443 in policy.allowed_ports
+
+    sync_egress_policy(engagement_id, rules, settings)
+    files = sorted(item.name for item in tmp_path.iterdir())
+    assert len(files) == 2
+    assert all(name.startswith("egress-") for name in files)
+    assert all(engagement_id.hex not in name for name in files)
+    policy_file = next(item for item in tmp_path.iterdir() if item.suffix == ".json")
+    payload = json.loads(policy_file.read_text(encoding="utf-8"))
+    assert payload["engagement_id"] == str(engagement_id)
+    assert payload["allowed_cidrs"] == list(policy.allowed_cidrs)
+
+
 def test_redaction_and_audit_chain_verification() -> None:
     assert "supersecret" not in redact_text("Authorization: Bearer supersecret-token")
     assert "hunter2" not in redact_text("password=hunter2")

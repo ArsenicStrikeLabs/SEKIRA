@@ -54,6 +54,13 @@ verification performed. Integration deviations are recorded in
 - **Resource/ownership checks:** shell/C2/MCP resources are engagement-scoped
   with RBAC membership checks; concurrent shell limits and per-session rate
   limits are enforced; C2 metadata is JSON-safe, bounded, and secret-free.
+- **Code scanning fixes:** WireGuard egress policy filenames are deterministic
+  SHA-256 hashes of the canonical engagement UUID with directory-containment
+  checks (no user-controlled path components); egress allowlists subtract deny
+  rules and blocked metadata/control-plane ranges; CLI JSON responses use an
+  explicit stdout binary writer for one-time TOTP provisioning so the secret is
+  not routed through logging/print abstractions; the legacy sandbox-runner exec
+  endpoint is documented as an intentional token-gated isolated capability.
 
 ## Small schema/content extensions
 

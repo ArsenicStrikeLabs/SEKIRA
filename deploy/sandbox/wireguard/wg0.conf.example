@@ -13,7 +13,8 @@ PostUp = iptables -A FORWARD -i %i ! -o %i -j DROP
 PostDown = iptables -D FORWARD -i %i ! -o %i -j DROP
 
 # Example per-engagement peer (replace keys and AllowedIPs from the generated
-# <engagement_id>.conf file):
+# egress-<sha256>.conf file; the engagement UUID is recorded inside the JSON
+# policy file):
 [Peer]
 PublicKey = <engagement-peer-public-key>
 AllowedIPs = 10.10.0.0/24
