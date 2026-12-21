@@ -149,8 +149,8 @@ UI features implemented:
   `spawned_shell` edges.
 - **Playbooks and agents** use graph tools; agents also have
   `attack.map_technique` and `graph.find_paths`.
-- **Reports** export the relevant Attack Path subgraph as JSON and SVG into an
-  object-store appendix (planned Phase 5).
+- **Reports** include the attack-path graph summary and computed paths in the
+  shared report context and artifact appendix (Phase 5 reports).
 - **ATT&CK coverage** is computed from kill-chain events, confirmed findings,
   and objective metadata across the full bundled catalog
   (`GET /engagements/{id}/attack-matrix`).

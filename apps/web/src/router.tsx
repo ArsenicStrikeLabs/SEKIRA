@@ -21,6 +21,7 @@ import { LoginPage } from "@/pages/login-page";
 import { McpSettingsPage } from "@/pages/mcp-settings-page";
 import { NotFoundPage } from "@/pages/not-found-page";
 import { PlaybooksPage } from "@/pages/playbooks-page";
+import { ReportsPage } from "@/pages/reports-page";
 import { RunsPage } from "@/pages/runs-page";
 import { SessionsPage } from "@/pages/sessions-page";
 import { SkillsPage } from "@/pages/skills-page";
@@ -192,6 +193,15 @@ const trafficRoute = createRoute({
   component: TrafficPage,
 });
 
+const reportsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/engagements/$engagementId/reports",
+  beforeLoad: async ({ context }) => {
+    await requireSession(context);
+  },
+  component: ReportsPage,
+});
+
 const runsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/engagements/$engagementId/runs",
@@ -234,6 +244,7 @@ const routeTree = rootRoute.addChildren([
   graphRoute,
   killchainRoute,
   trafficRoute,
+  reportsRoute,
   runsRoute,
   sessionsRoute,
   terminalRoute,

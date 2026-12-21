@@ -1,6 +1,6 @@
 # Deployment & Operations
 
-> **Status:** Current · **Audience:** Operator · **Phase:** 0–2 · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Operator · **Phase:** 0–5 · **Last verified:** 2026-12-21
 
 SEKIRA runs as a single-node, self-hosted stack on **rootless Podman 5** with
 `podman-compose`. Caddy 2 is the only public entrypoint. The `web` service is
@@ -24,7 +24,10 @@ for development setup see [`../CONTRIBUTING.md`](../CONTRIBUTING.md).
 | `openbao` | Raft-backed KV v2 secret store with generated init/unseal material | `control` |
 | `sandbox-image` | One-shot build helper producing `sekira-sandbox:local` | none |
 | `sandbox-runner` | Hardened execution boundary (internal sandbox network) | `sandbox` (internal) |
-| `otel-collector` | OTLP collector; Phase 5 adds exporters/dashboards | `control` |
+| `otel-collector` | OTLP collector → Prometheus exporter / Loki | `control` |
+| `prometheus` | Internal metrics scraper (API `/metrics` + collector) | `control` |
+| `grafana` | Internal dashboards (provisioned Prometheus/Loki datasources) | `control` |
+| `loki` | Internal log aggregation backend | `control` |
 
 All services run with a read-only root filesystem, dropped capabilities,
 `no-new-privileges`, non-root users, and PID/memory/CPU limits. Only `caddy`
@@ -168,14 +171,61 @@ sandbox network. See `deploy/sandbox/README.md` and
   database-backed.
 - `/api/v1/health/ready` requires authentication and caches dependency checks;
   container healthchecks use unauthenticated liveness endpoints.
-- OpenTelemetry traffic is exported with the collector's `debug` exporter only;
-  Phase 5 adds the Prometheus/Grafana/Loki pipeline.
+- OpenTelemetry OTLP traces/metrics/logs flow to `otel-collector`; the collector
+exposes OTLP metrics on `:8889` for Prometheus and forwards logs to Loki.
+  Prometheus/Grafana/Loki are internal-only on the `control` network (no host
+  ports); use a port-forward/tunnel for operator access.
+- Prometheus scrapes the API `/metrics` endpoint with `SEKIRA_METRICS_TOKEN`;
+  `/metrics` also accepts an authenticated admin/auditor session.
+- Phase 5 reports (Markdown/PDF/JSON) and audit archive exports are stored as
+  SHA-256 verified artifacts in the object store; PDF generation uses WeasyPrint
+  with the required runtime libraries installed in the API container.
+
+## Observability
+
+The stack ships an internal observability pipeline:
+
+- `api` and `worker` export OTLP traces to `otel-collector` when
+  `SEKIRA_OTEL_EXPORTER_OTLP_ENDPOINT` is set (compose sets
+  `http://otel-collector:4317`). API requests and worker agent runs create
+  bounded spans (paths only; query strings are not traced).
+- `GET /metrics` exposes Prometheus counters/histograms for HTTP requests, agent
+  runs, tool calls, LLM calls, generated reports, and audit-chain health. It is
+  authenticated by `Authorization: Bearer $SEKIRA_METRICS_TOKEN` or an
+  admin/auditor session.
+- `prometheus` scrapes `api:8000/metrics` and `otel-collector:8889`; `loki`
+  receives collector log export; `grafana` provisions Prometheus/Loki
+  datasources and the `SEKIRA Overview` dashboard.
+
+Set `SEKIRA_METRICS_TOKEN` and `GRAFANA_ADMIN_PASSWORD` in the compose env file.
+Grafana/Prometheus/Loki publish no host ports; forward them from the host only
+for operator access.
+
+## Backup and restore
+
+`deploy/backup/backup.sh` (or `make backup`) writes a timestamped directory
+under `backups/` containing:
+
+- `postgres.dump` — PostgreSQL custom-format logical dump;
+- `objectstore.tar` — SeaweedFS object-store volume archive;
+- `openbao.tar` — OpenBao Raft data volume archive;
+- `SHA256SUMS` — checksums verified by restore.
+
+API/worker/objectstore/OpenBao are briefly stopped around volume export so the
+backup is consistent. `deploy/backup/restore.sh BACKUP_DIR` (or
+`make restore BACKUP_DIR=...`) verifies checksums first, restores PostgreSQL,
+recreates/imports both volumes, and restarts services. Keep backups on encrypted
+storage and perform a restore drill monthly.
 
 ## Operations
 
 ```bash
 # Validate deployment configuration without starting it
 make validate-deploy
+
+# Back up and restore (against the running compose stack)
+make backup
+make restore BACKUP_DIR=backups/<timestamp>
 
 # Inspect logs
 podman-compose -p sekira --env-file deploy/compose/.env -f deploy/compose/compose.yaml logs -f api worker caddy

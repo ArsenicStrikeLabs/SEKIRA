@@ -299,6 +299,30 @@ class TrafficKind(StrEnum):
 TRAFFIC_KIND_VALUES: tuple[str, ...] = tuple(item.value for item in TrafficKind)
 
 
+class ReportFormat(StrEnum):
+    """Supported Phase 5 report formats."""
+
+    MARKDOWN = "markdown"
+    PDF = "pdf"
+    JSON = "json"
+
+
+REPORT_FORMAT_VALUES: tuple[str, ...] = tuple(fmt.value for fmt in ReportFormat)
+
+
+class ReportStatus(StrEnum):
+    """Lifecycle state of one stored report.
+
+    Report generation is synchronous in Phase 5, so a persisted report is
+    always ``ready``; the column remains explicit for future async generation.
+    """
+
+    READY = "ready"
+
+
+REPORT_STATUS_VALUES: tuple[str, ...] = tuple(status.value for status in ReportStatus)
+
+
 class GraphNodeKind(StrEnum):
     """Node kinds accepted by the Phase 4 attack graph."""
 

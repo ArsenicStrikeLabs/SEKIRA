@@ -1,9 +1,9 @@
 # Features & Modules (Target Design)
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–4 current; 5 planned · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Developer · **Phase:** 0–5 · **Last verified:** 2026-12-21
 
 This document details SEKIRA's **target v1** functional requirements and marks
-implemented Phase 0–4 behavior inline; Phase 5 items remain planned. Current
+implemented Phase 0–5 behavior inline. Current
 architecture behavior is documented in
 [`../architecture/overview.md`](../architecture/overview.md) and
 [`../implementation/`](../implementation/). All features are subject to the
@@ -12,12 +12,12 @@ engagement scope and the controls in
 and objective model is described in
 [`../architecture/kill-chain.md`](../architecture/kill-chain.md).
 
-## 1. Statistics (Phase 1 partial; charts planned Phase 4)
+## 1. Statistics (Current Phase 1 APIs; Recharts report summary Phase 5)
 
-The target React dashboard uses Recharts (planned Phase 4) and receives SSE
-`stats.updated` updates. Phase 1 already provides the statistics/coverage APIs
-and a summary UI. Target filters: engagement, company, time range, LLM model,
-kill-chain stage, and ATT&CK tactic.
+The target React dashboard uses Recharts 3 (introduced for Phase 5 report
+summaries) and receives SSE `stats.updated` updates. Phase 1 provides the
+statistics/coverage APIs and a summary UI. Target filters: engagement, company,
+time range, LLM model, kill-chain stage, and ATT&CK tactic.
 
 ### 1.1 LLM Statistics (Current — Phase 1)
 - Request count per `<provider>/<model>`, successes, failures, and fallbacks.
@@ -48,8 +48,8 @@ Data source: `llm_calls` and the `metrics_daily` rollup.
 - Coverage per ATT&CK tactic and technique across the full catalog: `tested`,
   `succeeded`, `failed`, `not_tested` via `GET /engagements/{id}/attack-matrix`.
 - Objective ratio: `achieved`, `partially_achieved`, `not_achieved`.
-- Detection opportunities recorded per technique (report output lands in Phase
-  5; current findings/graph nodes store ATT&CK metadata).
+- Detection opportunities derived from findings/graph ATT&CK metadata and
+  included in Phase 5 reports.
 
 ## 2. Agent Chat, Shell Exec, and C2 Simulator (Chat current Phase 3; shell/C2/MCP current Phase 2)
 
@@ -191,7 +191,7 @@ steps:
   `graph.updated` over SSE.
 - Model and query details: [`attack-graph.md`](attack-graph.md).
 
-## 7. Objective, Finding & Report (Objective current Phase 1; findings/reports planned)
+## 7. Objective, Finding & Report (Current — Phase 1–5)
 
 ### 7.1 Objective (Current — Phase 1–4)
 - An objective is the final kill-chain step set by the operator.
@@ -219,14 +219,17 @@ steps:
 - A `confirmed` finding requires validated evidence.
 - False positives are stored with their reason.
 
-### 7.3 Report (Planned — Phase 5)
+### 7.3 Report (Current — Phase 5)
 - Fixed formats: Markdown, PDF (WeasyPrint), and JSON.
 - Sections: executive summary, scope and RoE, methodology, attack path, ATT&CK
   coverage, findings, detection opportunities, recommendations, and evidence
   appendices.
 - Automatic secret and sensitive-data redaction.
 - Reports are stored in the S3-compatible object store as versioned artifacts with hashes.
-- Report generation is written to the audit log.
+- Report generation and downloads are written to the audit log; generation emits
+  `report.ready` and downloads are audited through the API.
+- Reports are generated synchronously from one redacted context shared across
+  Markdown, PDF, and JSON, with a Recharts format summary on the SPA page.
 
 ## 8. Logs, Traffic & Terminal (Logs current Phase 1 partial; terminal current Phase 2; traffic metadata/viewer/SSE current Phase 3)
 
@@ -284,7 +287,7 @@ steps:
 | `/engagements/$engagementId/terminal` | PTY terminal | Current (Phase 2) |
 | `/engagements/$engagementId/traffic` | Traffic viewer and evidence artifacts | Current (Phase 3) |
 | `/engagements/$engagementId/logs` | Live logs and audit | Current logs panel in workspace; dedicated route planned |
-| `/engagements/$engagementId/reports` | Reports and artifacts | Planned (Phase 5) |
+| `/engagements/$engagementId/reports` | Reports and artifacts | Current (Phase 5) |
 | `/skills` | Skill library | Current (Phase 3) |
 | `/playbooks` | Playbook library | Current (Phase 3) |
 | `/settings/mcp` | MCP server registry | Current (Phase 2) |

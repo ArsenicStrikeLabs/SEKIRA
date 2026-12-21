@@ -25,6 +25,8 @@ ARG GVISOR_RELEASE=release-20261214.0
 ARG GVISOR_X86_64_SHA256=b5bd0807826324586e85176de56cecbcd19ef8504fa406f063336c91921c191e
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
+        libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz0b libharfbuzz-subset0 \
+        libjpeg62-turbo libopenjp2-7 libffi8 fonts-dejavu-core \
     && curl -fsSL "https://github.com/podman-container-tools/podman/releases/download/${PODMAN_RELEASE}/podman-remote-static-linux_amd64.tar.gz" -o /tmp/podman.tar.gz \
     && echo "${PODMAN_X86_64_SHA256}  /tmp/podman.tar.gz" | sha256sum -c - \
     && python -c "import tarfile; t=tarfile.open('/tmp/podman.tar.gz'); open('/usr/local/bin/podman','wb').write(t.extractfile('bin/podman-remote-static-linux_amd64').read())" \

@@ -33,14 +33,18 @@ async def run_agent_run(ctx: dict[str, Any], run_id: str) -> dict[str, str]:
     # Imported lazily so heartbeat-only worker tests do not require API-side
     # optional runtime dependencies during module import.
     from sekira.agent.runtime import execute_agent_run
+    from sekira.observability import get_tracer
 
-    database = ctx["db"]
-    await execute_agent_run(
-        database,
-        run_id=uuid.UUID(run_id),
-        gateway=ctx["llm_gateway"],
-        secret_store=ctx["secret_store"],
-        settings=ctx["config"],
-        job_try=int(ctx.get("job_try", 1)),
-    )
+    tracer = get_tracer("sekira.worker")
+    with tracer.start_as_current_span("agent.run") as span:
+        span.set_attribute("run.id", run_id)
+        database = ctx["db"]
+        await execute_agent_run(
+            database,
+            run_id=uuid.UUID(run_id),
+            gateway=ctx["llm_gateway"],
+            secret_store=ctx["secret_store"],
+            settings=ctx["config"],
+            job_try=int(ctx.get("job_try", 1)),
+        )
     return {"status": "processed", "run_id": run_id}

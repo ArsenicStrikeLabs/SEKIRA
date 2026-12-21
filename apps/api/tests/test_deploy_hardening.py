@@ -39,6 +39,9 @@ def test_every_service_has_runtime_hardening() -> None:
         "sandbox-image",
         "sandbox-runner",
         "otel-collector",
+        "prometheus",
+        "grafana",
+        "loki",
     }
     for name, block in blocks.items():
         assert "read_only: true" in block, name

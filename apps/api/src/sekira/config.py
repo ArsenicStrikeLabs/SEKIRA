@@ -189,6 +189,17 @@ class Settings(BaseSettings):
     playbook_max_steps: int = 50
     chat_max_history_messages: int = 40
 
+    # Phase 5 generated artifacts (reports and audit archives) are bounded
+    # independently from evidence uploads because rendered PDFs can legitimately
+    # exceed the evidence limit.
+    report_max_bytes: int = 5_242_880
+
+    # Phase 5 observability. Prometheus scrapes /metrics with this bearer token
+    # (or an authenticated admin/auditor session); tracing is disabled when the
+    # OTLP endpoint is empty.
+    metrics_token: str = ""
+    otel_service_name: str = "sekira-api"
+
     # HTTP client timeouts and readiness cache for dependency probes.
     health_timeout_seconds: float = 2.0
     health_cache_ttl_seconds: float = 5.0
@@ -269,6 +280,7 @@ class Settings(BaseSettings):
         "c2_event_retention_days",
         "audit_retention_days",
         "artifact_max_bytes",
+        "report_max_bytes",
         "approval_ttl_seconds",
         "traffic_retention_days",
         "traffic_partition_months_ahead",
@@ -309,6 +321,7 @@ class Settings(BaseSettings):
             "secret_key",
             "totp_encryption_key",
             "openbao_token",
+            "metrics_token",
             "database_url",
             "redis_url",
         ):

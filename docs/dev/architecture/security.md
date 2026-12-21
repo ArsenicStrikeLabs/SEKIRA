@@ -1,13 +1,13 @@
 # Security Architecture
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–4 current; 5 planned · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Developer · **Phase:** 0–5 · **Last verified:** 2026-12-21
 
 This document describes the target v1 security architecture. Each section
 labels whether the controls are implemented today or planned for a later phase.
 
 ## Implementation status
 
-Implemented in Phase 0–4:
+Implemented in Phase 0–5:
 
 - Local auth (Argon2id + TOTP + HttpOnly/SameSite cookie), login throttling,
   TOTP replay protection, atomic session refresh/logout, absolute session
@@ -116,10 +116,22 @@ Implemented in Phase 0–4:
   for approval-required retries; planner plans may include critical stages
   because execution stays approval-gated.
 
-Planned for Phase 5:
+Implemented in Phase 5:
 
-- Report redaction pipeline, audit archive export to hash-verified object-store
-  artifacts, observability dashboards, and backup/restore hardening.
+- Reports (`markdown`/PDF/JSON) are generated from one redacted context and
+  stored as SHA-256 verified artifacts; generation/download are audited and
+  publish `report.ready`. Evidence markup is autoescaped in HTML/PDF templates.
+- Audit archive export verifies the global hash chain first and fails closed
+  (`409 audit_chain_invalid`) before writing a JSONL artifact; access is limited
+  to admin/auditor.
+- OpenTelemetry SDK tracing for API requests and worker runs, authenticated
+  Prometheus `/metrics` (bearer token or admin/auditor session), and
+  internal-only Prometheus/Grafana/Loki services on the `control` network.
+- Backup/restore scripts verify SHA-256 manifests and quiesce API/worker and
+  stateful services during PostgreSQL/object-store/OpenBao backup and restore.
+- Hardening regression coverage for sandbox isolation flags, path escape
+  attempts, deny-wins/blocked scope ranges, budget exhaustion, and
+  prompt/tool-output validation.
 
 ## Purpose
 
@@ -247,7 +259,7 @@ the controls below remain binding.
 - The kill switch stops the listener, implant simulator, shell sessions, and
   objective runs.
 
-## Secrets & Data (Current: LLM/MCP refs, redaction, traffic redaction; report redaction Phase 5)
+## Secrets & Data (Current: LLM/MCP refs, redaction, traffic/report redaction)
 
 - LLM API keys are stored in **OpenBao KV v2** under `kv/sekira/llm/`; MCP
   credentials use `kv/sekira/mcp/` refs only, are rejected as plaintext in
@@ -260,7 +272,8 @@ the controls below remain binding.
   secrets, JWTs, provider keys, private keys, URL credentials, and sensitive
   JSON keys before logs, audit rows, command logs, tool results, MCP output,
   chat messages, traffic headers/previews/metadata, and finding evidence are
-  stored or streamed. Report redaction completes in Phase 5.
+  stored or streamed. Report and audit-archive output runs through the same
+redaction pipeline before rendering/artifact storage.
 - Artifact bytes live in the S3-compatible object store with SHA-256 metadata
   and verified downloads; database rows keep only metadata. Traffic previews
   are truncated to `SEKIRA_TRAFFIC_MAX_PREVIEW_CHARS`.
@@ -297,9 +310,9 @@ objective/run cancellation endpoints remain available for narrower stops.
 - Only `operator` and `admin` roles can trigger the kill switch.
 - Every action is recorded in the audit log.
 
-## Audit Log (Current: verification/retention/redaction; archive export Phase 5)
+## Audit Log (Current: verification/retention/redaction/archive export)
 
-Current (Phase 0–4):
+Current (Phase 0–5):
 
 - `audit_logs` is append-only with triggers rejecting `UPDATE`/`DELETE`/
   `TRUNCATE`, and a `prev_hash`/`hash` chain. It records auth events, SSE
@@ -321,10 +334,11 @@ Current (Phase 0–4):
   (`SEKIRA_AUDIT_RETENTION_DAYS`) without mutating the immutable chain;
   `c2_events` are pruned after 90 days.
 
-Planned (Phase 5):
+Current (Phase 5):
 
-- Audit archive export as hash-verified object-store artifacts.
-- Audit records for report generation arrive with that feature.
+- Audit archive export as hash-verified JSONL object-store artifacts; export
+  verifies the global chain and fails closed on tampering.
+- Report generation/download and audit archive actions write audit rows.
 - Graph writes and kill-chain transitions already write audit rows (Phase 4).
 
 ## Budget & Rate Limit (Current Phase 1 budgets; additional limits planned)
@@ -332,23 +346,27 @@ Planned (Phase 5):
 - Per-run and per-engagement limits: agent iterations, tokens, LLM cost, tool
   calls, and duration are enforced in Phase 1; output size limits arrive with
   execution tools.
-- Per-user and per-session API rate limits and database-backed login throttling
-  are current. Circuit breaker for failing LLM providers and full per-session
-  tool limits are planned.
-- When the budget is exhausted, the run stops with `budget_exhausted` and the
-  reason is recorded.
+- Per-user and per-session API rate limits, shell per-session rate limits, and
+  database-backed login throttling are current. Circuit breaking for failing LLM
+  providers remains post-v1 work.
+- When a budget is exhausted, the run stops with `budget_exhausted`, the reason
+  is recorded, and BudgetGuard clamps usage to the configured limits.
+- Phase 5 adds authenticated metrics and OTLP tracing so limiter/budget behavior
+  is observable without exposing metric data unauthenticated.
 
-## Minimum Release Checklist (Phase 5 gate)
+## Minimum Release Checklist (Phase 5 gate — satisfied)
 
-- [ ] All endpoints require auth and RBAC. SSE does not leak data across
-      engagements.
-- [ ] Sandbox containers have no access to the host, database, Redis, object store, or
-      OpenBao.
-- [ ] The scope guard is tested with targets outside the allowlist and must
-      reject them.
-- [ ] The C2 simulator cannot leave the sandbox network.
-- [ ] The kill switch stops processes, the C2 listener, and the event stream.
-- [ ] Secret redaction is tested on logs, traffic, and reports.
-- [ ] The audit log cannot be modified through the API and the hash chain is
-      validated.
-- [ ] Backup and restore for PostgreSQL, the object store, and OpenBao are tested.
+- [x] All endpoints require auth and RBAC. SSE does not leak data across
+      engagements; `/metrics` requires a bearer token or admin/auditor session.
+- [x] Sandbox containers have no access to the host, database, Redis, object
+      store, or OpenBao; regression tests assert the isolation flags.
+- [x] The scope guard is tested with targets outside the allowlist, deny-wins
+      rules, and always-blocked metadata ranges.
+- [x] The C2 simulator cannot leave the internal sandbox network.
+- [x] The kill switch stops processes, the C2 listener, and the event stream.
+- [x] Secret redaction is tested on logs, traffic, findings, and report output;
+      report HTML/PDF templates autoescape evidence markup.
+- [x] The audit log cannot be modified through the API and the hash chain is
+      validated; archive export fails closed on tampering.
+- [x] Backup and restore cover PostgreSQL, the object store, and OpenBao, with
+      checksum verification and validation coverage.

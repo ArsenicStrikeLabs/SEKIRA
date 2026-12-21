@@ -23,6 +23,8 @@ from sekira_core.domain import (
     OBJECTIVE_STATUS_VALUES,
     PLAYBOOK_RUN_STATUS_VALUES,
     PLAYBOOK_STEP_STATUS_VALUES,
+    REPORT_FORMAT_VALUES,
+    REPORT_STATUS_VALUES,
     RISK_LEVEL_VALUES,
     RUN_STATUS_VALUES,
     SCOPE_ACTION_VALUES,
@@ -1656,6 +1658,55 @@ class Artifact(Base):
         CheckConstraint("size_bytes >= 0", name="ck_artifacts_size"),
         CheckConstraint("length(btrim(filename)) > 0", name="ck_artifacts_filename"),
         Index("ix_artifacts_engagement_id", "engagement_id"),
+    )
+
+
+class Report(Base):
+    """Metadata for one generated Markdown, PDF, or JSON engagement report.
+
+    Report bytes are immutable artifacts in the S3-compatible store; this row
+    only records the format, template version, generator, and artifact link.
+    """
+
+    __tablename__ = "reports"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False
+    )
+    objective_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("objectives.id", ondelete="SET NULL"), nullable=True
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    format: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'ready'"))
+    artifact_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("artifacts.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    template_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    generated_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"format IN ({_quoted_values(REPORT_FORMAT_VALUES)})",
+            name="ck_reports_format",
+        ),
+        CheckConstraint(
+            f"status IN ({_quoted_values(REPORT_STATUS_VALUES)})",
+            name="ck_reports_status",
+        ),
+        CheckConstraint("length(btrim(title)) > 0", name="ck_reports_title"),
+        Index("ix_reports_engagement_created", "engagement_id", "created_at"),
+        Index("ix_reports_artifact_id", "artifact_id"),
     )
 
 

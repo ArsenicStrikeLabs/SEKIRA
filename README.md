@@ -11,8 +11,8 @@ model-agnostic control plane for **authorized** adversary simulation.
 
 **Phase 0 — Foundations**, **Phase 1 — Engagement, Objective & LLM**,
 **Phase 2 — Sandbox, Shell, MCP & C2**, **Phase 3 — Chat, Skill, Playbook &
-Traffic**, and **Phase 4 — Graph, Kill Chain & ATT&CK** are implemented. Phase
-5 is planned and not available yet. High-impact actions and critical kill-chain
+Traffic**, **Phase 4 — Graph, Kill Chain & ATT&CK**, and **Phase 5 — Report &
+Hardening** are implemented. High-impact actions and critical kill-chain
 transitions require a matching single-use operator approval and remain blocked
 otherwise.
 

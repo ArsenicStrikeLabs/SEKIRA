@@ -3,6 +3,7 @@ import { Link, useParams } from "@tanstack/react-router";
 import {
   Activity,
   BookOpen,
+  FileText,
   Globe,
   MessageSquare,
   Network,
@@ -377,6 +378,12 @@ export function EngagementDetailPage() {
               <Link to="/engagements/$engagementId/graph" params={{ engagementId }}>
                 <Network className="size-4" aria-hidden="true" />
                 Attack Graph
+              </Link>
+            </Button>
+            <Button asChild size="sm" variant="outline">
+              <Link to="/engagements/$engagementId/reports" params={{ engagementId }}>
+                <FileText className="size-4" aria-hidden="true" />
+                Reports
               </Link>
             </Button>
             {canWrite && engagement.data?.kill_switched_at ? (

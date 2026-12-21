@@ -30,6 +30,7 @@ const sessions = new Map();
 // Minimal Phase 1 state for local Playwright fallback runs.
 const engagements = [];
 const llmProfiles = [];
+const reports = [];
 let sequence = 1;
 function nextId() {
   const id = String(sequence++).padStart(8, "0");
@@ -343,6 +344,73 @@ const server = createServer(async (request, response) => {
       request.on("close", () => clearInterval(interval));
       return;
     }
+  }
+  const reportsMatch = url.pathname.match(
+    /^\/api\/v1\/engagements\/([^/]+)\/reports$/,
+  );
+  if (reportsMatch) {
+    const account = currentUser(request);
+    if (!account) {
+      error(response, 401, "unauthenticated", "a valid session is required");
+      return;
+    }
+    const engagementId = reportsMatch[1];
+    if (request.method === "GET") {
+      sendJson(
+        response,
+        200,
+        reports.filter((report) => report.engagement_id === engagementId),
+      );
+      return;
+    }
+    if (request.method === "POST") {
+      if (!account.roles.some((role) => role === "admin" || role === "operator")) {
+        error(response, 403, "forbidden", "insufficient role for this operation");
+        return;
+      }
+      try {
+        const body = await readJson(request);
+        const report = {
+          id: nextId(),
+          engagement_id: engagementId,
+          objective_id: body.objective_id ?? null,
+          title: String(body.title ?? "Engagement report"),
+          format: String(body.format ?? "markdown"),
+          status: "ready",
+          artifact_id: nextId(),
+          template_version: "1",
+          generated_by: account.id,
+          created_at: nowIso(),
+        };
+        reports.unshift(report);
+        sendJson(response, 201, report);
+      } catch {
+        error(response, 400, "bad_request", "invalid request");
+      }
+      return;
+    }
+  }
+  const reportDownloadMatch = url.pathname.match(/^\/api\/v1\/reports\/([^/]+)\/download$/);
+  if (request.method === "GET" && reportDownloadMatch) {
+    const account = currentUser(request);
+    if (!account) {
+      error(response, 401, "unauthenticated", "a valid session is required");
+      return;
+    }
+    const report = reports.find((item) => item.id === reportDownloadMatch[1]);
+    if (!report) {
+      error(response, 404, "not_found", "report not found");
+      return;
+    }
+    const body = Buffer.from(`# ${report.title}\n\nMock ${report.format} report.\n`);
+    response.writeHead(200, {
+      "Content-Type": "text/markdown; charset=utf-8",
+      "Content-Length": body.length,
+      "Content-Disposition": `attachment; filename="report.md"`,
+      "Cache-Control": "no-store",
+    });
+    response.end(body);
+    return;
   }
   const engagementMatch = url.pathname.match(/^\/api\/v1\/engagements\/([^/]+)$/);
   if (request.method === "GET" && engagementMatch) {

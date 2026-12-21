@@ -1,12 +1,12 @@
 # Features Available Today
 
-> **Status:** Current · **Audience:** Client · **Phase:** 0–4 · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Client · **Phase:** 0–5 · **Last verified:** 2026-12-21
 
 This page lists only capabilities that are implemented in the current codebase.
 For the target v1 design of later phases, see the developer design documents
 linked from [`../README.md`](../README.md).
 
-## Available now (Phase 0–4)
+## Available now (Phase 0–5)
 
 - **Engagement & scope management:** companies, target assets, allow/deny scope
   rules, membership management, period/RoE gates, and audit logging.
@@ -51,22 +51,27 @@ linked from [`../README.md`](../README.md).
   and diffs, an interactive graph viewer with filters and path highlighting,
   persisted kill-chain transition events with critical-stage approvals, and a
   full ATT&CK coverage matrix.
+- **Reports & audit archive (Phase 5):** redacted Markdown, PDF, and JSON
+  engagement reports stored as SHA-256 verified artifacts with audited
+  downloads, plus hash-verified audit JSONL archive exports (admin/auditor).
+- **Observability & backups (Phase 5):** OpenTelemetry tracing, authenticated
+  Prometheus metrics, provisioned Grafana datasources/dashboard, Loki log
+  aggregation, and PostgreSQL/object-store/OpenBao backup and restore scripts.
 - **Statistics, logs, audit & SSE:** LLM/run statistics, company coverage,
   append-only logs, hash-chained audit records, and live event streams.
 - **SPA:** login/TOTP, engagement workspace, live logs, LLM settings, MCP
   settings, sessions/C2, the sandbox terminal, chat/approvals/findings, runs &
-  playbooks, traffic & evidence, attack graph, kill-chain/ATT&CK board, and the
-  skills/playbooks libraries.
+  playbooks, traffic & evidence, attack graph, kill-chain/ATT&CK board,
+  reports, and the skills/playbooks libraries.
 - **Self-hosted deployment:** rootless Podman 5 + `podman-compose` stack with
   Caddy TLS, PostgreSQL 16, Redis 7, OpenBao, and an S3-compatible object store.
 
-## Not yet available (planned)
+## Not yet available (post-v1)
 
-These features are designed in developer documents but are **not implemented**
-and must not be treated as available:
+These remain future work and must not be treated as available:
 
-- Phase 5: PDF/Markdown/JSON reports, audit archive export,
-  Prometheus/Grafana/Loki observability dashboards, backup/restore hardening.
+- Post-v1: SIEM detection export, collaborative graph/kill-chain editing,
+  worker capacity improvements, and dedicated search/dashboard experiments.
 
 High-impact shell commands, approval-gated MCP tools, and approval-requiring
 playbook steps remain fail-closed until an operator grants a matching

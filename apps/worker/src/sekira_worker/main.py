@@ -29,8 +29,10 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     # Lazy imports keep the worker heartbeat path lightweight during tests.
     from sekira.db import create_database_for_url
     from sekira.llm import LiteLLMGateway
+    from sekira.observability import configure_observability
     from sekira.secrets import OpenBaoSecretStore
 
+    configure_observability(config)
     ctx["db"] = create_database_for_url(config.database_url)
     ctx["llm_gateway"] = LiteLLMGateway()
     ctx["secret_store"] = OpenBaoSecretStore(
@@ -47,6 +49,9 @@ async def on_shutdown(ctx: dict[str, Any]) -> None:
     database = ctx.get("db")
     if database is not None:
         await database.dispose()
+    from sekira.observability import shutdown_observability
+
+    shutdown_observability()
     logger.info("SEKIRA worker stopped")
 
 

@@ -25,6 +25,7 @@ from sekira.llm import (
 )
 from sekira.logs import write_log
 from sekira.models import LlmCall, LlmProfile, MetricDaily, TargetAsset
+from sekira.observability import record_llm_call as record_llm_metric
 from sekira.secrets import SecretStore, SecretStoreError
 
 # Hard upper bounds for per-run budgets. These mirror the API schema limits
@@ -397,6 +398,7 @@ async def record_llm_call(
     db.add(row)
     await db.flush()
     await _upsert_metrics_daily(db, call=row, context=context)
+    record_llm_metric(model=row.model, status=row.status)
     return row
 
 

@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request, Response
+from sekira_core.roles import Role
 from starlette.middleware.base import RequestResponseEndpoint
 
 from sekira import __version__
 from sekira.agent.dispatcher import build_run_dispatcher
 from sekira.api.router import build_api_router
 from sekira.artifacts import build_object_store
+from sekira.auth import load_auth_context
 from sekira.body_limit import BodyLimitMiddleware
 from sekira.config import Settings, get_settings
 from sekira.db import create_database
@@ -23,6 +26,13 @@ from sekira.errors import error_response, register_error_handlers
 from sekira.events.broadcaster import EventBroadcaster
 from sekira.llm import LiteLLMGateway
 from sekira.maintenance import event_maintenance_loop
+from sekira.observability import (
+    configure_observability,
+    get_tracer,
+    metrics_payload,
+    record_http_request,
+    shutdown_observability,
+)
 from sekira.sandbox import build_sandbox_runtime
 from sekira.secrets import OpenBaoSecretStore
 from sekira.shell import PtyRegistry
@@ -69,6 +79,7 @@ class _RateLimiter:
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = app.state.settings
+    configure_observability(settings, service_name=settings.otel_service_name)
     database = create_database(settings)
     app.state.db = database
     app.state.readiness_lock = asyncio.Lock()
@@ -101,6 +112,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             await app.state.run_dispatcher.close()
         await broadcaster.stop()
         await database.dispose()
+        with suppress(Exception):
+            shutdown_observability()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -138,60 +151,112 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def security_middleware(request: Request, call_next: RequestResponseEndpoint) -> Response:
-        if request.method in UNSAFE_METHODS:
-            origin = request.headers.get("origin")
-            if origin is None or not _origin_allowed(origin, resolved.trusted_origin_set):
-                return error_response(
-                    403,
-                    "csrf_origin_denied",
-                    "cross-origin request is not allowed",
-                    None,
-                )
+        async def dispatch() -> Response:
+            if request.method in UNSAFE_METHODS:
+                origin = request.headers.get("origin")
+                if origin is None or not _origin_allowed(origin, resolved.trusted_origin_set):
+                    return error_response(
+                        403,
+                        "csrf_origin_denied",
+                        "cross-origin request is not allowed",
+                        None,
+                    )
 
-        content_length = request.headers.get("content-length")
-        if content_length is not None:
+            content_length = request.headers.get("content-length")
+            if content_length is not None:
+                try:
+                    length = int(content_length)
+                except ValueError:
+                    length = 0
+                if length > resolved.max_request_body_bytes:
+                    return error_response(
+                        413,
+                        "payload_too_large",
+                        "request body is too large",
+                        None,
+                    )
+
+            if request.url.path.startswith(resolved.api_prefix):
+                client = request.client.host if request.client else "unknown"
+                limiter: _RateLimiter = request.app.state.rate_limiter
+                allowed, retry_after = limiter.check(client)
+                if not allowed:
+                    return error_response(
+                        429,
+                        "rate_limited",
+                        "too many requests",
+                        {"retry_after_seconds": retry_after},
+                        headers={"Retry-After": str(retry_after)},
+                    )
+
+            response = await call_next(request)
+            response.headers.setdefault("X-Content-Type-Options", "nosniff")
+            response.headers.setdefault("X-Frame-Options", "DENY")
+            response.headers.setdefault("Referrer-Policy", "no-referrer")
+            response.headers.setdefault(
+                "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+            )
+            response.headers.setdefault("Content-Security-Policy", CSP_HEADER)
+            if not request.url.path.startswith(f"{resolved.api_prefix}/health"):
+                response.headers.setdefault("Cache-Control", "no-store")
+            return response
+
+        started = time.perf_counter()
+        status_code = 500
+        tracer = get_tracer("sekira.api")
+        with tracer.start_as_current_span("http.request") as span:
+            span.set_attribute("http.request.method", request.method)
+            # Query strings may contain secrets; only the path is traced.
+            span.set_attribute("url.path", request.url.path)
             try:
-                length = int(content_length)
-            except ValueError:
-                length = 0
-            if length > resolved.max_request_body_bytes:
-                return error_response(
-                    413,
-                    "payload_too_large",
-                    "request body is too large",
-                    None,
+                response = await dispatch()
+                status_code = response.status_code
+                return response
+            except Exception as exc:
+                span.record_exception(exc)
+                raise
+            finally:
+                route = getattr(request.scope.get("route"), "path", None) or "unmatched"
+                span.set_attribute("http.route", route)
+                span.set_attribute("http.response.status_code", status_code)
+                record_http_request(
+                    method=request.method,
+                    route=route,
+                    status=status_code,
+                    duration_seconds=time.perf_counter() - started,
                 )
-
-        if request.url.path.startswith(resolved.api_prefix):
-            client = request.client.host if request.client else "unknown"
-            limiter: _RateLimiter = request.app.state.rate_limiter
-            allowed, retry_after = limiter.check(client)
-            if not allowed:
-                return error_response(
-                    429,
-                    "rate_limited",
-                    "too many requests",
-                    {"retry_after_seconds": retry_after},
-                    headers={"Retry-After": str(retry_after)},
-                )
-
-        response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
-        response.headers.setdefault(
-            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
-        )
-        response.headers.setdefault("Content-Security-Policy", CSP_HEADER)
-        if not request.url.path.startswith(f"{resolved.api_prefix}/health"):
-            response.headers.setdefault("Cache-Control", "no-store")
-        return response
 
     app.include_router(build_api_router(resolved.api_prefix))
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict[str, str]:
         return {"status": "ok", "service": "sekira-api", "version": __version__}
+
+    async def _metrics_authorized(request: Request) -> bool:
+        """Allow a configured bearer token or an admin/auditor session."""
+
+        configured = resolved.metrics_token
+        header = request.headers.get("authorization", "")
+        if configured and secrets.compare_digest(header, f"Bearer {configured}"):
+            return True
+        database = request.app.state.db
+        if database is None:
+            return False
+        token = request.cookies.get(resolved.session_cookie_name)
+        async with database.sessionmaker() as session:
+            context = await load_auth_context(session, resolved, token)
+        return context is not None and bool(context.roles.intersection({Role.ADMIN, Role.AUDITOR}))
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics(request: Request) -> Response:
+        if not await _metrics_authorized(request):
+            return error_response(401, "unauthenticated", "metrics require authentication", None)
+        payload, content_type = metrics_payload()
+        return Response(
+            content=payload,
+            media_type=content_type,
+            headers={"Cache-Control": "no-store"},
+        )
 
     return app
 

@@ -7,12 +7,24 @@ from datetime import UTC, datetime
 from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sekira.artifacts import ObjectStore
 from sekira.errors import AppError
 from sekira.models import AgentRun
 
 
 def client_ip(request: Request) -> str | None:
     return request.client.host if request.client else None
+
+
+def require_object_store(request: Request) -> ObjectStore:
+    """Return the lifespan-initialized artifact store or fail closed."""
+
+    store: ObjectStore | None = getattr(request.app.state, "object_store", None)
+    if store is None:
+        raise AppError(
+            "service_unavailable", "artifact object store is not initialized", status_code=503
+        )
+    return store
 
 
 async def dispatch_run(request: Request, db: AsyncSession, run: AgentRun) -> None:

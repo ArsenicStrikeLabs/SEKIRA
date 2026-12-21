@@ -24,6 +24,10 @@ dependencies = [
     "sse-starlette>=2.4.1,<5",
     "sqlalchemy==2.0.59",
     "uvicorn[standard]==0.58.0",
+    "weasyprint==70.0",
+    "prometheus-client==0.27.0",
+    "opentelemetry-sdk==1.46.2",
+    "opentelemetry-exporter-otlp-proto-grpc==1.46.2",
 ]
 
 [project.optional-dependencies]
@@ -63,6 +67,7 @@ ignore = ["B008", "RUF012"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "ASYNC230", "ASYNC109"]
 "migrations/**" = ["E501"]
+"src/sekira/reports.py" = ["E501"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -83,5 +88,8 @@ module = [
     "boto3.*",
     "botocore.*",
     "yaml.*",
+    "weasyprint.*",
+    "prometheus_client.*",
+    "opentelemetry.*",
 ]
 ignore_missing_imports = true

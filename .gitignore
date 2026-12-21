@@ -33,3 +33,4 @@ deploy/compose/.env
 # Local data
 *.sqlite3
 *.log
+backups/

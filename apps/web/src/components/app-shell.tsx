@@ -45,7 +45,7 @@ const NAV_ITEMS: NavItem[] = [
   { label: "Sessions & C2", icon: RadioTower, to: "/engagements", phase: "Phase 2" },
   { label: "Traffic", icon: Globe, to: "/engagements", phase: "Phase 3" },
   { label: "Logs & Audit", icon: ScrollText, phase: "Phase 2" },
-  { label: "Reports", icon: FileText, phase: "Phase 5" },
+  { label: "Reports", icon: FileText, to: "/engagements", phase: "Phase 5" },
   { label: "Skills", icon: Wrench, to: "/skills", phase: "Phase 3" },
   { label: "Playbooks", icon: BookOpen, to: "/playbooks", phase: "Phase 3" },
   { label: "LLM Settings", icon: Settings, to: "/settings/llm", phase: "Phase 1" },
@@ -198,7 +198,7 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
             <div>
               <p className="text-sm font-medium">Authorized simulation workspace</p>
               <p className="hidden text-xs text-muted-foreground sm:block">
-                Phase 4 · graph, kill chain &amp; ATT&amp;CK
+                Phase 5 · reports, observability &amp; hardening
               </p>
             </div>
           </div>

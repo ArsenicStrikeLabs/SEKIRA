@@ -1,14 +1,11 @@
 # PostgreSQL Data Model
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–4 current; 5 planned · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Developer · **Phase:** 0–5 · **Last verified:** 2026-12-21
 
 PostgreSQL 16 is the only source of truth. Redis 7 is only the ARQ queue and
 cache. The S3-compatible object store stores artifacts. OpenBao stores secrets.
 
-This document covers the target v1 schema. Sections marked **(Current)** exist
-in migrations `0001`–`0010`; sections marked **(Planned)** describe tables that
-arrive in Phase 5. Columns shown for planned tables are design targets, not yet
-in the database.
+This document covers the implemented v1 schema in migrations `0001`–`0011`.
 
 ## Schema Principles
 
@@ -219,7 +216,7 @@ CREATE INDEX ix_graph_nodes_engagement_kind ON graph_nodes(engagement_id, kind);
 
 Details are in [`../design/attack-graph.md`](../design/attack-graph.md).
 
-## Finding, Report, and Artifact (Findings/Artifacts Current — Phase 3; Reports Planned — Phase 5)
+## Finding, Report, and Artifact (Current — Phase 3/5)
 
 ```sql
 findings(id, engagement_id, objective_id, company_id, title, severity,
@@ -231,7 +228,7 @@ findings(id, engagement_id, objective_id, company_id, title, severity,
 artifacts(id, engagement_id, sha256, filename, content_type, size_bytes,
           storage_key, created_by, created_at)
 reports(id, engagement_id, objective_id, title, format, status,
-        artifact_id, template_version, generated_by, created_at)  -- Phase 5
+        artifact_id, template_version, generated_by, created_at)
 ```
 
 `findings.severity` uses `info`, `low`, `medium`, `high`, and `critical`;
@@ -241,7 +238,10 @@ reports(id, engagement_id, objective_id, title, format, status,
 reason; evidence artifact references must belong to the same engagement.
 `artifacts.sha256` is verified on download and bytes live in the S3-compatible
 object store under `engagements/{engagement_id}/artifacts/{artifact_id}`.
-Reports use `format` values `markdown`, `pdf`, and `json`.
+`reports.format` uses `markdown`, `pdf`, and `json`; generation is synchronous so
+persisted reports use `status = 'ready'`. Report bytes are immutable artifacts
+linked by `artifact_id`, `template_version` records the shared template version,
+and `sekira_app` receives only `SELECT, INSERT` on `reports`.
 
 ## Event, Log, Traffic, and Audit (Current)
 
@@ -353,9 +353,11 @@ Current (Phase 0–2):
   also deleted with the engagement.
 - `audit_logs`: append-only hash chain; hourly maintenance verifies the chain
   and reports rows past `SEKIRA_AUDIT_RETENTION_DAYS` without mutating the
-  immutable chain (archive export remains Phase 5).
-- Backups: documented deployment target; automated backup/restore hardening is
-  planned for Phase 5.
+  immutable chain. Admins/auditors can export an engagement projection as
+  hash-verified JSONL through `POST /engagements/{id}/audit-logs/archive`.
+- Backups: `deploy/backup/backup.sh` takes a PostgreSQL custom-format dump plus
+  checksummed object-store/OpenBao volume archives; `restore.sh` verifies
+  checksums and restores all three. See `deploy/README.md`.
 
 Current (Phase 3):
 
@@ -368,9 +370,9 @@ Current (Phase 3):
 - `artifacts`: metadata rows are immutable; object-store bytes are verified by
   SHA-256 on download and object-store failures return `503`.
 
-Planned (Phase 5):
+Operational policy:
 
-- `events`: JSONL archive to the S3-compatible object store.
-- Daily `pg_dump` and WAL archiving.
-- Encrypted volumes and secrets in OpenBao.
-- A restore test is required every month.
+- Keep encrypted host volumes; secrets remain in OpenBao.
+- Run the backup script on a schedule and perform a restore drill monthly.
+- `events`/`logs` remain bounded by their partition retention; audit archives
+  are operator-initiated exported artifacts rather than mutable event rows.

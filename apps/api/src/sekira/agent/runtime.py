@@ -50,6 +50,10 @@ from sekira.models import (
     Objective,
     ToolCall,
 )
+from sekira.observability import (
+    record_agent_run,
+    record_tool_call,
+)
 from sekira.redaction import redact_text
 from sekira.sandbox import build_sandbox_runtime
 from sekira.scope import (
@@ -167,6 +171,7 @@ async def _fail_stale_run(
     run.status = RunStatus.FAILED.value
     run.ended_at = now
     run.error = reason
+    record_agent_run(RunStatus.FAILED.value)
     await publish_event(
         session,
         EventType.RUN_FINISHED,
@@ -240,6 +245,7 @@ async def _handle_cancelled(session: AsyncSession, run: AgentRun, guard: BudgetG
     _sync_usage(current, guard)
     if current.ended_at is None:
         current.ended_at = datetime.now(UTC)
+    record_agent_run(current.status)
     await session.commit()
 
 
@@ -266,6 +272,7 @@ async def _finish_run(
     run.ended_at = datetime.now(UTC)
     run.error = sanitize_error_text(error) if error else None
     _sync_usage(run, guard)
+    record_agent_run(run.status)
     await publish_event(
         session,
         EventType.RUN_FINISHED,
@@ -397,6 +404,7 @@ async def _finish_tool_call(
     call.status = status
     call.ended_at = datetime.now(UTC)
     call.result_summary = redact_text(sanitize_untrusted_text(result_summary))[:4_000]
+    record_tool_call(call.tool_name, status)
     await publish_event(
         session,
         EventType.TOOL_RESULT,

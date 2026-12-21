@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: SEKIRA
+    orgId: 1
+    folder: SEKIRA
+    type: file
+    disableDeletion: true
+    editable: false
+    options:
+      path: /etc/grafana/dashboards
