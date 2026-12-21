@@ -48,6 +48,10 @@ from sekira.models import (
     Company,
     Engagement,
     Finding,
+    GraphEdge,
+    GraphNode,
+    GraphSnapshot,
+    KillchainEvent,
     LlmProfile,
     Log,
     McpServer,
@@ -835,6 +839,13 @@ class KillChainStageCoverageOut(BaseModel):
     tactic_name: str
     requires_critical_approval: bool
     objective_count: int
+    event_count: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    planned: int = 0
+    blocked: int = 0
+    skipped: int = 0
+    latest_event_at: datetime | None = None
 
 
 class KillChainCoverageOut(BaseModel):
@@ -856,6 +867,231 @@ class AttackTechniqueCoverageOut(BaseModel):
 class AttackCoverageOut(BaseModel):
     tactics: list[AttackTacticCoverageOut]
     techniques: list[AttackTechniqueCoverageOut]
+
+
+class KillchainEventOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    run_id: uuid.UUID | None
+    objective_id: uuid.UUID | None
+    stage: str
+    from_stage: str
+    to_stage: str
+    tactic: str
+    technique: str | None
+    status: str
+    evidence: dict[str, Any]
+    created_at: datetime
+
+    @classmethod
+    def from_event(cls, event: KillchainEvent) -> Self:
+        return cls(
+            id=event.id,
+            engagement_id=event.engagement_id,
+            run_id=event.run_id,
+            objective_id=event.objective_id,
+            stage=event.stage.value,
+            from_stage=event.from_stage.value,
+            to_stage=event.to_stage.value,
+            tactic=event.tactic,
+            technique=event.technique,
+            status=event.status,
+            evidence=event.evidence or {},
+            created_at=event.created_at,
+        )
+
+
+class AttackMatrixTechniqueOut(BaseModel):
+    tactic: str
+    technique: str
+    name: str
+    parent: str | None
+    url: str
+    objective_count: int
+    finding_count: int
+    planned: int
+    running: int
+    succeeded: int
+    failed: int
+    blocked: int
+    skipped: int
+    tested: int
+    not_tested: bool
+
+
+class AttackMatrixTacticOut(BaseModel):
+    order: int
+    stage: str
+    tactic: str
+    tactic_name: str
+    requires_critical_approval: bool
+    technique_count: int
+    tested_count: int
+    succeeded: int
+    failed: int
+    objective_count: int
+    techniques: list[AttackMatrixTechniqueOut]
+
+
+class AttackMatrixTotalsOut(BaseModel):
+    techniques: int
+    tested: int
+    succeeded: int
+    failed: int
+
+
+class AttackMatrixOut(BaseModel):
+    tactics: list[AttackMatrixTacticOut]
+    totals: AttackMatrixTotalsOut
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: attack graph and kill-chain board
+# ---------------------------------------------------------------------------
+
+
+class GraphNodeCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str = Field(min_length=1, max_length=32)
+    label: str | None = Field(default=None, max_length=200)
+    properties: dict[str, Any] = Field(default_factory=dict)
+    confidence: float = Field(default=1.0, ge=0, le=1)
+    source: str = Field(default="manual", max_length=16)
+    company_id: uuid.UUID | None = None
+    evidence_artifact_id: uuid.UUID | None = None
+
+
+class GraphEdgeCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    src_node_id: uuid.UUID
+    dst_node_id: uuid.UUID
+    kind: str = Field(min_length=1, max_length=32)
+    properties: dict[str, Any] = Field(default_factory=dict)
+    confidence: float = Field(default=1.0, ge=0, le=1)
+    source: str = Field(default="manual", max_length=16)
+    evidence_artifact_id: uuid.UUID | None = None
+
+
+class GraphNodeOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    company_id: uuid.UUID | None
+    kind: str
+    label: str
+    properties: dict[str, Any]
+    confidence: float
+    source: str
+    evidence_artifact_id: uuid.UUID | None
+    first_seen: datetime
+    last_seen: datetime
+
+    @classmethod
+    def from_node(cls, node: GraphNode) -> Self:
+        return cls(
+            id=node.id,
+            engagement_id=node.engagement_id,
+            company_id=node.company_id,
+            kind=node.kind,
+            label=node.label,
+            properties=node.properties or {},
+            confidence=node.confidence,
+            source=node.source,
+            evidence_artifact_id=node.evidence_artifact_id,
+            first_seen=node.first_seen,
+            last_seen=node.last_seen,
+        )
+
+
+class GraphEdgeOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    src_node_id: uuid.UUID
+    dst_node_id: uuid.UUID
+    kind: str
+    properties: dict[str, Any]
+    confidence: float
+    source: str
+    evidence_artifact_id: uuid.UUID | None
+    first_seen: datetime
+    last_seen: datetime
+
+    @classmethod
+    def from_edge(cls, edge: GraphEdge) -> Self:
+        return cls(
+            id=edge.id,
+            engagement_id=edge.engagement_id,
+            src_node_id=edge.src_node_id,
+            dst_node_id=edge.dst_node_id,
+            kind=edge.kind,
+            properties=edge.properties or {},
+            confidence=edge.confidence,
+            source=edge.source,
+            evidence_artifact_id=edge.evidence_artifact_id,
+            first_seen=edge.first_seen,
+            last_seen=edge.last_seen,
+        )
+
+
+class GraphOut(BaseModel):
+    nodes: list[GraphNodeOut]
+    edges: list[GraphEdgeOut]
+    stats: dict[str, int]
+
+
+class GraphPathOut(BaseModel):
+    start_node_id: str
+    objective_node_id: str
+    node_ids: list[str]
+    edge_ids: list[str]
+    depth: int
+    confidence: float
+    score: float
+    stages: list[str]
+    techniques: list[str]
+    hypothesis: bool
+
+
+class GraphPathsOut(BaseModel):
+    paths: list[GraphPathOut]
+    max_depth: int
+    start_node_id: uuid.UUID | None
+    objective_node_id: uuid.UUID | None
+
+
+class GraphSnapshotCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=200)
+
+
+class GraphSnapshotOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    reason: str
+    stats: dict[str, Any]
+    created_by: uuid.UUID | None
+    created_at: datetime
+
+    @classmethod
+    def from_snapshot(cls, snapshot: GraphSnapshot) -> Self:
+        return cls(
+            id=snapshot.id,
+            engagement_id=snapshot.engagement_id,
+            reason=snapshot.reason,
+            stats=snapshot.stats or {},
+            created_by=snapshot.created_by,
+            created_at=snapshot.created_at,
+        )
+
+
+class GraphSnapshotDiffOut(BaseModel):
+    snapshot_id: str
+    against_snapshot_id: str | None
+    nodes: dict[str, Any]
+    edges: dict[str, Any]
+    stats: dict[str, Any]
 
 
 # ---------------------------------------------------------------------------
@@ -1503,6 +1739,7 @@ class FindingCreateRequest(BaseModel):
     remediation: str | None = Field(default=None, max_length=16000)
     reproduction_steps: str | None = Field(default=None, max_length=16000)
     evidence: list[dict[str, Any]] = Field(default_factory=list)
+    node_id: uuid.UUID | None = None
     owner_id: uuid.UUID | None = None
     false_positive_reason: str | None = Field(default=None, max_length=4000)
 
@@ -1528,6 +1765,7 @@ class FindingUpdateRequest(BaseModel):
     remediation: str | None = Field(default=None, max_length=16000)
     reproduction_steps: str | None = Field(default=None, max_length=16000)
     evidence: list[dict[str, Any]] | None = None
+    node_id: uuid.UUID | None = None
     owner_id: uuid.UUID | None = None
     false_positive_reason: str | None = Field(default=None, max_length=4000)
 
@@ -1560,6 +1798,7 @@ class FindingOut(BaseModel):
     remediation: str | None
     reproduction_steps: str | None
     evidence: list[dict[str, Any]]
+    node_id: uuid.UUID | None = None
     owner_id: uuid.UUID | None
     verified_by: uuid.UUID | None
     verified_at: datetime | None
@@ -1593,6 +1832,7 @@ class FindingOut(BaseModel):
             remediation=finding.remediation,
             reproduction_steps=finding.reproduction_steps,
             evidence=list(finding.evidence) if isinstance(finding.evidence, list) else [],
+            node_id=finding.node_id,
             owner_id=finding.owner_id,
             verified_by=finding.verified_by,
             verified_at=finding.verified_at,

@@ -1,6 +1,6 @@
 # Quick Start (Podman)
 
-> **Status:** Current · **Audience:** Client · **Phase:** 0–3 · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Client · **Phase:** 0–4 · **Last verified:** 2026-12-21
 
 Requirements: rootless Podman 5 with `podman-compose`. Phase 2 sandbox
 execution additionally requires a host rootless Podman service/socket and the

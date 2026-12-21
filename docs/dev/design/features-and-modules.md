@@ -1,10 +1,10 @@
 # Features & Modules (Target Design)
 
-> **Status:** Planned · **Audience:** Developer · **Phase:** 3–5 (Phase 0–3 implemented behavior noted inline) · **Last verified:** 2026-12-21
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–4 current; 5 planned · **Last verified:** 2026-12-21
 
-This document details SEKIRA's **target v1** functional requirements. Most
-sections describe features that are **not implemented yet**; each section
-carries its status. Implemented Phase 0–2 behavior is documented in
+This document details SEKIRA's **target v1** functional requirements and marks
+implemented Phase 0–4 behavior inline; Phase 5 items remain planned. Current
+architecture behavior is documented in
 [`../architecture/overview.md`](../architecture/overview.md) and
 [`../implementation/`](../implementation/). All features are subject to the
 engagement scope and the controls in
@@ -42,12 +42,14 @@ Data source: `llm_calls` and the `metrics_daily` rollup.
 - Top CWE, OWASP, and ATT&CK technique categories.
 - Drill-down to the filtered finding list.
 
-### 1.4 Kill Chain & ATT&CK Statistics (Current Phase 1 coverage endpoints; full kill-chain breakdown planned Phase 4)
-- Coverage per stage: `reconnaissance` through `impact`.
-- Coverage per ATT&CK tactic and technique: `tested`, `succeeded`, `failed`,
-  `not_tested`.
+### 1.4 Kill Chain & ATT&CK Statistics (Current — Phase 4)
+- Coverage per stage: `reconnaissance` through `impact`, with objective and
+  kill-chain event counts/status breakdowns.
+- Coverage per ATT&CK tactic and technique across the full catalog: `tested`,
+  `succeeded`, `failed`, `not_tested` via `GET /engagements/{id}/attack-matrix`.
 - Objective ratio: `achieved`, `partially_achieved`, `not_achieved`.
-- Detection opportunities recorded per technique.
+- Detection opportunities recorded per technique (report output lands in Phase
+  5; current findings/graph nodes store ATT&CK metadata).
 
 ## 2. Agent Chat, Shell Exec, and C2 Simulator (Chat current Phase 3; shell/C2/MCP current Phase 2)
 
@@ -175,26 +177,28 @@ steps:
   state.
 - Migrations use Alembic. Daily backups use `pg_dump` and WAL archiving.
 
-## 6. Graph: Attack Graph & Attack Path (Planned — Phase 4)
+## 6. Graph: Attack Graph & Attack Path (Current — Phase 4)
 
 - Nodes/edges represent assets, hosts, services, vulnerabilities, credentials,
   actions, entry points, and objectives.
-- Every node/edge has `source`, `confidence`, `evidence_ref`,
-  `killchain_stage`, `attack_technique`, `first_seen`, and `last_seen`.
-- Attack Paths are computed with recursive CTEs and displayed in React Flow.
-- The graph is updated by tools/playbooks, then the `graph.updated` event is
-  sent over SSE.
+- Every node/edge has `source`, `confidence`, `evidence_artifact_id`,
+  `properties.killchain_stage`/`attack_technique`, `first_seen`, and `last_seen`.
+- Attack Paths are computed with recursive CTEs, scored, and displayed in React
+  Flow + dagre with filters, path highlighting, snapshots, and diffs.
+- Objectives, findings, C2 sessions, and shells populate graph nodes/edges
+  automatically; agent tools can extend the graph; every change publishes
+  `graph.updated` over SSE.
 - Model and query details: [`attack-graph.md`](attack-graph.md).
 
 ## 7. Objective, Finding & Report (Objective current Phase 1; findings/reports planned)
 
-### 7.1 Objective (Current + Planned — Phase 1 subset implemented)
+### 7.1 Objective (Current — Phase 1–4)
 - An objective is the final kill-chain step set by the operator.
 - Fields: title, description, `target_stage`, `attack_tactic`,
   `attack_technique`, success criteria, target company/assets, constraints, risk
   level, and status.
-- Scope: engagement, finding, and access session (finding/access-session links
-  are forward references until later phases).
+- Scope: engagement, finding, and access session (`finding_id` and
+  `c2_session_id` links are current).
 - Intake: the objective page/API and C2 session intake are current (Phases
   1–2); terminal objective intake is deferred, and natural-language objective
   intake from chat is not implemented (see
@@ -204,12 +208,13 @@ steps:
 - Status: `draft`, `active`, `achieved`, `partially_achieved`, `not_achieved`,
   `cancelled`.
 
-### 7.2 Finding (Current — Phase 3; graph links Phase 4)
+### 7.2 Finding (Current — Phase 3–4)
 - Fields: title, severity, CVSS, CWE/OWASP, ATT&CK technique, kill-chain stage,
   target, description, impact, evidence, redacted reproduction steps,
   remediation, status, and owner.
-- Findings link to objectives, target assets, and evidence artifacts (graph
-  node links arrive with Phase 4).
+- Findings link to objectives, target assets, evidence artifacts, and graph
+  nodes (`node_id`); creating a finding creates/links a vulnerability node and a
+  `supports_objective` edge when an objective is linked.
 - A `confirmed` finding requires validated evidence.
 - False positives are stored with their reason.
 
@@ -268,16 +273,16 @@ steps:
 | `/login` | Local auth and TOTP | Current (Phase 0) |
 | `/` | Dashboard with SSE status and empty/summary state | Current (Phase 0–2) |
 | `/engagements` | Engagement list and creation | Current (Phase 1) |
-| `/engagements/$engagementId` | Engagement workspace: scope, objectives, stats, live logs, kill switch and Phase 3 links | Current (Phase 1–3) |
+| `/engagements/$engagementId` | Engagement workspace: scope, objectives, stats, live logs, kill switch and Phase 3–4 links | Current (Phase 1–4) |
 | `/settings/llm` | LLM profiles | Current (Phase 1) |
 | `/engagements/$engagementId/chat` | Agent chat, approvals, findings | Current (Phase 3) |
-| `/engagements/$engagementId/killchain` | Kill chain board and ATT&CK coverage | Planned (Phase 4) |
-| `/engagements/$engagementId/graph` | Attack Graph and Attack Path | Planned (Phase 4) |
+| `/engagements/$engagementId/killchain` | Kill-chain board, event history, ATT&CK coverage matrix | Current (Phase 4) |
+| `/engagements/$engagementId/graph` | Attack Graph, paths, filters, snapshots | Current (Phase 4) |
 | `/engagements/$engagementId/runs` | Agent runs and playbook runs | Current (Phase 3) |
 | `/engagements/$engagementId/sessions` | C2 sessions and shell sessions | Current (Phase 2) |
 | `/engagements/$engagementId/terminal` | PTY terminal | Current (Phase 2) |
 | `/engagements/$engagementId/traffic` | Traffic viewer and evidence artifacts | Current (Phase 3) |
-| `/engagements/$engagementId/logs` | Live logs and audit | Current logs panel in workspace; dedicated route planned (Phase 1–3) |
+| `/engagements/$engagementId/logs` | Live logs and audit | Current logs panel in workspace; dedicated route planned |
 | `/engagements/$engagementId/reports` | Reports and artifacts | Planned (Phase 5) |
 | `/skills` | Skill library | Current (Phase 3) |
 | `/playbooks` | Playbook library | Current (Phase 3) |

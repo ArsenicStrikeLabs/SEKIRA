@@ -13,7 +13,9 @@ from sekira.api.routes import (
     chat,
     engagements,
     findings,
+    graph,
     health,
+    killchain,
     killswitch,
     llm_profiles,
     mcp_servers,
@@ -50,4 +52,6 @@ def build_api_router(api_prefix: str) -> APIRouter:
     router.include_router(findings.router)
     router.include_router(traffic.router)
     router.include_router(artifacts.router)
+    router.include_router(graph.router)
+    router.include_router(killchain.router)
     return router

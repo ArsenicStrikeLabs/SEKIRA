@@ -7,12 +7,32 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sekira_core.domain import ACTIVE_RUN_STATUSES, RUN_STATUS_VALUES, RunStatus
-from sekira_core.killchain import KillChainStage, tactic_for_stage
+from sekira_core.catalog import load_attack_catalog
+from sekira_core.domain import (
+    ACTIVE_RUN_STATUSES,
+    KILLCHAIN_EVENT_STATUS_VALUES,
+    RUN_STATUS_VALUES,
+    RunStatus,
+)
+from sekira_core.killchain import (
+    STAGE_DEFINITIONS,
+    KillChainStage,
+    definition_for_stage,
+    tactic_for_stage,
+)
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sekira.models import AgentRun, Company, LlmCall, MetricDaily, Objective, TargetAsset
+from sekira.models import (
+    AgentRun,
+    Company,
+    Finding,
+    KillchainEvent,
+    LlmCall,
+    MetricDaily,
+    Objective,
+    TargetAsset,
+)
 
 COVERED_ASSET_STATUSES: frozenset[str] = frozenset({"finding", "clean", "not_applicable"})
 
@@ -390,21 +410,43 @@ def objective_tactic_default(stage: KillChainStage) -> str:
 
 
 async def killchain_coverage(db: AsyncSession, engagement_id: uuid.UUID) -> list[dict[str, Any]]:
-    """Return the 14 canonical stages with objective counts for this engagement."""
+    """Return the 14 canonical stages with objective and event coverage."""
 
-    from sekira_core.killchain import STAGE_DEFINITIONS
-
-    rows = (
+    objective_rows = (
         await db.execute(
             select(Objective.target_stage, func.count(Objective.id))
             .where(Objective.engagement_id == engagement_id)
             .group_by(Objective.target_stage)
         )
     ).all()
-    counts = {
+    objective_counts = {
         (stage.value if hasattr(stage, "value") else str(stage)): int(count)
-        for stage, count in rows
+        for stage, count in objective_rows
     }
+    event_rows = (
+        await db.execute(
+            select(
+                KillchainEvent.to_stage,
+                KillchainEvent.status,
+                func.count(KillchainEvent.id),
+                func.max(KillchainEvent.created_at),
+            )
+            .where(KillchainEvent.engagement_id == engagement_id)
+            .group_by(KillchainEvent.to_stage, KillchainEvent.status)
+        )
+    ).all()
+    status_counts: dict[str, dict[str, int]] = {}
+    latest_event_at: dict[str, Any] = {}
+    for stage, status, count, latest in event_rows:
+        stage_value = stage.value if hasattr(stage, "value") else str(stage)
+        bucket = status_counts.setdefault(
+            stage_value, {value: 0 for value in KILLCHAIN_EVENT_STATUS_VALUES}
+        )
+        bucket[status] = int(count)
+        if latest is not None:
+            current = latest_event_at.get(stage_value)
+            if current is None or latest > current:
+                latest_event_at[stage_value] = latest
     return [
         {
             "order": definition.order,
@@ -412,7 +454,14 @@ async def killchain_coverage(db: AsyncSession, engagement_id: uuid.UUID) -> list
             "tactic": definition.tactic,
             "tactic_name": definition.tactic_name,
             "requires_critical_approval": definition.requires_critical_approval,
-            "objective_count": counts.get(definition.stage.value, 0),
+            "objective_count": objective_counts.get(definition.stage.value, 0),
+            "event_count": sum(status_counts.get(definition.stage.value, {}).values()),
+            "succeeded": status_counts.get(definition.stage.value, {}).get("succeeded", 0),
+            "failed": status_counts.get(definition.stage.value, {}).get("failed", 0),
+            "planned": status_counts.get(definition.stage.value, {}).get("planned", 0),
+            "blocked": status_counts.get(definition.stage.value, {}).get("blocked", 0),
+            "skipped": status_counts.get(definition.stage.value, {}).get("skipped", 0),
+            "latest_event_at": latest_event_at.get(definition.stage.value),
         }
         for definition in STAGE_DEFINITIONS
     ]
@@ -420,8 +469,6 @@ async def killchain_coverage(db: AsyncSession, engagement_id: uuid.UUID) -> list
 
 async def attack_coverage(db: AsyncSession, engagement_id: uuid.UUID) -> dict[str, Any]:
     """Return tactic/technique objective counts derived from objective metadata."""
-
-    from sekira_core.killchain import definition_for_stage
 
     rows = (
         await db.execute(
@@ -462,4 +509,138 @@ async def attack_coverage(db: AsyncSession, engagement_id: uuid.UUID) -> dict[st
             {"tactic": tactic, "technique": technique, "objective_count": count}
             for (tactic, technique), count in sorted(technique_counts.items())
         ],
+    }
+
+
+async def attack_matrix(db: AsyncSession, engagement_id: uuid.UUID) -> dict[str, Any]:
+    """Build the full ATT&CK coverage matrix from objectives/events/findings.
+
+    ``techniques`` includes every bundled catalog technique, including
+    ``not_tested`` rows, so the SPA can render a complete matrix rather than
+    only techniques that already have activity.
+    """
+
+    objective_rows = (
+        await db.execute(
+            select(
+                Objective.attack_tactic,
+                Objective.attack_technique,
+                func.count(Objective.id),
+            )
+            .where(Objective.engagement_id == engagement_id)
+            .group_by(Objective.attack_tactic, Objective.attack_technique)
+        )
+    ).all()
+    objective_counts: dict[tuple[str, str], int] = {}
+    for tactic, technique, count in objective_rows:
+        if technique:
+            objective_counts[(tactic, technique)] = int(count)
+
+    event_rows = (
+        await db.execute(
+            select(
+                KillchainEvent.tactic,
+                KillchainEvent.technique,
+                KillchainEvent.status,
+                func.count(KillchainEvent.id),
+            )
+            .where(
+                KillchainEvent.engagement_id == engagement_id,
+                KillchainEvent.technique.is_not(None),
+            )
+            .group_by(KillchainEvent.tactic, KillchainEvent.technique, KillchainEvent.status)
+        )
+    ).all()
+    event_counts: dict[tuple[str, str], dict[str, int]] = {}
+    for tactic, technique, status, count in event_rows:
+        if not technique:
+            continue
+        bucket = event_counts.setdefault(
+            (tactic, technique), {value: 0 for value in KILLCHAIN_EVENT_STATUS_VALUES}
+        )
+        bucket[status] = int(count)
+
+    finding_rows = (
+        await db.execute(
+            select(
+                Finding.attack_tactic,
+                Finding.attack_technique,
+                Finding.status,
+                func.count(Finding.id),
+            )
+            .where(
+                Finding.engagement_id == engagement_id,
+                Finding.attack_technique.is_not(None),
+            )
+            .group_by(Finding.attack_tactic, Finding.attack_technique, Finding.status)
+        )
+    ).all()
+    finding_counts: dict[tuple[str, str], dict[str, int]] = {}
+    for tactic, technique, status, count in finding_rows:
+        if not tactic or not technique:
+            continue
+        bucket = finding_counts.setdefault((tactic, technique), {})
+        bucket[status] = int(count)
+
+    catalog = load_attack_catalog()
+    by_tactic: dict[str, list[dict[str, Any]]] = {}
+    for item in catalog.techniques:
+        statuses = event_counts.get((item.tactic, item.technique), {})
+        findings = finding_counts.get((item.tactic, item.technique), {})
+        succeeded = statuses.get("succeeded", 0) + findings.get("confirmed", 0)
+        failed = statuses.get("failed", 0)
+        running = statuses.get("running", 0)
+        blocked = statuses.get("blocked", 0)
+        skipped = statuses.get("skipped", 0)
+        planned = statuses.get("planned", 0)
+        tested = succeeded + failed + running + blocked + skipped
+        by_tactic.setdefault(item.tactic, []).append(
+            {
+                "tactic": item.tactic,
+                "technique": item.technique,
+                "name": item.name,
+                "parent": item.parent,
+                "url": item.url,
+                "objective_count": objective_counts.get((item.tactic, item.technique), 0),
+                "finding_count": sum(findings.values()),
+                "planned": planned,
+                "running": running,
+                "succeeded": succeeded,
+                "failed": failed,
+                "blocked": blocked,
+                "skipped": skipped,
+                "tested": tested,
+                "not_tested": tested == 0,
+            }
+        )
+
+    tactics: list[dict[str, Any]] = []
+    for definition in STAGE_DEFINITIONS:
+        techniques = sorted(
+            by_tactic.get(definition.tactic, []),
+            key=lambda item: str(item["technique"]),
+        )
+        tactics.append(
+            {
+                "order": definition.order,
+                "stage": definition.stage.value,
+                "tactic": definition.tactic,
+                "tactic_name": definition.tactic_name,
+                "requires_critical_approval": definition.requires_critical_approval,
+                "technique_count": len(techniques),
+                "tested_count": sum(1 for item in techniques if int(item["tested"]) > 0),
+                "succeeded": sum(int(item["succeeded"]) for item in techniques),
+                "failed": sum(int(item["failed"]) for item in techniques),
+                "objective_count": sum(int(item["objective_count"]) for item in techniques),
+                "techniques": techniques,
+            }
+        )
+    return {
+        "tactics": tactics,
+        "totals": {
+            "techniques": sum(int(item["technique_count"]) for item in tactics),
+            "tested": sum(int(item["tested_count"]) for item in tactics),
+            "succeeded": sum(int(item["succeeded"]) for item in tactics),
+            "failed": sum(int(item["failed"]) for item in tactics),
+        },
     }

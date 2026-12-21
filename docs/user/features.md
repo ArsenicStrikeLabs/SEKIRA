@@ -1,12 +1,12 @@
 # Features Available Today
 
-> **Status:** Current · **Audience:** Client · **Phase:** 0–3 · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Client · **Phase:** 0–4 · **Last verified:** 2026-12-21
 
 This page lists only capabilities that are implemented in the current codebase.
 For the target v1 design of later phases, see the developer design documents
 linked from [`../README.md`](../README.md).
 
-## Available now (Phase 0–3)
+## Available now (Phase 0–4)
 
 - **Engagement & scope management:** companies, target assets, allow/deny scope
   rules, membership management, period/RoE gates, and audit logging.
@@ -46,11 +46,17 @@ linked from [`../README.md`](../README.md).
   redacted traffic records (HTTP(S)/DNS/PCAP metadata) with filtering and live
   SSE. Traffic capture adapters are deployment-side; records are ingested via
   the authenticated API or `traffic.record` tool.
+- **Attack graph & kill-chain board (Phase 4):** node/edge graph with confidence,
+  provenance, stage/technique metadata, recursive-CTE attack paths, snapshots
+  and diffs, an interactive graph viewer with filters and path highlighting,
+  persisted kill-chain transition events with critical-stage approvals, and a
+  full ATT&CK coverage matrix.
 - **Statistics, logs, audit & SSE:** LLM/run statistics, company coverage,
   append-only logs, hash-chained audit records, and live event streams.
 - **SPA:** login/TOTP, engagement workspace, live logs, LLM settings, MCP
   settings, sessions/C2, the sandbox terminal, chat/approvals/findings, runs &
-  playbooks, traffic & evidence, and the skills/playbooks libraries.
+  playbooks, traffic & evidence, attack graph, kill-chain/ATT&CK board, and the
+  skills/playbooks libraries.
 - **Self-hosted deployment:** rootless Podman 5 + `podman-compose` stack with
   Caddy TLS, PostgreSQL 16, Redis 7, OpenBao, and an S3-compatible object store.
 
@@ -59,8 +65,6 @@ linked from [`../README.md`](../README.md).
 These features are designed in developer documents but are **not implemented**
 and must not be treated as available:
 
-- Phase 4: attack graph, attack-path queries, adaptive kill-chain board,
-  ATT&CK coverage matrix.
 - Phase 5: PDF/Markdown/JSON reports, audit archive export,
   Prometheus/Grafana/Loki observability dashboards, backup/restore hardening.
 

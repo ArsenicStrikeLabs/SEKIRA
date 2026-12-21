@@ -1,10 +1,10 @@
 # Attack Graph & Attack Path
 
-> **Status:** Planned · **Audience:** Developer · **Phase:** 4 · **Last verified:** 2026-12-20
+> **Status:** Current · **Audience:** Developer · **Phase:** 4 · **Last verified:** 2026-12-21
 
-> This is a target design for Phase 4. The graph tables, APIs, SSE
-> `graph.updated` publisher, and React Flow UI are **not implemented** in the
-> current codebase.
+> Phase 4 is implemented. The graph tables/API, `graph.updated` publisher,
+> recursive CTE paths, snapshots/diffs, and React Flow + dagre SPA pages are
+> live. Implementation notes are at the end of this document.
 
 ## Purpose
 
@@ -133,6 +133,28 @@ UI features:
 - **Playbooks and agents** use graph tools. The agent does not write SQL
   directly.
 - **Reports** export the relevant Attack Path subgraph as JSON and SVG into a
-  object-store appendix.
-- **ATT&CK coverage** is computed from `action` and `objective` nodes that have
-  an `attack_technique`.
+  object-store appendix (planned Phase 5).
+- **ATT&CK coverage** is computed from kill-chain events, confirmed findings,
+  and objective metadata across the full bundled catalog
+  (`GET /engagements/{id}/attack-matrix`).
+
+## Implementation Notes (Current)
+
+- Migration `0009_phase4_graph_killchain` creates `graph_nodes`, `graph_edges`,
+  `graph_snapshots`, and `killchain_events`. Snapshots store the serialized
+  payload in `data` so diffs stay stable after later graph mutations.
+- Nodes/edges are upserted by natural key; objective creation/updates, findings,
+  C2 sessions, and shells populate graph nodes/edges automatically. Agent tools
+  `graph.upsert_node`, `graph.upsert_edge`, and `graph.find_paths` (plus
+  `attack.map_technique`) share the same service layer.
+- `GET /engagements/{id}/graph/paths` requires paths to end at an `objective`
+  node, starts from an explicit node or all `entry_point` nodes, and uses the
+  recursive CTE in `sekira.graph` with cycle prevention and depth/limit bounds.
+  Path depth reports the edge count.
+- Snapshot diff compares a snapshot to the current graph or another snapshot.
+- The SPA player uses the fixed `@xyflow/react` 12 + dagre 1 stack with
+  kind/source/confidence/stage/technique filters, path highlighting, node detail
+  JSON, and snapshot diffs. Group collapsing and above-500-node clustering are
+  not implemented yet; filters and graph queries are bounded to 500 nodes.
+- See [ADR 0004](../adr/0004-phase-4-graph-killchain-deviations.md) for the
+  implementation decisions.

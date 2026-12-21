@@ -866,6 +866,7 @@ export interface Finding {
   remediation: string | null;
   reproduction_steps: string | null;
   evidence: Array<Record<string, unknown>>;
+  node_id: string | null;
   owner_id: string | null;
   verified_by: string | null;
   verified_at: string | null;
@@ -1119,4 +1120,310 @@ export async function listEngagementRuns(engagementId: string): Promise<AgentRun
 
 export async function cancelRun(runId: string): Promise<AgentRun> {
   return apiFetch<AgentRun>(`/api/v1/runs/${runId}/cancel`, { method: "POST" });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: attack graph, attack paths, kill-chain events, ATT&CK matrix
+// ---------------------------------------------------------------------------
+
+export interface GraphNode {
+  id: string;
+  engagement_id: string;
+  company_id: string | null;
+  kind: string;
+  label: string;
+  properties: Record<string, unknown>;
+  confidence: number;
+  source: string;
+  evidence_artifact_id: string | null;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface GraphEdge {
+  id: string;
+  engagement_id: string;
+  src_node_id: string;
+  dst_node_id: string;
+  kind: string;
+  properties: Record<string, unknown>;
+  confidence: number;
+  source: string;
+  evidence_artifact_id: string | null;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface GraphData {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  stats: { nodes: number; edges: number };
+}
+
+export interface GraphPath {
+  start_node_id: string;
+  objective_node_id: string;
+  node_ids: string[];
+  edge_ids: string[];
+  depth: number;
+  confidence: number;
+  score: number;
+  stages: string[];
+  techniques: string[];
+  hypothesis: boolean;
+}
+
+export interface GraphPaths {
+  paths: GraphPath[];
+  max_depth: number;
+  start_node_id: string | null;
+  objective_node_id: string | null;
+}
+
+export interface GraphSnapshot {
+  id: string;
+  engagement_id: string;
+  reason: string;
+  stats: Record<string, unknown>;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface GraphSnapshotDiff {
+  snapshot_id: string;
+  against_snapshot_id: string | null;
+  nodes: {
+    added: GraphNode[];
+    removed: GraphNode[];
+    changed: string[];
+  };
+  edges: {
+    added: GraphEdge[];
+    removed: GraphEdge[];
+    changed: string[];
+  };
+  stats: {
+    nodes: { base: number; target: number };
+    edges: { base: number; target: number };
+  };
+}
+
+export interface KillchainStageCoverage {
+  order: number;
+  stage: string;
+  tactic: string;
+  tactic_name: string;
+  requires_critical_approval: boolean;
+  objective_count: number;
+  event_count: number;
+  succeeded: number;
+  failed: number;
+  planned: number;
+  blocked: number;
+  skipped: number;
+  latest_event_at: string | null;
+}
+
+export interface KillchainCoverage {
+  stages: KillchainStageCoverage[];
+}
+
+export interface KillchainEvent {
+  id: string;
+  engagement_id: string;
+  run_id: string | null;
+  objective_id: string | null;
+  stage: string;
+  from_stage: string;
+  to_stage: string;
+  tactic: string;
+  technique: string | null;
+  status: string;
+  evidence: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AttackMatrixTechnique {
+  tactic: string;
+  technique: string;
+  name: string;
+  parent: string | null;
+  url: string;
+  objective_count: number;
+  finding_count: number;
+  planned: number;
+  running: number;
+  succeeded: number;
+  failed: number;
+  blocked: number;
+  skipped: number;
+  tested: number;
+  not_tested: boolean;
+}
+
+export interface AttackMatrixTactic {
+  order: number;
+  stage: string;
+  tactic: string;
+  tactic_name: string;
+  requires_critical_approval: boolean;
+  technique_count: number;
+  tested_count: number;
+  succeeded: number;
+  failed: number;
+  objective_count: number;
+  techniques: AttackMatrixTechnique[];
+}
+
+export interface AttackMatrix {
+  tactics: AttackMatrixTactic[];
+  totals: {
+    techniques: number;
+    tested: number;
+    succeeded: number;
+    failed: number;
+  };
+}
+
+export async function getGraph(
+  engagementId: string,
+  filters: {
+    kind?: string;
+    source?: string;
+    min_confidence?: number;
+    stage?: string;
+    technique?: string;
+    company_id?: string;
+  } = {},
+): Promise<GraphData> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== "") {
+      params.set(key, String(value));
+    }
+  }
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return apiFetch<GraphData>(`/api/v1/engagements/${engagementId}/graph${suffix}`);
+}
+
+export async function createGraphNode(
+  engagementId: string,
+  input: {
+    kind: string;
+    label?: string;
+    properties?: Record<string, unknown>;
+    confidence?: number;
+    source?: string;
+    company_id?: string;
+    evidence_artifact_id?: string;
+  },
+): Promise<GraphNode> {
+  return apiFetch<GraphNode>(`/api/v1/engagements/${engagementId}/graph/nodes`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function createGraphEdge(
+  engagementId: string,
+  input: {
+    src_node_id: string;
+    dst_node_id: string;
+    kind: string;
+    properties?: Record<string, unknown>;
+    confidence?: number;
+    source?: string;
+    evidence_artifact_id?: string;
+  },
+): Promise<GraphEdge> {
+  return apiFetch<GraphEdge>(`/api/v1/engagements/${engagementId}/graph/edges`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function getGraphPaths(
+  engagementId: string,
+  input: { start?: string; objective?: string; max_depth?: number } = {},
+): Promise<GraphPaths> {
+  const params = new URLSearchParams();
+  if (input.start) {
+    params.set("start", input.start);
+  }
+  if (input.objective) {
+    params.set("objective", input.objective);
+  }
+  if (input.max_depth !== undefined) {
+    params.set("max_depth", String(input.max_depth));
+  }
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return apiFetch<GraphPaths>(
+    `/api/v1/engagements/${engagementId}/graph/paths${suffix}`,
+  );
+}
+
+export async function listGraphSnapshots(
+  engagementId: string,
+): Promise<GraphSnapshot[]> {
+  return apiFetch<GraphSnapshot[]>(
+    `/api/v1/engagements/${engagementId}/graph/snapshots`,
+  );
+}
+
+export async function createGraphSnapshot(
+  engagementId: string,
+  reason: string,
+): Promise<GraphSnapshot> {
+  return apiFetch<GraphSnapshot>(
+    `/api/v1/engagements/${engagementId}/graph/snapshots`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    },
+  );
+}
+
+export async function getGraphSnapshotDiff(
+  engagementId: string,
+  snapshotId: string,
+  against?: string,
+): Promise<GraphSnapshotDiff> {
+  const suffix = against ? `?against=${encodeURIComponent(against)}` : "";
+  return apiFetch<GraphSnapshotDiff>(
+    `/api/v1/engagements/${engagementId}/graph/snapshots/${snapshotId}/diff${suffix}`,
+  );
+}
+
+export async function getKillchainCoverage(
+  engagementId: string,
+): Promise<KillchainCoverage> {
+  return apiFetch<KillchainCoverage>(
+    `/api/v1/engagements/${engagementId}/killchain`,
+  );
+}
+
+export async function listKillchainEvents(
+  engagementId: string,
+  input: { objective_id?: string; status?: string; limit?: number } = {},
+): Promise<KillchainEvent[]> {
+  const params = new URLSearchParams();
+  if (input.objective_id) {
+    params.set("objective_id", input.objective_id);
+  }
+  if (input.status) {
+    params.set("status", input.status);
+  }
+  if (input.limit !== undefined) {
+    params.set("limit", String(input.limit));
+  }
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return apiFetch<KillchainEvent[]>(
+    `/api/v1/engagements/${engagementId}/killchain/events${suffix}`,
+  );
+}
+
+export async function getAttackMatrix(engagementId: string): Promise<AttackMatrix> {
+  return apiFetch<AttackMatrix>(
+    `/api/v1/engagements/${engagementId}/attack-matrix`,
+  );
 }

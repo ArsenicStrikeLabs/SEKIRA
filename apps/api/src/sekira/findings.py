@@ -25,11 +25,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sekira.errors import AppError
 from sekira.events.service import publish_event
+from sekira.graph import load_node, sync_finding_node
 from sekira.models import (
     Artifact,
     Company,
     EngagementMember,
     Finding,
+    GraphNode,
     Objective,
     TargetAsset,
 )
@@ -178,6 +180,38 @@ async def _validate_artifact_refs(
         )
 
 
+async def _validate_graph_node(
+    db: AsyncSession, *, engagement_id: uuid.UUID, node_id: uuid.UUID | None
+) -> None:
+    """Ensure an explicit finding graph-node link belongs to the engagement."""
+
+    if node_id is None:
+        return
+    await load_node(db, node_id, engagement_id=engagement_id)
+
+
+async def _sync_finding_graph(
+    db: AsyncSession, finding: Finding, *, explicit_node_id: bool
+) -> None:
+    """Keep an auto-created finding node in sync without overwriting manual links."""
+
+    if explicit_node_id and finding.node_id is not None:
+        return
+    if finding.node_id is not None:
+        linked = await db.get(GraphNode, finding.node_id)
+        if linked is None or linked.kind != "vulnerability":
+            return
+        properties = linked.properties or {}
+        if properties.get("finding_id") != str(finding.id):
+            return
+    node = await sync_finding_node(db, finding)
+    finding.node_id = node.id
+    # Setting node_id triggers an UPDATE; stamp updated_at explicitly so the
+    # onupdate server expression does not expire the attribute for the caller.
+    finding.updated_at = datetime.now(UTC)
+    await db.flush()
+
+
 async def _validate_owner(
     db: AsyncSession, *, engagement_id: uuid.UUID, owner_id: uuid.UUID | None
 ) -> None:
@@ -232,6 +266,7 @@ async def create_finding(
     remediation: str | None = None,
     reproduction_steps: str | None = None,
     evidence: Any = None,
+    node_id: uuid.UUID | None = None,
     owner_id: uuid.UUID | None = None,
     false_positive_reason: str | None = None,
     created_by: uuid.UUID | None = None,
@@ -273,6 +308,7 @@ async def create_finding(
         target_asset_id=target_asset_id,
     )
     await _validate_owner(db, engagement_id=engagement_id, owner_id=owner_id)
+    await _validate_graph_node(db, engagement_id=engagement_id, node_id=node_id)
     normalized_evidence = _normalize_evidence(evidence)
     await _validate_artifact_refs(db, engagement_id=engagement_id, evidence=normalized_evidence)
     normalized_false_positive = _clean_optional_text(
@@ -314,6 +350,7 @@ async def create_finding(
         remediation=_clean_optional_text(remediation, "remediation"),
         reproduction_steps=_clean_optional_text(reproduction_steps, "reproduction_steps"),
         evidence=normalized_evidence,
+        node_id=node_id,
         owner_id=owner_id,
         verified_by=verified_by if verified_at is not None else None,
         verified_at=verified_at,
@@ -324,6 +361,7 @@ async def create_finding(
     )
     db.add(finding)
     await db.flush()
+    await _sync_finding_graph(db, finding, explicit_node_id=node_id is not None)
     await publish_finding_updated(db, finding)
     return finding
 
@@ -396,6 +434,8 @@ async def update_finding(
     reproduction_steps: str | None = None,
     evidence: Any = None,
     evidence_provided: bool = False,
+    node_id: uuid.UUID | None = None,
+    node_id_provided: bool = False,
     owner_id: uuid.UUID | None = None,
     owner_id_provided: bool = False,
     verified_by: uuid.UUID | None = None,
@@ -426,6 +466,9 @@ async def update_finding(
         finding.company_id = company_id
     if target_asset_id_provided:
         finding.target_asset_id = target_asset_id
+    if node_id_provided:
+        await _validate_graph_node(db, engagement_id=finding.engagement_id, node_id=node_id)
+        finding.node_id = node_id
     await _validate_foreign_refs(
         db,
         engagement_id=finding.engagement_id,
@@ -510,6 +553,7 @@ async def update_finding(
         )
     finding.updated_at = now
     await db.flush()
+    await _sync_finding_graph(db, finding, explicit_node_id=node_id_provided)
     await publish_finding_updated(db, finding)
     return finding
 

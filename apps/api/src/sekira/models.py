@@ -14,6 +14,10 @@ from sekira_core.domain import (
     ENGAGEMENT_STATUS_VALUES,
     FINDING_SEVERITY_VALUES,
     FINDING_STATUS_VALUES,
+    GRAPH_EDGE_KIND_VALUES,
+    GRAPH_NODE_KIND_VALUES,
+    GRAPH_SOURCE_VALUES,
+    KILLCHAIN_EVENT_STATUS_VALUES,
     MCP_SERVER_STATUS_VALUES,
     MCP_TRANSPORT_VALUES,
     OBJECTIVE_STATUS_VALUES,
@@ -1410,6 +1414,191 @@ class Finding(Base):
         Index("ix_findings_engagement_id", "engagement_id"),
         Index("ix_findings_engagement_status", "engagement_id", "status"),
         Index("ix_findings_engagement_severity", "engagement_id", "severity"),
+    )
+
+
+class GraphNode(Base):
+    """One engagement-scoped attack-graph node.
+
+    ``properties.key`` is the natural identity within ``(engagement_id, kind)``
+    so repeated tool/playbook reports upsert the same node instead of creating
+    duplicates. ``properties`` also carries ``killchain_stage`` and
+    ``attack_technique`` when known.
+    """
+
+    __tablename__ = "graph_nodes"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False
+    )
+    company_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"), nullable=True
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    label: Mapped[str] = mapped_column(Text, nullable=False)
+    properties: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, server_default=text("1.0"))
+    source: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'manual'"))
+    evidence_artifact_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="SET NULL"), nullable=True
+    )
+    first_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    last_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"kind IN ({_quoted_values(GRAPH_NODE_KIND_VALUES)})", name="ck_graph_nodes_kind"
+        ),
+        CheckConstraint(
+            f"source IN ({_quoted_values(GRAPH_SOURCE_VALUES)})", name="ck_graph_nodes_source"
+        ),
+        CheckConstraint("confidence >= 0 AND confidence <= 1", name="ck_graph_nodes_confidence"),
+        CheckConstraint("jsonb_typeof(properties) = 'object'", name="ck_graph_nodes_properties"),
+        CheckConstraint("length(btrim(label)) > 0", name="ck_graph_nodes_label"),
+        Index("ix_graph_nodes_engagement_kind", "engagement_id", "kind"),
+        Index("ix_graph_nodes_company_id", "company_id"),
+    )
+
+
+class GraphEdge(Base):
+    """One directed relation between two graph nodes in the same engagement."""
+
+    __tablename__ = "graph_edges"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False
+    )
+    src_node_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("graph_nodes.id", ondelete="CASCADE"), nullable=False
+    )
+    dst_node_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("graph_nodes.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    properties: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, server_default=text("1.0"))
+    source: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'manual'"))
+    evidence_artifact_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="SET NULL"), nullable=True
+    )
+    first_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    last_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"kind IN ({_quoted_values(GRAPH_EDGE_KIND_VALUES)})", name="ck_graph_edges_kind"
+        ),
+        CheckConstraint(
+            f"source IN ({_quoted_values(GRAPH_SOURCE_VALUES)})", name="ck_graph_edges_source"
+        ),
+        CheckConstraint("confidence >= 0 AND confidence <= 1", name="ck_graph_edges_confidence"),
+        CheckConstraint("jsonb_typeof(properties) = 'object'", name="ck_graph_edges_properties"),
+        CheckConstraint("src_node_id <> dst_node_id", name="ck_graph_edges_distinct"),
+        UniqueConstraint(
+            "engagement_id", "src_node_id", "dst_node_id", "kind", name="uq_graph_edges_identity"
+        ),
+        Index("ix_graph_edges_src", "engagement_id", "src_node_id"),
+        Index("ix_graph_edges_dst", "engagement_id", "dst_node_id"),
+    )
+
+
+class GraphSnapshot(Base):
+    """A point-in-time graph snapshot used for diffs and reporting."""
+
+    __tablename__ = "graph_snapshots"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(String(200), nullable=False)
+    stats: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    # The serialized graph nodes/edges let diff computation stay independent of
+    # later graph mutations without adding a second snapshot table.
+    snapshot_data: Mapped[dict[str, Any]] = mapped_column(
+        "data", JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("jsonb_typeof(stats) = 'object'", name="ck_graph_snapshots_stats"),
+        CheckConstraint("jsonb_typeof(data) = 'object'", name="ck_graph_snapshots_data"),
+        CheckConstraint("length(btrim(reason)) > 0", name="ck_graph_snapshots_reason"),
+        Index("ix_graph_snapshots_engagement_created", "engagement_id", "created_at"),
+    )
+
+
+class KillchainEvent(Base):
+    """One persisted kill-chain transition/event for adaptive execution."""
+
+    __tablename__ = "killchain_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    objective_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("objectives.id", ondelete="SET NULL"), nullable=True
+    )
+    # ``stage`` is the resulting stage (equal to ``to_stage``); keeping it
+    # explicit makes per-stage coverage queries simple.
+    stage: Mapped[KillChainStage] = mapped_column(killchain_stage_enum, nullable=False)
+    from_stage: Mapped[KillChainStage] = mapped_column(killchain_stage_enum, nullable=False)
+    to_stage: Mapped[KillChainStage] = mapped_column(killchain_stage_enum, nullable=False)
+    tactic: Mapped[str] = mapped_column(String(16), nullable=False)
+    technique: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'succeeded'")
+    )
+    evidence: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"status IN ({_quoted_values(KILLCHAIN_EVENT_STATUS_VALUES)})",
+            name="ck_killchain_events_status",
+        ),
+        CheckConstraint("jsonb_typeof(evidence) = 'object'", name="ck_killchain_events_evidence"),
+        Index("ix_killchain_events_engagement_created", "engagement_id", "created_at"),
+        Index("ix_killchain_events_engagement_stage", "engagement_id", "stage"),
+        Index("ix_killchain_events_objective_id", "objective_id"),
+        Index("ix_killchain_events_technique", "engagement_id", "technique"),
     )
 
 

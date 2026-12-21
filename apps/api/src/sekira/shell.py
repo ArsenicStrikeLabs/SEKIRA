@@ -34,6 +34,7 @@ from sekira.engagement_gates import (
 )
 from sekira.errors import AppError
 from sekira.events.service import publish_event
+from sekira.graph import sync_shell_session_node
 from sekira.logs import write_log
 from sekira.models import (
     C2Event,
@@ -697,6 +698,7 @@ async def create_shell_session(
                 details={"reason": str(exc)[:200]},
             ) from exc
     await db.flush()
+    await sync_shell_session_node(db, session)
     await write_log(
         db,
         engagement_id=engagement_id,

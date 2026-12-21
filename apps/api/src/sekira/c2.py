@@ -25,6 +25,7 @@ from sekira.engagement_gates import (
 )
 from sekira.errors import AppError
 from sekira.events.service import publish_event
+from sekira.graph import sync_c2_session_node
 from sekira.logs import write_log
 from sekira.models import C2Event, C2Session, Engagement, ShellSession, TargetAsset
 from sekira.redaction import contains_plaintext_secret, is_sensitive_key
@@ -259,6 +260,7 @@ async def create_c2_session(
     if auto_checkin:
         await _record_checkin(db, session, now=now, source="implant_simulator")
         session.status = "checked_in"
+    await sync_c2_session_node(db, session)
     await _emit_session_updated(db, session, now=now)
     return session
 
@@ -319,6 +321,7 @@ async def record_c2_checkin(
     await _record_checkin(db, session, now=now)
     if session.status == "listening":
         session.status = "checked_in"
+    await sync_c2_session_node(db, session)
     await write_audit_log(
         db,
         action="c2.checkin",
@@ -376,6 +379,7 @@ async def terminate_c2_session(
     previous_status = session.status
     session.status = "killed" if kill else "stopped"
     session.updated_at = now
+    await sync_c2_session_node(db, session)
     await _add_event(
         db,
         session,

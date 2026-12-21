@@ -1,6 +1,6 @@
 # SEKIRA Documentation Index
 
-> **Status:** Current · **Audience:** All · **Phase:** 0–5 · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** All · **Phase:** 0–4 current; 5 planned · **Last verified:** 2026-12-21
 
 This directory contains all project documentation. Documents are split by
 **audience** (client-facing vs developer/operator) and by **status** (what is
@@ -42,8 +42,8 @@ Every document under `docs/` starts with a metadata line:
 
 Phase labels refer to [`dev/architecture/roadmap.md`](dev/architecture/roadmap.md):
 Phase 0 (Foundations), Phase 1 (Engagement, Objective & LLM), Phase 2
-(Sandbox, Shell, MCP & C2), and Phase 3 (Chat, Skill, Playbook & Traffic) are
-implemented; Phases 4–5 are planned.
+(Sandbox, Shell, MCP & C2), Phase 3 (Chat, Skill, Playbook & Traffic), and Phase
+4 (Graph, Kill Chain & ATT&CK) are implemented; Phase 5 is planned.
 
 ## Document map
 
@@ -64,18 +64,20 @@ implemented; Phases 4–5 are planned.
 | [`dev/architecture/tech-stack.md`](dev/architecture/tech-stack.md) | Fixed decision | Binding v1 stack and current implementation status |
 | [`dev/architecture/data-model.md`](dev/architecture/data-model.md) | Current + Planned | PostgreSQL schema, relations, retention, key queries |
 | [`dev/architecture/api-and-sse.md`](dev/architecture/api-and-sse.md) | Current + Planned | Implemented API/SSE contract and planned future endpoints |
-| [`dev/architecture/security.md`](dev/architecture/security.md) | Current + Planned | Security architecture, implemented controls, planned sandbox/HITL work |
+| [`dev/architecture/security.md`](dev/architecture/security.md) | Current + Planned | Security architecture, implemented controls, planned hardening |
 | [`dev/architecture/kill-chain.md`](dev/architecture/kill-chain.md) | Current + Planned | Kill-chain stages, ATT&CK mapping, objective-driven model |
 | [`dev/architecture/roadmap.md`](dev/architecture/roadmap.md) | Current | Phase plan and implementation status |
-| [`dev/design/features-and-modules.md`](dev/design/features-and-modules.md) | Planned | Target v1 functional design (Phases 4–5 target; Phase 0–3 status noted inline) |
-| [`dev/design/attack-graph.md`](dev/design/attack-graph.md) | Planned | Attack Graph & Attack Path model (Phase 4) |
+| [`dev/design/features-and-modules.md`](dev/design/features-and-modules.md) | Current + Planned | Target v1 functional design (Phase 0–4 current; Phase 5 planned) |
+| [`dev/design/attack-graph.md`](dev/design/attack-graph.md) | Current | Implemented Attack Graph & Attack Path model (Phase 4) |
 | [`dev/implementation/phase-0-foundations.md`](dev/implementation/phase-0-foundations.md) | Historical | Phase 0 implementation and audit record |
 | [`dev/implementation/phase-1-engagement-objective-llm.md`](dev/implementation/phase-1-engagement-objective-llm.md) | Historical | Phase 1 implementation and audit record |
 | [`dev/implementation/phase-2-sandbox-shell-mcp-c2.md`](dev/implementation/phase-2-sandbox-shell-mcp-c2.md) | Historical | Phase 2 implementation and audit record |
 | [`dev/implementation/phase-3-chat-skill-playbook-traffic.md`](dev/implementation/phase-3-chat-skill-playbook-traffic.md) | Historical | Phase 3 implementation and audit record |
+| [`dev/implementation/phase-4-graph-killchain-attack.md`](dev/implementation/phase-4-graph-killchain-attack.md) | Historical | Phase 4 implementation and audit record |
 | [`dev/adr/0001-phase-0-stack-deviations.md`](dev/adr/0001-phase-0-stack-deviations.md) | Accepted | Object-store and backend dependency updates |
 | [`dev/adr/0002-phase-2-execution-plane-deviations.md`](dev/adr/0002-phase-2-execution-plane-deviations.md) | Accepted | Phase 2 sandbox/MCP/PTY/WireGuard implementation notes |
 | [`dev/adr/0003-phase-3-chat-skill-playbook-deviations.md`](dev/adr/0003-phase-3-chat-skill-playbook-deviations.md) | Accepted | Phase 3 traffic capture, artifact store, approval, chat, and playbook implementation notes |
+| [`dev/adr/0004-phase-4-graph-killchain-deviations.md`](dev/adr/0004-phase-4-graph-killchain-deviations.md) | Accepted | Phase 4 graph snapshot payloads, automatic graph sync, and critical transition approvals |
 
 ## Canonical sources (single source of truth)
 

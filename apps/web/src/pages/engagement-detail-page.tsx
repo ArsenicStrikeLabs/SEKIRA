@@ -5,12 +5,14 @@ import {
   BookOpen,
   Globe,
   MessageSquare,
+  Network,
   Play,
   Plus,
   RadioTower,
   ShieldAlert,
   Square,
   Terminal,
+  Waypoints,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 
@@ -363,6 +365,18 @@ export function EngagementDetailPage() {
               <Link to="/engagements/$engagementId/traffic" params={{ engagementId }}>
                 <Globe className="size-4" aria-hidden="true" />
                 Traffic &amp; Evidence
+              </Link>
+            </Button>
+            <Button asChild size="sm" variant="outline">
+              <Link to="/engagements/$engagementId/killchain" params={{ engagementId }}>
+                <Waypoints className="size-4" aria-hidden="true" />
+                Kill Chain &amp; ATT&amp;CK
+              </Link>
+            </Button>
+            <Button asChild size="sm" variant="outline">
+              <Link to="/engagements/$engagementId/graph" params={{ engagementId }}>
+                <Network className="size-4" aria-hidden="true" />
+                Attack Graph
               </Link>
             </Button>
             {canWrite && engagement.data?.kill_switched_at ? (
