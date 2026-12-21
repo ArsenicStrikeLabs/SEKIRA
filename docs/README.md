@@ -1,6 +1,6 @@
 # SEKIRA Documentation Index
 
-> **Status:** Current · **Audience:** All · **Phase:** 0–5 · **Last verified:** 2026-12-20
+> **Status:** Current · **Audience:** All · **Phase:** 0–5 · **Last verified:** 2026-12-21
 
 This directory contains all project documentation. Documents are split by
 **audience** (client-facing vs developer/operator) and by **status** (what is
@@ -41,8 +41,9 @@ Every document under `docs/` starts with a metadata line:
 | `Accepted` | Approved Architecture Decision Record (ADR) |
 
 Phase labels refer to [`dev/architecture/roadmap.md`](dev/architecture/roadmap.md):
-Phase 0 (Foundations), Phase 1 (Engagement, Objective & LLM), and Phase 2
-(Sandbox, Shell, MCP & C2) are implemented; Phases 3–5 are planned.
+Phase 0 (Foundations), Phase 1 (Engagement, Objective & LLM), Phase 2
+(Sandbox, Shell, MCP & C2), and Phase 3 (Chat, Skill, Playbook & Traffic) are
+implemented; Phases 4–5 are planned.
 
 ## Document map
 
@@ -66,13 +67,15 @@ Phase 0 (Foundations), Phase 1 (Engagement, Objective & LLM), and Phase 2
 | [`dev/architecture/security.md`](dev/architecture/security.md) | Current + Planned | Security architecture, implemented controls, planned sandbox/HITL work |
 | [`dev/architecture/kill-chain.md`](dev/architecture/kill-chain.md) | Current + Planned | Kill-chain stages, ATT&CK mapping, objective-driven model |
 | [`dev/architecture/roadmap.md`](dev/architecture/roadmap.md) | Current | Phase plan and implementation status |
-| [`dev/design/features-and-modules.md`](dev/design/features-and-modules.md) | Planned | Target v1 functional design (Phases 3–5; Phase 0–2 status noted inline) |
+| [`dev/design/features-and-modules.md`](dev/design/features-and-modules.md) | Planned | Target v1 functional design (Phases 4–5 target; Phase 0–3 status noted inline) |
 | [`dev/design/attack-graph.md`](dev/design/attack-graph.md) | Planned | Attack Graph & Attack Path model (Phase 4) |
 | [`dev/implementation/phase-0-foundations.md`](dev/implementation/phase-0-foundations.md) | Historical | Phase 0 implementation and audit record |
 | [`dev/implementation/phase-1-engagement-objective-llm.md`](dev/implementation/phase-1-engagement-objective-llm.md) | Historical | Phase 1 implementation and audit record |
 | [`dev/implementation/phase-2-sandbox-shell-mcp-c2.md`](dev/implementation/phase-2-sandbox-shell-mcp-c2.md) | Historical | Phase 2 implementation and audit record |
+| [`dev/implementation/phase-3-chat-skill-playbook-traffic.md`](dev/implementation/phase-3-chat-skill-playbook-traffic.md) | Historical | Phase 3 implementation and audit record |
 | [`dev/adr/0001-phase-0-stack-deviations.md`](dev/adr/0001-phase-0-stack-deviations.md) | Accepted | Object-store and backend dependency updates |
 | [`dev/adr/0002-phase-2-execution-plane-deviations.md`](dev/adr/0002-phase-2-execution-plane-deviations.md) | Accepted | Phase 2 sandbox/MCP/PTY/WireGuard implementation notes |
+| [`dev/adr/0003-phase-3-chat-skill-playbook-deviations.md`](dev/adr/0003-phase-3-chat-skill-playbook-deviations.md) | Accepted | Phase 3 traffic capture, artifact store, approval, chat, and playbook implementation notes |
 
 ## Canonical sources (single source of truth)
 

@@ -1,6 +1,6 @@
 # Features & Modules (Target Design)
 
-> **Status:** Planned · **Audience:** Developer · **Phase:** 3–5 (Phase 0–2 implemented behavior noted inline) · **Last verified:** 2026-12-20
+> **Status:** Planned · **Audience:** Developer · **Phase:** 3–5 (Phase 0–3 implemented behavior noted inline) · **Last verified:** 2026-12-21
 
 This document details SEKIRA's **target v1** functional requirements. Most
 sections describe features that are **not implemented yet**; each section
@@ -49,15 +49,16 @@ Data source: `llm_calls` and the `metrics_daily` rollup.
 - Objective ratio: `achieved`, `partially_achieved`, `not_achieved`.
 - Detection opportunities recorded per technique.
 
-## 2. Agent Chat, Shell Exec, and C2 Simulator (Chat planned Phase 3; shell/C2/MCP current Phase 2)
+## 2. Agent Chat, Shell Exec, and C2 Simulator (Chat current Phase 3; shell/C2/MCP current Phase 2)
 
-### 2.1 Agent Chat (Planned — Phase 3)
-- Per-engagement thread with message history, tool calls, approvals, and
-  evidence summaries.
-- The operator writes objectives and constraints in natural language.
-- The agent replies with kill-chain plans, task graphs, and approval requests.
-- Messages are stored in `agent_chat_messages`; tool calls still pass through
-  the policy guard.
+### 2.1 Agent Chat (Current — Phase 3 subset)
+- Per-engagement threads with persisted message history, redaction before
+  storage/SSE, approvals, and findings panels in the SPA.
+- The operator writes messages/objectives and constraints; agent output
+  continues to come from agent runs and playbook steps (no inline LLM
+  auto-reply; `agent.message.delta` streaming remains future).
+- Messages are stored in `agent_chat_messages` and publish
+  `agent.chat.message`; tool calls still pass through the policy guard.
 - Chat does not add permissions. RBAC and scope still apply.
 
 ### 2.2 Shell Exec (Current — Phase 2)
@@ -67,8 +68,9 @@ Data source: `llm_calls` and the `metrics_daily` rollup.
 - Two modes: interactive operator and agent-driven through the `shell.exec`
   tool.
 - Policy: command allowlist, path restriction, rate limit, timeout, output cap,
-  and rejection with `approval_required` for high-impact actions until the
-  Phase 3 approval workflow exists.
+  and rejection with `approval_required` for high-impact actions; Phase 3
+  approvals open a deduplicated pending request and authorize exactly one
+  matching execution via `approval_id`.
 - Audit records `run_id`, `session_id`, `command`, `cwd`, exit code, duration,
   redacted stdout/stderr, and actor.
 - Containers are discarded after the session ends. A persistent workspace per
@@ -96,28 +98,33 @@ Data source: `llm_calls` and the `metrics_daily` rollup.
 - MCP output is treated as untrusted content; it cannot elevate permissions or
   change scope.
 
-## 3. Skills & Playbook (Planned — Phase 3)
+## 3. Skills & Playbook (Current — Phase 3 subset)
 
-### 3.1 Skills
-- Reusable capability units: `SKILL.md` and `skill.yaml`, with scripts/tools
-  registered in the manifest.
+### 3.1 Skills (Current)
+- Reusable capability units: manifest (`skill.yaml` metadata) and content
+  (`SKILL.md`), stored in `skills`/`skill_versions`.
 - Metadata: `id`, `name`, `version`, `tags`, `allowed_tools`, `risk_level`,
   `requires_approval`, `inputs`, `outputs`, `killchain_stage`,
   `attack_technique`.
-- Immutable versions. An engagement selects the version it uses.
+- Immutable versions with deterministic SHA-256 checksums; prior versions are
+  never rewritten. The library is global and operator/admin-managed.
 - Skills provide guidance; execution still goes through sandbox tools limited
   by policy.
 
-### 3.2 Playbook (Planned — Phase 3)
-- YAML step DAG validated by Pydantic.
-- Features: input variables, preconditions, success criteria, timeout, retry,
-  `approval_gate`, conditional branches, and objective, kill-chain stage, and
-  ATT&CK mapping.
-- Steps call skills, MCP tools, shells, and internal actions
-  (`create_finding`, `update_graph`, `request_approval`).
+### 3.2 Playbook (Current — Phase 3 subset)
+- YAML step DAG parsed with `safe_load` and validated by Pydantic (unique
+  steps, dependency existence, cycle detection, bounded steps).
+- Implemented features: input variables and template resolution, restricted
+  success criteria (`path == value` / `path != value`), `approval_gate`,
+  objective/kill-chain/ATT&CK metadata.
+- Implemented step actions: `internal:noop`, `internal:create_finding`,
+  `internal:request_approval`, and `skill:<slug>` guidance resolution.
+- Conditional branches, retry loops, MCP/shell step execution, and ARQ playbook
+  jobs remain future work; `retry`/`timeout_seconds` are validated but not
+  executed.
 - Run status: `pending`, `running`, `waiting_approval`, `succeeded`, `failed`,
-  `cancelled`.
-- Every status and output change is published over SSE.
+  `cancelled`; step status adds `skipped`. Every status and output change is
+  published over SSE (`playbook.run.updated`/`playbook.step.updated`).
 
 ```yaml
 id: web-surface-check
@@ -195,11 +202,12 @@ steps:
 - Status: `draft`, `active`, `achieved`, `partially_achieved`, `not_achieved`,
   `cancelled`.
 
-### 7.2 Finding (Planned — Phase 3)
+### 7.2 Finding (Current — Phase 3; graph links Phase 4)
 - Fields: title, severity, CVSS, CWE/OWASP, ATT&CK technique, kill-chain stage,
-  target, description, impact, evidence artifact, redacted reproduction steps,
+  target, description, impact, evidence, redacted reproduction steps,
   remediation, status, and owner.
-- Findings link to graph nodes, tool calls, objectives, and C2 sessions.
+- Findings link to objectives, target assets, and evidence artifacts (graph
+  node links arrive with Phase 4).
 - A `confirmed` finding requires validated evidence.
 - False positives are stored with their reason.
 
@@ -212,7 +220,7 @@ steps:
 - Reports are stored in the S3-compatible object store as versioned artifacts with hashes.
 - Report generation is written to the audit log.
 
-## 8. Logs, Traffic & Terminal (Logs current Phase 1 partial; terminal current Phase 2; traffic planned Phase 3)
+## 8. Logs, Traffic & Terminal (Logs current Phase 1 partial; terminal current Phase 2; traffic metadata/viewer/SSE current Phase 3)
 
 ### 8.1 Logs (Current Phase 1 DB rows, filters, live SSE; search planned)
 - Structured JSON logs: `ts`, `level`, `engagement_id`, `run_id`, `agent_id`,
@@ -223,15 +231,20 @@ steps:
 - Search uses PostgreSQL full-text search and `pg_trgm` (planned).
 - Operational log retention is separate from the audit log.
 
-### 8.2 Traffic (Planned — Phase 3)
-- mitmproxy 11 records HTTP(S) requests/responses: method, host, path, status,
-  size, timing, and limited redacted bodies.
-- tcpdump 4.99 records PCAP for labs covered by scope.
-- The SPA viewer displays tables, filters, request/response details, a timeline,
-  and correlations to `run_id`, `finding_id`, and `c2_session_id`.
+### 8.2 Traffic (Current — Phase 3 metadata/viewer/SSE; capture adapters deployment-side)
+- The authenticated API (`POST /engagements/{id}/traffic`) and `traffic.record`
+  agent tool ingest captured HTTP(S), DNS, and PCAP metadata: method, host,
+  path, status, size, timing, redacted headers, and bounded redacted previews.
+- `traffic_records` is monthly range-partitioned and append-only (triggers
+  reject UPDATE/DELETE/TRUNCATE) with 90-day partition retention maintenance.
+- The SPA viewer displays records with host/method/kind filters, previews, and
+  correlations to `run_id`, `finding_id`, `c2_session_id`, and artifacts.
 - Live traffic is sent over SSE `traffic.record`.
 - `Authorization`, `Cookie`, tokens, and secret patterns are redacted before
   storage and display.
+- mitmproxy 11/tcpdump 4.99 capture daemons are deployment-side per
+  [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md); the
+  repository provides the ingestion contract and invariants.
 
 ### 8.3 Terminal (Current — Phase 2)
 - xterm.js 5 connects to WebSocket `/api/v1/sessions/{id}/pty`.
@@ -239,8 +252,9 @@ steps:
   from a C2 session.
 - Operator input passes through the same policy guard as the agent; each line
   is validated and audited.
-- Redacted command summaries/outputs are stored in `command_logs`; transcripts
-  as S3-compatible object-store artifacts arrive with Phase 3 artifacts.
+- Redacted command summaries/outputs are stored in `command_logs`; evidence
+  artifacts are stored in the S3-compatible object store via Phase 3 artifact
+  APIs.
 - Kill switches per session and per engagement stop the PTY, containers, and
   related C2 sessions.
 
@@ -251,18 +265,18 @@ steps:
 | `/login` | Local auth and TOTP | Current (Phase 0) |
 | `/` | Dashboard with SSE status and empty/summary state | Current (Phase 0–2) |
 | `/engagements` | Engagement list and creation | Current (Phase 1) |
-| `/engagements/$engagementId` | Engagement workspace: scope, objectives, stats, live logs, kill switch links | Current (Phase 1–2; findings planned Phase 3) |
+| `/engagements/$engagementId` | Engagement workspace: scope, objectives, stats, live logs, kill switch and Phase 3 links | Current (Phase 1–3) |
 | `/settings/llm` | LLM profiles | Current (Phase 1) |
-| `/engagements/$engagementId/chat` | Agent chat | Planned (Phase 3) |
+| `/engagements/$engagementId/chat` | Agent chat, approvals, findings | Current (Phase 3) |
 | `/engagements/$engagementId/killchain` | Kill chain board and ATT&CK coverage | Planned (Phase 4) |
 | `/engagements/$engagementId/graph` | Attack Graph and Attack Path | Planned (Phase 4) |
-| `/engagements/$engagementId/runs` | Agent runs and playbook runs | Planned (Phase 3) |
+| `/engagements/$engagementId/runs` | Agent runs and playbook runs | Current (Phase 3) |
 | `/engagements/$engagementId/sessions` | C2 sessions and shell sessions | Current (Phase 2) |
 | `/engagements/$engagementId/terminal` | PTY terminal | Current (Phase 2) |
-| `/engagements/$engagementId/traffic` | Traffic viewer | Planned (Phase 3) |
+| `/engagements/$engagementId/traffic` | Traffic viewer and evidence artifacts | Current (Phase 3) |
 | `/engagements/$engagementId/logs` | Live logs and audit | Current logs panel in workspace; dedicated route planned (Phase 1–3) |
 | `/engagements/$engagementId/reports` | Reports and artifacts | Planned (Phase 5) |
-| `/skills` | Skill library | Planned (Phase 3) |
-| `/playbooks` | Playbook library | Planned (Phase 3) |
+| `/skills` | Skill library | Current (Phase 3) |
+| `/playbooks` | Playbook library | Current (Phase 3) |
 | `/settings/mcp` | MCP server registry | Current (Phase 2) |
 | `/settings/users` | Users and RBAC | Planned (API current Phase 0; page planned) |

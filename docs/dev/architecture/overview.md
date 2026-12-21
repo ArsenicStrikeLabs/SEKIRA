@@ -1,6 +1,6 @@
 # Architecture Overview
 
-> **Status:** Current · **Audience:** Developer · **Phase:** 0–2 · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Developer · **Phase:** 0–3 · **Last verified:** 2026-12-21
 
 SEKIRA is an agentic adversary-simulation framework for authorized red-team and
 lab engagements. The operator sets an **objective** as the final step of the
@@ -8,10 +8,11 @@ kill chain; the agent performs backward planning to determine prerequisites,
 then executes steps forward within the engagement scope. Every action is mapped
 to a kill-chain stage and a MITRE ATT&CK tactic/technique.
 
-Phase 0, Phase 1, and Phase 2 are implemented. Phases 3–5 are planned; see
-[`roadmap.md`](roadmap.md) and the [documentation index](../../README.md).
+Phase 0, Phase 1, Phase 2, and Phase 3 are implemented. Phases 4–5 are
+planned; see [`roadmap.md`](roadmap.md) and the
+[documentation index](../../README.md).
 
-## Current architecture (Phase 0–2)
+## Current architecture (Phase 0–3)
 
 Two separate planes are used:
 
@@ -62,10 +63,15 @@ Implemented capabilities:
   xterm.js terminal, MCP registry/permissions/health/tool calls, lab-only C2
   listener/implant simulator, kill switch, runtime scope guard, WireGuard
   egress policy renderer, secret redaction, and audit chain verification.
+- Phase 3 chat threads/messages with redaction, fingerprinted single-use
+  approvals, immutable skills, validated YAML playbooks with approval gates,
+  findings with evidence validation, S3-compatible artifact storage, and
+  append-only partitioned traffic records with redaction and live SSE.
 - Statistics/coverage endpoints, append-only partitioned logs, hash-chained
   audit records, and SSE replay/resync with ACLs.
 - SPA pages for login, dashboard, engagements/scope/objectives/stats/logs,
-  LLM settings, MCP registry, sessions/C2, and the sandbox terminal.
+  LLM settings, MCP registry, sessions/C2, the sandbox terminal, skills,
+  playbooks, chat/findings, runs, and traffic/evidence.
 - Hardened single-node Podman/podman-compose stack with Caddy TLS and
   least-privilege database roles.
 
@@ -74,30 +80,30 @@ Implemented capabilities:
 The following components are part of the fixed v1 target but are **not
 implemented yet**:
 
-- Phase 3: agent chat, skills, YAML playbooks, findings/evidence artifacts,
-  mitmproxy/tcpdump traffic capture, Monaco editor, approval workflow.
 - Phase 4: attack graph/attack path queries, React Flow + dagre viewer,
   adaptive kill-chain board, ATT&CK coverage matrix, Recharts.
 - Phase 5: reports (Markdown/PDF/JSON), observability exporters/dashboards
   (Prometheus/Grafana/Loki), backup/restore hardening, audit archive export.
 
-Execution-plane boundary (Phase 2 current; Phase 3 traffic adds mitmproxy and
-tcpdump):
+Execution-plane boundary (Phase 2–3 current; traffic capture adapters are
+deployment-side per [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md)):
 
 ```text
    Worker / Agent Runtime (Python 3.12)
           ├── Kill-chain planner + ATT&CK mapper
-          ├── Phase 3: Playbook & Skill engine
+          ├── Playbook & Skill engine                           [Phase 3]
           └── Sandbox Orchestrator (Podman 5 rootless)
                  ├── Shell/PTY sandbox (gVisor runsc)          [Phase 2]
                  ├── MCP server sandbox                         [Phase 2]
                  ├── C2/backdoor simulator (session + implant)  [Phase 2]
-                 └── mitmproxy 11 + tcpdump 4.99 (traffic)      [Phase 3]
+                 └── Traffic ingestion API/tool (redacted)      [Phase 3]
+                     (mitmproxy/tcpdump adapters deployment-side)
 ```
 
 The execution plane has no direct access to the database or control-plane
 secrets. Phase 2 integration notes are recorded in
-[ADR 0002](../adr/0002-phase-2-execution-plane-deviations.md).
+[ADR 0002](../adr/0002-phase-2-execution-plane-deviations.md) and Phase 3
+notes in [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md).
 
 ## Fixed technology stack
 

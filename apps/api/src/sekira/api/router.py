@@ -5,18 +5,25 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from sekira.api.routes import (
+    approvals,
+    artifacts,
     audit,
     auth,
     c2,
+    chat,
     engagements,
+    findings,
     health,
     killswitch,
     llm_profiles,
     mcp_servers,
     me,
     objectives,
+    playbooks,
     runs,
     shell,
+    skills,
+    traffic,
     users,
 )
 
@@ -36,4 +43,11 @@ def build_api_router(api_prefix: str) -> APIRouter:
     router.include_router(c2.router)
     router.include_router(killswitch.router)
     router.include_router(audit.router)
+    router.include_router(chat.router)
+    router.include_router(approvals.router)
+    router.include_router(skills.router)
+    router.include_router(playbooks.router)
+    router.include_router(findings.router)
+    router.include_router(traffic.router)
+    router.include_router(artifacts.router)
     return router

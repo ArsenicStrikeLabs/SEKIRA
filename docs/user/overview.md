@@ -1,6 +1,6 @@
 # SEKIRA Overview
 
-> **Status:** Current · **Audience:** Client · **Phase:** 0–2 · **Last verified:** 2026-12-20
+> **Status:** Current · **Audience:** Client · **Phase:** 0–3 · **Last verified:** 2026-12-21
 
 SEKIRA (**Synthetic Entity for Kill-chain Reasoning & Attack**) is a self-hosted,
 model-agnostic control plane for **authorized** adversary simulation. You give it
@@ -15,17 +15,18 @@ then executes forward within an engagement scope with ATT&CK-mapped actions.
 
 ## Current status
 
-**Phase 0 — Foundations**, **Phase 1 — Engagement, Objective & LLM**, and
-**Phase 2 — Sandbox, Shell, MCP & C2** are implemented. Phases 3–5
-(chat/skills/playbooks/traffic, attack graph, reports) are **planned and not
-available yet**. See [`features.md`](features.md) for what is available today
-and [`../dev/architecture/roadmap.md`](../dev/architecture/roadmap.md) for the
-full roadmap.
+**Phase 0 — Foundations**, **Phase 1 — Engagement, Objective & LLM**,
+**Phase 2 — Sandbox, Shell, MCP & C2**, and **Phase 3 — Chat, Skill, Playbook
+& Traffic** are implemented. Phases 4–5 (attack graph, reports) are **planned
+and not available yet**. See [`features.md`](features.md) for what is
+available today and [`../dev/architecture/roadmap.md`](../dev/architecture/roadmap.md)
+for the full roadmap.
 
-Phase 2 adds isolated sandbox shell sessions, an xterm.js terminal, a
-policy-guarded MCP registry, a lab-only C2 simulator, runtime scope guard,
-secret redaction, audit verification, and per-session/engagement kill switches.
-High-impact actions remain blocked pending the Phase 3 approval workflow.
+Phase 3 adds persisted agent chat threads, human-in-the-loop approvals,
+immutable skills, validated YAML playbooks with approval gates, findings with
+evidence validation, S3-compatible evidence artifacts, and redacted append-only
+traffic records with a viewer and live SSE. High-impact actions require a
+matching single-use operator approval and remain blocked otherwise.
 
 ## What SEKIRA is — and is not
 

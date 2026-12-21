@@ -7,12 +7,18 @@ from datetime import date, datetime
 from typing import Any
 
 from sekira_core.domain import (
+    APPROVAL_STATUS_VALUES,
     C2_PROTOCOL_VALUES,
     C2_SESSION_STATUS_VALUES,
+    CHAT_MESSAGE_ROLE_VALUES,
     ENGAGEMENT_STATUS_VALUES,
+    FINDING_SEVERITY_VALUES,
+    FINDING_STATUS_VALUES,
     MCP_SERVER_STATUS_VALUES,
     MCP_TRANSPORT_VALUES,
     OBJECTIVE_STATUS_VALUES,
+    PLAYBOOK_RUN_STATUS_VALUES,
+    PLAYBOOK_STEP_STATUS_VALUES,
     RISK_LEVEL_VALUES,
     RUN_STATUS_VALUES,
     SCOPE_ACTION_VALUES,
@@ -20,6 +26,7 @@ from sekira_core.domain import (
     SHELL_SESSION_STATUS_VALUES,
     TARGET_ASSET_KIND_VALUES,
     TARGET_ASSET_STATUS_VALUES,
+    TRAFFIC_KIND_VALUES,
 )
 from sekira_core.events import PERSISTABLE_EVENT_TYPES
 from sekira_core.killchain import KillChainStage
@@ -434,9 +441,10 @@ class Objective(Base):
     company_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"), nullable=True
     )
-    # Findings arrive in Phase 3; the identifier stays a nullable forward
-    # reference. C2 sessions exist from Phase 2 and are ownership-validated.
-    finding_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # Findings arrive in Phase 3; the identifier is a nullable FK to findings.
+    finding_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("findings.id", ondelete="SET NULL"), nullable=True
+    )
     c2_session_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("c2_sessions.id", ondelete="SET NULL"), nullable=True
     )
@@ -602,9 +610,13 @@ class AgentRun(Base):
     objective_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("objectives.id", ondelete="SET NULL"), nullable=True
     )
-    # Chat threads (Phase 3) and playbook runs (Phase 3/4) are forward references.
-    thread_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
-    playbook_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # Phase 3 chat threads and playbook runs are linked explicitly.
+    thread_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_threads.id", ondelete="SET NULL"), nullable=True
+    )
+    playbook_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("playbook_runs.id", ondelete="SET NULL"), nullable=True
+    )
     status: Mapped[str] = mapped_column(String(24), nullable=False, server_default=text("'queued'"))
     stage: Mapped[KillChainStage | None] = mapped_column(killchain_stage_enum, nullable=True)
     budget: Mapped[dict[str, Any]] = mapped_column(
@@ -889,8 +901,12 @@ class CommandLog(Base):
     # store download flow arrives in Phase 3; artifact ids stay forward refs.
     stdout: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     stderr: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
-    stdout_artifact_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
-    stderr_artifact_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    stdout_artifact_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="SET NULL"), nullable=True
+    )
+    stderr_artifact_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="SET NULL"), nullable=True
+    )
     redacted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
@@ -980,6 +996,502 @@ class C2Event(Base):
         CheckConstraint("length(btrim(kind)) > 0", name="ck_c2_events_kind"),
         Index("ix_c2_events_session_id", "c2_session_id", "id"),
         Index("ix_c2_events_created_at", "created_at"),
+    )
+
+
+class AgentThread(Base):
+    """A per-engagement agent chat thread."""
+
+    __tablename__ = "agent_threads"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("engagements.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("length(btrim(title)) > 0", name="ck_agent_threads_title"),
+        Index("ix_agent_threads_engagement_id", "engagement_id"),
+    )
+
+
+class AgentChatMessage(Base):
+    """One persisted message in an agent chat thread."""
+
+    __tablename__ = "agent_chat_messages"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    thread_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("agent_threads.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    tool_call_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    token_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"role IN ({_quoted_values(CHAT_MESSAGE_ROLE_VALUES)})",
+            name="ck_agent_chat_messages_role",
+        ),
+        Index("ix_agent_chat_messages_thread_id", "thread_id", "id"),
+    )
+
+
+class Approval(Base):
+    """A human-in-the-loop approval request for an action or playbook step."""
+
+    __tablename__ = "approvals"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("engagements.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    subject_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    subject_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    action: Mapped[str] = mapped_column(String(128), nullable=False)
+    target: Mapped[str | None] = mapped_column(Text, nullable=True)
+    arguments: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
+    impact: Mapped[str | None] = mapped_column(Text, nullable=True)
+    risk_level: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'high'")
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'pending'")
+    )
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    requested_by_actor: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"status IN ({_quoted_values(APPROVAL_STATUS_VALUES)})",
+            name="ck_approvals_status",
+        ),
+        CheckConstraint(
+            f"risk_level IN ({_quoted_values(RISK_LEVEL_VALUES)})",
+            name="ck_approvals_risk_level",
+        ),
+        CheckConstraint("jsonb_typeof(arguments) = 'object'", name="ck_approvals_arguments"),
+        CheckConstraint("length(btrim(subject_type)) > 0", name="ck_approvals_subject_type"),
+        CheckConstraint("length(btrim(action)) > 0", name="ck_approvals_action"),
+        Index("ix_approvals_engagement_status", "engagement_id", "status"),
+        Index("ix_approvals_fingerprint", "engagement_id", "fingerprint", "status"),
+        Index("ix_approvals_subject", "subject_type", "subject_id"),
+    )
+
+
+class Skill(Base):
+    """A reusable capability definition with immutable versions."""
+
+    __tablename__ = "skills"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    slug: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    risk_level: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'low'")
+    )
+    tags: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    versions: Mapped[list[SkillVersion]] = relationship(
+        back_populates="skill", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+    __table_args__ = (
+        CheckConstraint("length(btrim(slug)) > 0", name="ck_skills_slug"),
+        CheckConstraint(
+            f"risk_level IN ({_quoted_values(RISK_LEVEL_VALUES)})", name="ck_skills_risk_level"
+        ),
+        CheckConstraint("jsonb_typeof(tags) = 'array'", name="ck_skills_tags"),
+    )
+
+
+class SkillVersion(Base):
+    """One immutable version of a skill manifest and SKILL.md content."""
+
+    __tablename__ = "skill_versions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    skill_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("skills.id", ondelete="CASCADE"), nullable=False
+    )
+    version: Mapped[str] = mapped_column(String(64), nullable=False)
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    checksum: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    skill: Mapped[Skill] = relationship(back_populates="versions")
+
+    __table_args__ = (
+        CheckConstraint("jsonb_typeof(manifest) = 'object'", name="ck_skill_versions_manifest"),
+        UniqueConstraint("skill_id", "version", name="uq_skill_versions_skill_version"),
+        Index("ix_skill_versions_skill_id", "skill_id"),
+    )
+
+
+class Playbook(Base):
+    """A validated YAML playbook definition (step DAG)."""
+
+    __tablename__ = "playbooks"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    slug: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    definition: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("length(btrim(slug)) > 0", name="ck_playbooks_slug"),
+        CheckConstraint("version >= 1", name="ck_playbooks_version"),
+        CheckConstraint("jsonb_typeof(definition) = 'object'", name="ck_playbooks_definition"),
+    )
+
+
+class PlaybookRun(Base):
+    """One execution of a playbook against an engagement."""
+
+    __tablename__ = "playbook_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False
+    )
+    playbook_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("playbooks.id", ondelete="RESTRICT"), nullable=False
+    )
+    objective_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("objectives.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, server_default=text("'pending'")
+    )
+    inputs: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    outputs: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    steps: Mapped[list[PlaybookStep]] = relationship(
+        back_populates="run", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"status IN ({_quoted_values(PLAYBOOK_RUN_STATUS_VALUES)})",
+            name="ck_playbook_runs_status",
+        ),
+        CheckConstraint("jsonb_typeof(inputs) = 'object'", name="ck_playbook_runs_inputs"),
+        CheckConstraint("jsonb_typeof(outputs) = 'object'", name="ck_playbook_runs_outputs"),
+        Index("ix_playbook_runs_engagement_status", "engagement_id", "status"),
+        Index("ix_playbook_runs_playbook_id", "playbook_id"),
+    )
+
+
+class PlaybookStep(Base):
+    """One step state row for a playbook run."""
+
+    __tablename__ = "playbook_steps"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    playbook_run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("playbook_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    step_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, server_default=text("'pending'")
+    )
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    stage: Mapped[KillChainStage | None] = mapped_column(killchain_stage_enum, nullable=True)
+    attack_technique: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    output: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("approvals.id", ondelete="SET NULL"), nullable=True
+    )
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    run: Mapped[PlaybookRun] = relationship(back_populates="steps")
+
+    __table_args__ = (
+        CheckConstraint(
+            f"status IN ({_quoted_values(PLAYBOOK_STEP_STATUS_VALUES)})",
+            name="ck_playbook_steps_status",
+        ),
+        CheckConstraint("jsonb_typeof(output) = 'object'", name="ck_playbook_steps_output"),
+        CheckConstraint("attempt >= 0", name="ck_playbook_steps_attempt"),
+        UniqueConstraint("playbook_run_id", "step_key", name="uq_playbook_steps_run_step"),
+        Index("ix_playbook_steps_run_id", "playbook_run_id"),
+    )
+
+
+class Finding(Base):
+    """An engagement finding with evidence links and validation state."""
+
+    __tablename__ = "findings"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False
+    )
+    objective_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("objectives.id", ondelete="SET NULL"), nullable=True
+    )
+    company_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"), nullable=True
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'medium'")
+    )
+    cvss: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, server_default=text("'open'"))
+    category: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cwe: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    owasp: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    killchain_stage: Mapped[KillChainStage | None] = mapped_column(
+        killchain_stage_enum, nullable=True
+    )
+    attack_tactic: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    attack_technique: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    target_asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("target_assets.id", ondelete="SET NULL"), nullable=True
+    )
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    impact: Mapped[str | None] = mapped_column(Text, nullable=True)
+    remediation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reproduction_steps: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evidence: Mapped[Any] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    node_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    verified_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    false_positive_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"severity IN ({_quoted_values(FINDING_SEVERITY_VALUES)})",
+            name="ck_findings_severity",
+        ),
+        CheckConstraint(
+            f"status IN ({_quoted_values(FINDING_STATUS_VALUES)})",
+            name="ck_findings_status",
+        ),
+        CheckConstraint("cvss IS NULL OR (cvss >= 0 AND cvss <= 10)", name="ck_findings_cvss"),
+        CheckConstraint("length(btrim(title)) > 0", name="ck_findings_title"),
+        Index("ix_findings_engagement_id", "engagement_id"),
+        Index("ix_findings_engagement_status", "engagement_id", "status"),
+        Index("ix_findings_engagement_severity", "engagement_id", "severity"),
+    )
+
+
+class Artifact(Base):
+    """Metadata for one redacted/evidence artifact in the S3-compatible store."""
+
+    __tablename__ = "artifacts"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False
+    )
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    filename: Mapped[str] = mapped_column(Text, nullable=False)
+    content_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    storage_key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("size_bytes >= 0", name="ck_artifacts_size"),
+        CheckConstraint("length(btrim(filename)) > 0", name="ck_artifacts_filename"),
+        Index("ix_artifacts_engagement_id", "engagement_id"),
+    )
+
+
+class TrafficRecord(Base):
+    """Append-only captured HTTP(S)/PCAP traffic metadata, partitioned by month."""
+
+    __tablename__ = "traffic_records"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    tool_call_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    c2_session_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    finding_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    method: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    host: Mapped[str | None] = mapped_column(Text, nullable=True)
+    path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    request_size: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    response_size: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        primary_key=True,
+        nullable=False,
+        server_default=text("clock_timestamp()"),
+    )
+    request_headers: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    response_headers: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    req_artifact_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    resp_artifact_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    pcap_artifact_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    record_metadata: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"kind IN ({_quoted_values(TRAFFIC_KIND_VALUES)})", name="ck_traffic_records_kind"
+        ),
+        CheckConstraint(
+            "status_code IS NULL OR (status_code >= 100 AND status_code <= 599)",
+            name="ck_traffic_records_status_code",
+        ),
+        CheckConstraint(
+            "request_size >= 0 AND response_size >= 0 AND duration_ms >= 0",
+            name="ck_traffic_records_sizes",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(request_headers) = 'object'", name="ck_traffic_records_req_headers"
+        ),
+        CheckConstraint(
+            "jsonb_typeof(response_headers) = 'object'", name="ck_traffic_records_resp_headers"
+        ),
+        CheckConstraint("jsonb_typeof(metadata) = 'object'", name="ck_traffic_records_metadata"),
+        Index("ix_traffic_records_engagement_started", "engagement_id", "started_at"),
+        Index("ix_traffic_records_engagement_id", "engagement_id", "id"),
+        Index("ix_traffic_records_run_id", "run_id"),
+        Index("ix_traffic_records_c2_session_id", "c2_session_id"),
+        Index("ix_traffic_records_host", "engagement_id", "host"),
     )
 
 

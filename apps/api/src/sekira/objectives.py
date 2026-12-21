@@ -7,7 +7,6 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sekira_core.catalog import load_attack_catalog
 from sekira_core.domain import (
     ACTIVE_RUN_STATUSES,
     ObjectiveStatus,
@@ -15,7 +14,7 @@ from sekira_core.domain import (
     RunStatus,
 )
 from sekira_core.events import EventType
-from sekira_core.killchain import KillChainStage, definition_for_stage
+from sekira_core.killchain import KillChainStage
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,6 +40,7 @@ from sekira.models import (
     Engagement,
     Objective,
 )
+from sekira.taxonomy import validate_stage_and_tactic
 from sekira.validation import ensure_no_nul
 
 MAX_TITLE_LENGTH = 500
@@ -109,48 +109,6 @@ def _validate_string_list(values: list[str], field: str) -> list[str]:
     except (TypeError, ValueError) as exc:
         raise AppError("validation_error", f"{field} must be finite JSON", status_code=422) from exc
     return normalized
-
-
-def validate_stage_and_tactic(
-    target_stage: KillChainStage | str,
-    attack_tactic: str | None,
-    attack_technique: str | None,
-) -> tuple[KillChainStage, str, str | None]:
-    """Validate kill-chain stage, matching tactic, and catalog technique."""
-
-    try:
-        stage = (
-            target_stage
-            if isinstance(target_stage, KillChainStage)
-            else KillChainStage(target_stage)
-        )
-    except ValueError as exc:
-        raise AppError(
-            "validation_error", f"unknown target_stage: {target_stage!r}", status_code=422
-        ) from exc
-    definition = definition_for_stage(stage)
-    tactic = definition.tactic
-    if attack_tactic is not None and attack_tactic != tactic:
-        raise AppError(
-            "validation_error",
-            f"attack_tactic must be {tactic} for stage {stage.value}",
-            status_code=422,
-        )
-    technique = (
-        ensure_no_nul(attack_technique, "attack_technique").strip() if attack_technique else None
-    )
-    if technique is not None:
-        catalog = load_attack_catalog()
-        valid = any(
-            item.tactic == tactic and item.technique == technique for item in catalog.techniques
-        )
-        if not valid:
-            raise AppError(
-                "validation_error",
-                f"attack_technique {technique!r} is not in the ATT&CK catalog for {tactic}",
-                status_code=422,
-            )
-    return stage, tactic, technique
 
 
 async def _validate_company(

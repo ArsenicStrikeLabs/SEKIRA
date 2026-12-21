@@ -1,12 +1,12 @@
 # Features Available Today
 
-> **Status:** Current · **Audience:** Client · **Phase:** 0–2 · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Client · **Phase:** 0–3 · **Last verified:** 2026-12-21
 
 This page lists only capabilities that are implemented in the current codebase.
 For the target v1 design of later phases, see the developer design documents
 linked from [`../README.md`](../README.md).
 
-## Available now (Phase 0–2)
+## Available now (Phase 0–3)
 
 - **Engagement & scope management:** companies, target assets, allow/deny scope
   rules, membership management, period/RoE gates, and audit logging.
@@ -34,10 +34,23 @@ linked from [`../README.md`](../README.md).
 - **Audit, redaction & kill switch:** secret redaction before storage/SSE,
   hash-chain verification endpoints for admin/auditor, 90-day C2 event
   retention, and engagement kill switch that stops runs/shells/C2/PTY sessions.
+- **Agent chat, approvals & findings (Phase 3):** engagement-scoped persisted
+  chat threads with secret redaction, a human-in-the-loop approval queue with
+  single-use fingerprinted decisions integrated with high-impact shell/MCP
+  actions, and finding CRUD with ATT&CK metadata and evidence validation.
+- **Skills & playbooks (Phase 3):** immutable versioned skill library with
+  checksums, and validated YAML playbooks with input variables, success
+  criteria, dependency ordering, approval gates, and live run/step status.
+- **Evidence artifacts & traffic (Phase 3):** S3-compatible object-store
+  evidence artifacts with SHA-256 verified audited downloads, and append-only
+  redacted traffic records (HTTP(S)/DNS/PCAP metadata) with filtering and live
+  SSE. Traffic capture adapters are deployment-side; records are ingested via
+  the authenticated API or `traffic.record` tool.
 - **Statistics, logs, audit & SSE:** LLM/run statistics, company coverage,
   append-only logs, hash-chained audit records, and live event streams.
 - **SPA:** login/TOTP, engagement workspace, live logs, LLM settings, MCP
-  settings, sessions/C2, and the sandbox terminal.
+  settings, sessions/C2, the sandbox terminal, chat/approvals/findings, runs &
+  playbooks, traffic & evidence, and the skills/playbooks libraries.
 - **Self-hosted deployment:** rootless Podman 5 + `podman-compose` stack with
   Caddy TLS, PostgreSQL 16, Redis 7, OpenBao, and an S3-compatible object store.
 
@@ -46,13 +59,11 @@ linked from [`../README.md`](../README.md).
 These features are designed in developer documents but are **not implemented**
 and must not be treated as available:
 
-- Phase 3: agent chat, approval workflow, skills, YAML playbooks,
-  findings/evidence object store, traffic capture.
 - Phase 4: attack graph, attack-path queries, adaptive kill-chain board,
   ATT&CK coverage matrix.
 - Phase 5: PDF/Markdown/JSON reports, audit archive export,
   Prometheus/Grafana/Loki observability dashboards, backup/restore hardening.
 
 High-impact shell commands, approval-gated MCP tools, and approval-requiring
-stages are rejected with `approval_required` until the Phase 3 approval
-workflow is available.
+playbook steps remain fail-closed until an operator grants a matching
+single-use approval; unrelated or replayed approvals are rejected.

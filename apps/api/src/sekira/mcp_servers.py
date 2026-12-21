@@ -23,6 +23,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sekira.approvals import consume_approval, create_approval, load_approval
 from sekira.audit import write_audit_log
 from sekira.auth import AuthContext
 from sekira.config import Settings
@@ -824,6 +825,20 @@ class _SyntheticRule:
         self.protocols = protocols
 
 
+def mcp_approval_scope(
+    *, server: McpServer, tool_name: str, arguments: dict[str, Any]
+) -> dict[str, Any]:
+    """Return the approval scope for one permission-gated MCP tool call."""
+
+    return {
+        "subject_type": "mcp_tool",
+        "subject_id": f"{server.id}:{tool_name}"[:128],
+        "action": "mcp.call_tool",
+        "target": str(server.id),
+        "arguments": {"tool_name": tool_name, "arguments": arguments or {}},
+    }
+
+
 async def _deny_mcp_call(
     db: AsyncSession,
     *,
@@ -834,6 +849,7 @@ async def _deny_mcp_call(
     code: str,
     actor_type: str,
     actor_id: uuid.UUID | str | None,
+    extra_details: dict[str, Any] | None = None,
 ) -> None:
     await write_audit_log(
         db,
@@ -850,11 +866,18 @@ async def _deny_mcp_call(
         },
     )
     await db.commit()
+    details: dict[str, Any] = {
+        "server_id": str(server.id),
+        "tool_name": tool_name,
+        "reason": reason,
+    }
+    if extra_details:
+        details.update(extra_details)
     raise AppError(
         code,
         f"MCP tool call denied: {reason}",
         status_code=403,
-        details={"server_id": str(server.id), "tool_name": tool_name, "reason": reason},
+        details=details,
     )
 
 
@@ -870,8 +893,14 @@ async def call_mcp_tool(
     settings: Settings,
     actor_type: str = "agent",
     actor_id: uuid.UUID | str | None = None,
+    approval_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
-    """Permission- and scope-checked MCP tool invocation."""
+    """Permission- and scope-checked MCP tool invocation.
+
+    Tools marked ``requires_approval`` are denied with ``approval_required``
+    unless the caller supplies an approved, unexpired, single-use approval
+    matching the server, tool name, and arguments; it is consumed on use.
+    """
 
     engagement = await db.get(Engagement, engagement_id)
     if engagement is None:
@@ -918,15 +947,47 @@ async def call_mcp_tool(
             actor_id=actor_id,
         )
     if permission.requires_approval:
-        await _deny_mcp_call(
+        if approval_id is None:
+            scope = mcp_approval_scope(server=server, tool_name=tool_name, arguments=arguments)
+            approval = await create_approval(
+                db,
+                engagement_id=engagement_id,
+                subject_type=scope["subject_type"],
+                subject_id=scope["subject_id"],
+                action=scope["action"],
+                target=scope["target"],
+                arguments=scope["arguments"],
+                rationale=f"MCP tool {tool_name!r} requires operator approval",
+                risk_level="high",
+                ttl_seconds=settings.approval_ttl_seconds,
+                requested_by_actor=str(actor_id) if actor_id is not None else actor_type,
+            )
+            await _deny_mcp_call(
+                db,
+                server=server,
+                engagement_id=engagement_id,
+                tool_name=tool_name,
+                reason="approval_required",
+                code="approval_required",
+                actor_type=actor_type,
+                actor_id=actor_id,
+                extra_details={
+                    "approval_id": str(approval.id),
+                    "approval_status": approval.status,
+                    "expires_at": approval.expires_at.isoformat(),
+                },
+            )
+        assert approval_id is not None
+        scope = mcp_approval_scope(server=server, tool_name=tool_name, arguments=arguments)
+        approval = await load_approval(db, approval_id, engagement_id=engagement_id)
+        await consume_approval(
             db,
-            server=server,
-            engagement_id=engagement_id,
-            tool_name=tool_name,
-            reason="approval_required",
-            code="approval_required",
-            actor_type=actor_type,
-            actor_id=actor_id,
+            approval=approval,
+            subject_type=scope["subject_type"],
+            subject_id=scope["subject_id"],
+            action=scope["action"],
+            target=scope["target"],
+            arguments=scope["arguments"],
         )
     targets = extract_targets_from_arguments(arguments)
     if targets and "network" not in granted:

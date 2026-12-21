@@ -43,6 +43,7 @@ class InlineRunDispatcher:
             gateway=gateway,
             secret_store=secret_store,
             settings=self._settings,
+            object_store=getattr(self._app_state, "object_store", None),
         )
 
     async def close(self) -> None:

@@ -1,13 +1,13 @@
 # Security Architecture
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–2 current; 3–5 planned · **Last verified:** 2026-12-21
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–3 current; 4–5 planned · **Last verified:** 2026-12-21
 
 This document describes the target v1 security architecture. Each section
 labels whether the controls are implemented today or planned for a later phase.
 
 ## Implementation status
 
-Implemented in Phase 0–2:
+Implemented in Phase 0–3:
 
 - Local auth (Argon2id + TOTP + HttpOnly/SameSite cookie), login throttling,
   TOTP replay protection, atomic session refresh/logout, absolute session
@@ -64,12 +64,34 @@ Implemented in Phase 0–2:
   verification endpoints for admin/auditor with a chain-head anchor table that
   detects tail deletion/truncation and simultaneous wipe/missing anchor, hourly
   chain verification/retention report, and 90-day `c2_events` retention.
+- Phase 3 human-in-the-loop approvals: engagement-scoped requests with a
+  SHA-256 fingerprint over subject/action/target/redacted arguments, pending
+  dedupe, TTL bounds (`1..86400s`), single-use consumption, denial reasons,
+  audited decisions, and `approval.requested`/`approval.decided` SSE.
+  High-impact shell executables and `requires_approval` MCP tools still return
+  `403 approval_required` but open a pending approval (`details.approval_id`);
+  retrying with the matching approved `approval_id` consumes it before
+  execution and rejects replays, expiry, or scope mismatches. Deciding a gated
+  playbook step resumes or fails the run in the same transaction.
+- Phase 3 skills/playbooks/findings: immutable skill versions with SHA-256
+  checksums; YAML playbooks parsed with `safe_load` and validated for unique
+  steps, dependency existence, acyclicity, bounded steps, and stage/ATT&CK
+  metadata; approval gates pause runs as `waiting_approval`; findings validate
+  severity/status/CVSS/ATT&CK metadata, require evidence for `confirmed` and a
+  reason for `false_positive`, and redact evidence.
+- Phase 3 artifacts/traffic: production API/worker settings reject the
+  in-memory artifact store; uploads validate plain filenames (no traversal),
+  content types, base64, and configured byte limits; downloads verify SHA-256
+  and are audited. `traffic_records` is monthly range-partitioned and
+  append-only (triggers reject UPDATE/DELETE/TRUNCATE), with redacted
+  headers/previews/metadata, bounded previews, engagement-owned artifact
+  references, and 90-day partition retention maintenance. Chat messages are
+  redacted before persistence/SSE.
 
-Planned for Phase 3–5:
+Planned for Phase 4–5:
 
-- HITL approval workflow, traffic/report redaction pipeline, audit archive
-  export to hash-verified object-store artifacts, observability dashboards,
-  and backup/restore hardening.
+- Report redaction pipeline, audit archive export to hash-verified object-store
+  artifacts, observability dashboards, and backup/restore hardening.
 
 ## Purpose
 
@@ -157,17 +179,26 @@ on every execution path.
 Guard decisions are written to the audit log (`scope.check`) with allow/deny
 reasons and matched rule ids.
 
-## Human-in-the-Loop (Planned — approval workflow Phase 3; risk validation current)
+## Human-in-the-Loop (Current — approval workflow Phase 3; risk validation Phase 1)
 
-- Risk classification: `low`, `medium`, `high`, `critical`. Objectives already
-  validate and store risk levels; planner gates block approval-requiring stages
-  and risk levels in Phase 1.
+- Risk classification: `low`, `medium`, `high`, `critical`. Objectives validate
+  and store risk levels; planner gates block approval-requiring stages and risk
+  levels in Phase 1.
 - `high` and `critical` actions require operator approval. Examples: persistence
   simulation, sensitive data access, dummy exfiltration, and impact simulation.
-- Approval displays the action, target, arguments, agent rationale, impact, and
-  time limit. The decision is recorded in `decided_by` and `reason`.
-- Fully automatic mode still blocks `high` and `critical` actions unless the
-  playbook has been approved by an admin.
+- `sekira.approvals` stores the action, target, redacted arguments, rationale,
+  impact, risk level, fingerprint, and expiry (`SEKIRA_APPROVAL_TTL_SECONDS`).
+  Pending approvals for the same fingerprint are deduplicated. Decisions are
+  engagement-write RBAC, require a reason when denying, record `decided_by` and
+  `reason`, and are audited.
+- Approved records are single-use (`consumed_at`): consumption verifies the
+  fingerprint matches the exact shell command or MCP server/tool/arguments and
+  rejects expired, denied, replayed, or mismatched approvals with
+  `403 approval_required`.
+- Playbook steps with `approval_gate: true` pause the run as `waiting_approval`;
+  an operator decision resumes or fails the run in the same transaction.
+- Fully automatic mode still blocks `high` and `critical` actions unless an
+  approval or admin-approved playbook permits them.
 
 ## C2 / Backdoor Simulator (Current — Phase 2)
 
@@ -188,7 +219,7 @@ the controls below remain binding.
 - The kill switch stops the listener, implant simulator, shell sessions, and
   objective runs.
 
-## Secrets & Data (Current: LLM/MCP refs + redaction; traffic/reports planned)
+## Secrets & Data (Current: LLM/MCP refs, redaction, traffic redaction; report redaction Phase 5)
 
 - LLM API keys are stored in **OpenBao KV v2** under `kv/sekira/llm/`; MCP
   credentials use `kv/sekira/mcp/` refs only, are rejected as plaintext in
@@ -199,8 +230,12 @@ the controls below remain binding.
 - `sekira.redaction` automatically scrubs `Authorization`, `Bearer`/`Basic`,
   `Cookie`, tokens, passwords, `SECRET_KEY`/env key-value pairs, quoted JSON
   secrets, JWTs, provider keys, private keys, URL credentials, and sensitive
-  JSON keys before logs, audit rows, command logs, tool results, and MCP output
-  are stored or streamed. Traffic/report redaction completes in Phase 3/5.
+  JSON keys before logs, audit rows, command logs, tool results, MCP output,
+  chat messages, traffic headers/previews/metadata, and finding evidence are
+  stored or streamed. Report redaction completes in Phase 5.
+- Artifact bytes live in the S3-compatible object store with SHA-256 metadata
+  and verified downloads; database rows keep only metadata. Traffic previews
+  are truncated to `SEKIRA_TRAFFIC_MAX_PREVIEW_CHARS`.
 - Target data is treated as client confidential. Access uses RBAC; retention
   and post-engagement archiving are completed with the later phases.
 
@@ -236,13 +271,15 @@ objective/run cancellation endpoints remain available for narrower stops.
 
 ## Audit Log (Current: verification/retention/redaction; archive export Phase 5)
 
-Current (Phase 0–2):
+Current (Phase 0–3):
 
 - `audit_logs` is append-only with triggers rejecting `UPDATE`/`DELETE`/
   `TRUNCATE`, and a `prev_hash`/`hash` chain. It records auth events, SSE
   connections, engagement/scope/objective/LLM mutations, runs, tool calls,
   shell commands/denials, scope guard decisions, MCP registry/health/calls,
-  C2 lifecycle, and kill-switch actions.
+  C2 lifecycle, kill-switch actions, chat thread/message changes, approval
+  decisions, skill/playbook mutations and runs, finding changes, traffic
+  creation, artifact creation/downloads, and kill-chain transitions.
 - Secret redaction is applied before hashing and insertion.
 - `verify_audit_chain` replays the full chain and compares the tail against
   the singleton `audit_chain_state` anchor, detecting tail deletion/truncation
@@ -255,11 +292,11 @@ Current (Phase 0–2):
   (`SEKIRA_AUDIT_RETENTION_DAYS`) without mutating the immutable chain;
   `c2_events` are pruned after 90 days.
 
-Planned (Phase 3–5):
+Planned (Phase 4–5):
 
 - Audit archive export as hash-verified object-store artifacts.
-- Audit records for kill-chain transitions, approvals, artifact access, report
-  generation, and graph/finding changes arrive with those features.
+- Audit records for report generation and graph changes arrive with those
+  features.
 
 ## Budget & Rate Limit (Current Phase 1 budgets; additional limits planned)
 

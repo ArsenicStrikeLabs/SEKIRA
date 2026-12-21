@@ -1,6 +1,17 @@
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { Activity, Play, Plus, RadioTower, ShieldAlert, Square, Terminal } from "lucide-react";
+import {
+  Activity,
+  BookOpen,
+  Globe,
+  MessageSquare,
+  Play,
+  Plus,
+  RadioTower,
+  ShieldAlert,
+  Square,
+  Terminal,
+} from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { AppShell } from "@/components/app-shell";
@@ -334,6 +345,24 @@ export function EngagementDetailPage() {
               <Link to="/engagements/$engagementId/terminal" params={{ engagementId }}>
                 <Terminal className="size-4" aria-hidden="true" />
                 Terminal
+              </Link>
+            </Button>
+            <Button asChild size="sm" variant="outline">
+              <Link to="/engagements/$engagementId/chat" params={{ engagementId }}>
+                <MessageSquare className="size-4" aria-hidden="true" />
+                Chat &amp; Findings
+              </Link>
+            </Button>
+            <Button asChild size="sm" variant="outline">
+              <Link to="/engagements/$engagementId/runs" params={{ engagementId }}>
+                <BookOpen className="size-4" aria-hidden="true" />
+                Runs &amp; Playbooks
+              </Link>
+            </Button>
+            <Button asChild size="sm" variant="outline">
+              <Link to="/engagements/$engagementId/traffic" params={{ engagementId }}>
+                <Globe className="size-4" aria-hidden="true" />
+                Traffic &amp; Evidence
               </Link>
             </Button>
             {canWrite && engagement.data?.kill_switched_at ? (
