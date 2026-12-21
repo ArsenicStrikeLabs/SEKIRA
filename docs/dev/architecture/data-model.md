@@ -1,14 +1,14 @@
 # PostgreSQL Data Model
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–3 current; 4–5 planned · **Last verified:** 2026-12-21
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–4 current; 5 planned · **Last verified:** 2026-12-21
 
 PostgreSQL 16 is the only source of truth. Redis 7 is only the ARQ queue and
 cache. The S3-compatible object store stores artifacts. OpenBao stores secrets.
 
 This document covers the target v1 schema. Sections marked **(Current)** exist
-in migrations `0001`–`0008`; sections marked **(Planned)** describe tables that
-arrive in Phase 4–5. Columns shown for planned tables are design targets, not
-yet in the database.
+in migrations `0001`–`0009`; sections marked **(Planned)** describe tables that
+arrive in Phase 5. Columns shown for planned tables are design targets, not yet
+in the database.
 
 ## Schema Principles
 
@@ -63,15 +63,16 @@ objectives(id, engagement_id, company_id, finding_id, c2_session_id,
 `discovery`, `lateral_movement`, `collection`, `command_and_control`,
 `exfiltration`, `impact`.
 
-## Kill Chain & ATT&CK (Current + Planned)
+## Kill Chain & ATT&CK (Current — Phase 4)
 
-`attack_techniques` is **(Current)** and seeded from the bundled ATT&CK catalog.
-`killchain_events` is **(Planned — Phase 4)** for full adaptive transition
-tracking.
+`attack_techniques` is seeded from the bundled ATT&CK catalog.
+`killchain_events` persists every objective stage transition; `stage` equals
+`to_stage` and is indexed for per-stage coverage queries. `sekira_app` has
+`SELECT, INSERT` only on `killchain_events`.
 
 ```sql
 attack_techniques(id, tactic, technique, name, parent_id, url)
-killchain_events(id, engagement_id, run_id, objective_id, stage,
+killchain_events(id UUID, engagement_id, run_id, objective_id, stage,
                  from_stage, to_stage, tactic, technique, status,
                  evidence JSONB, created_at)
 ```
@@ -177,25 +178,36 @@ and `write_artifact`, and `config` only holds non-secret values plus
 `audit_logs`; `c2_events` has 90-day retention while `audit_logs` stays
 append-only.
 
-## Graph (Planned — Phase 4)
+## Graph (Current — Phase 4)
 
 ```sql
-graph_nodes(id, engagement_id, company_id, kind, label, properties JSONB,
+graph_nodes(id UUID, engagement_id, company_id, kind, label, properties JSONB,
             confidence, source, evidence_artifact_id,
             first_seen, last_seen)
-graph_edges(id, engagement_id, src_node_id, dst_node_id, kind,
+graph_edges(id UUID, engagement_id, src_node_id, dst_node_id, kind,
             properties JSONB, confidence, source, evidence_artifact_id,
             first_seen, last_seen)
-graph_snapshots(id, engagement_id, created_at, reason, stats JSONB)
+graph_snapshots(id UUID, engagement_id, reason, stats JSONB, data JSONB,
+                created_by, created_at)
 ```
 
-`properties` contains `killchain_stage` and `attack_technique`. Required
-indexes:
+`properties` contains the natural node identity under `key` plus optional
+`killchain_stage`, `attack_tactic`, and `attack_technique`. A unique expression
+index on `(engagement_id, kind, (properties->>'key'))` makes node upserts
+idempotent; edges are unique on `(engagement_id, src_node_id, dst_node_id,
+kind)`. `graph_snapshots.data` stores the serialized nodes/edges payload so
+diffs remain stable after later graph mutations. `graph_nodes` and `graph_edges`
+are mutable for `sekira_app`; `graph_snapshots` is `SELECT, INSERT` only.
+
+Required indexes:
 
 ```sql
+CREATE UNIQUE INDEX uq_graph_nodes_natural_key
+  ON graph_nodes (engagement_id, kind, (properties->>'key'))
+  WHERE properties ? 'key';
 CREATE INDEX idx_graph_edges_src ON graph_edges(engagement_id, src_node_id);
 CREATE INDEX idx_graph_edges_dst ON graph_edges(engagement_id, dst_node_id);
-CREATE INDEX idx_graph_nodes_kind ON graph_nodes(engagement_id, kind);
+CREATE INDEX ix_graph_nodes_engagement_kind ON graph_nodes(engagement_id, kind);
 ```
 
 Details are in [`../design/attack-graph.md`](../design/attack-graph.md).
@@ -269,7 +281,7 @@ metrics_daily(id, day, engagement_id, company_id, profile_id, model,
 
 ## Key Queries
 
-### Attack Path (Planned — Phase 4)
+### Attack Path (Current — Phase 4)
 
 ```sql
 WITH RECURSIVE paths AS (
@@ -317,7 +329,7 @@ WHERE c.engagement_id = :engagement_id
 GROUP BY c.id, c.name;
 ```
 
-### ATT&CK Coverage (Current, catalog-based; full kill-chain event breakdown planned Phase 4)
+### ATT&CK Coverage (Current — Phase 4)
 
 ```sql
 SELECT at.tactic, at.technique, at.name,
@@ -368,7 +380,7 @@ Current (Phase 3):
 - `artifacts`: metadata rows are immutable; object-store bytes are verified by
   SHA-256 on download and object-store failures return `503`.
 
-Planned (Phase 4–5):
+Planned (Phase 5):
 
 - `events`: JSONL archive to the S3-compatible object store.
 - Daily `pg_dump` and WAL archiving.

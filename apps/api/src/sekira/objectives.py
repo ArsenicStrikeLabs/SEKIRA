@@ -31,6 +31,7 @@ from sekira.engagement_gates import (
 )
 from sekira.errors import AppError
 from sekira.events.service import publish_event
+from sekira.graph import sync_objective_node
 from sekira.llm_runtime import RunBudget
 from sekira.logs import write_log
 from sekira.models import (
@@ -275,6 +276,7 @@ async def create_objective(
     )
     db.add(objective)
     await db.flush()
+    await sync_objective_node(db, objective)
     await publish_objective_updated(db, objective, progress=0.0)
     return objective
 
@@ -356,6 +358,7 @@ async def update_objective(
         objective.company_id = company_id
     objective.updated_at = datetime.now(UTC)
     await db.flush()
+    await sync_objective_node(db, objective)
     await publish_objective_updated(db, objective, progress=0.0)
     return objective
 

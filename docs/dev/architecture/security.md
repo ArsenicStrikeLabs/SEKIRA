@@ -1,13 +1,13 @@
 # Security Architecture
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–3 current; 4–5 planned · **Last verified:** 2026-12-21
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–4 current; 5 planned · **Last verified:** 2026-12-21
 
 This document describes the target v1 security architecture. Each section
 labels whether the controls are implemented today or planned for a later phase.
 
 ## Implementation status
 
-Implemented in Phase 0–3:
+Implemented in Phase 0–4:
 
 - Local auth (Argon2id + TOTP + HttpOnly/SameSite cookie), login throttling,
   TOTP replay protection, atomic session refresh/logout, absolute session
@@ -98,8 +98,15 @@ Implemented in Phase 0–3:
   run/tool/C2/finding references, and 90-day partition retention maintenance.
   Chat titles/messages are redacted, public message posts are limited to user
   roles, and tool-call references are validated against the engagement.
+- Phase 4 graph/kill-chain: graph/node/edge writes require engagement write RBAC
+  and audit rows; node properties are redacted, JSON-size bounded, and
+  stage/technique validated; graph targets are scope-checked at write time and
+  through agent tool middleware; snapshots/events are append-only for the
+  runtime role; attack paths are bounded/cycle-free; critical kill-chain
+  transitions (`persistence`, `exfiltration`, `impact`) require a matching,
+  single-use approval bound to the exact objective/from/to/technique scope.
 
-Planned for Phase 4–5:
+Planned for Phase 5:
 
 - Report redaction pipeline, audit archive export to hash-verified object-store
   artifacts, observability dashboards, and backup/restore hardening.
@@ -282,7 +289,7 @@ objective/run cancellation endpoints remain available for narrower stops.
 
 ## Audit Log (Current: verification/retention/redaction; archive export Phase 5)
 
-Current (Phase 0–3):
+Current (Phase 0–4):
 
 - `audit_logs` is append-only with triggers rejecting `UPDATE`/`DELETE`/
   `TRUNCATE`, and a `prev_hash`/`hash` chain. It records auth events, SSE
@@ -303,11 +310,11 @@ Current (Phase 0–3):
   (`SEKIRA_AUDIT_RETENTION_DAYS`) without mutating the immutable chain;
   `c2_events` are pruned after 90 days.
 
-Planned (Phase 4–5):
+Planned (Phase 5):
 
 - Audit archive export as hash-verified object-store artifacts.
-- Audit records for report generation and graph changes arrive with those
-  features.
+- Audit records for report generation arrive with that feature.
+- Graph writes and kill-chain transitions already write audit rows (Phase 4).
 
 ## Budget & Rate Limit (Current Phase 1 budgets; additional limits planned)
 

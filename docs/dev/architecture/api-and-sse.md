@@ -1,10 +1,10 @@
 # SPA, SSE & API Contract
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–3 current; 4–5 planned · **Last verified:** 2026-12-21
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–4 current; 5 planned · **Last verified:** 2026-12-21
 
-This document is the contract for the implemented API/SSE/SPA (Phase 0–3) and a
-separate list of endpoints reserved for future phases. Endpoints in the
-**Planned** sections are not registered in the current API.
+This document is the contract for the implemented API/SSE/SPA (Phase 0–4) and a
+separate list of endpoints reserved for Phase 5. Endpoints in the **Planned**
+sections are not registered in the current API.
 
 ## SPA Pattern (Current)
 
@@ -24,6 +24,7 @@ separate list of endpoints reserved for future phases. Endpoints in the
   `/engagements/$engagementId`, `/engagements/$engagementId/sessions`,
   `/engagements/$engagementId/terminal`, `/engagements/$engagementId/chat`,
   `/engagements/$engagementId/runs`, `/engagements/$engagementId/traffic`,
+  `/engagements/$engagementId/killchain`, `/engagements/$engagementId/graph`,
   `/skills`, `/playbooks`, `/settings/llm`, `/settings/mcp`, plus the not-found
   page. The full target route map is in
   [`../design/features-and-modules.md`](../design/features-and-modules.md#9-spa-page-map).
@@ -58,7 +59,7 @@ The heartbeat is a comment every 15 seconds: `: ping\n\n`.
 
 All event names below are defined in the shared `EventType` vocabulary and have
 Pydantic payload schemas. The **Emitted now** column shows which events the
-current Phase 0–3 code actually publishes; the others are reserved for the
+current Phase 0–4 code actually publishes; the others are reserved for the
 phase that introduces their feature.
 
 | Event | Summary data | Emitted now |
@@ -73,8 +74,8 @@ phase that introduces their feature.
 | `c2.session.updated` | `c2_session_id`, `status`, `last_checkin_at` | Yes (Phase 2) |
 | `log` | `level`, `source`, `message`, `attrs` | Yes (Phase 1) |
 | `traffic.record` | `traffic_id`, request/response summary | Yes (Phase 3) |
-| `graph.updated` | `node_ids`, `edge_ids`, `stage`, `technique` | Planned (Phase 4) |
-| `killchain.updated` | `objective_id`, `from_stage`, `to_stage`, `tactic`, `technique` | Yes (Phase 3 `killchain.transition` tool) |
+| `graph.updated` | `node_ids`, `edge_ids`, `stage`, `technique` | Yes (Phase 4) |
+| `killchain.updated` | `objective_id`, `from_stage`, `to_stage`, `tactic`, `technique` | Yes (Phase 3 tool, Phase 4 kill-chain events) |
 | `objective.updated` | `objective_id`, `status`, `progress` | Yes (Phase 1; progress tool in Phase 3) |
 | `finding.updated` | `finding_id`, `status`, `severity` | Yes (Phase 3) |
 | `stats.updated` | summary metrics that changed | Yes (Phase 1) |
@@ -123,7 +124,7 @@ Prefix `/api/v1`. Consistent error format:
 OpenAPI/Swagger is served at `/api/v1/docs` and `/api/v1/openapi.json` only when
 `SEKIRA_ENV` is not `production`.
 
-### Implemented endpoints (Phase 0–3)
+### Implemented endpoints (Phase 0–4)
 
 #### Health, Auth & Me
 
@@ -273,19 +274,27 @@ for high-impact commands; denied high-impact/MCP approval-required calls return
 `details.approval_id` for the operator queue. Artifact downloads are audited
 and set `Cache-Control: no-store`.
 
+#### Phase 4: Graph, Kill Chain & ATT&CK
+
+- `GET /engagements/{id}/graph?kind=&source=&min_confidence=&stage=&technique=&company_id=`
+- `GET /engagements/{id}/graph/paths?start=&objective=&max_depth=&limit=`
+- `POST /engagements/{id}/graph/nodes` (scope-validated; idempotent natural key)
+- `POST /engagements/{id}/graph/edges`
+- `GET /engagements/{id}/graph/snapshots`
+- `POST /engagements/{id}/graph/snapshots`
+- `GET /engagements/{id}/graph/snapshots/{snap}/diff?against=`
+- `GET /engagements/{id}/killchain/events?objective_id=&status=&limit=`
+- `GET /engagements/{id}/attack-matrix`
+
+The existing `GET /engagements/{id}/killchain` stage list now also returns
+per-stage event counts, status breakdowns, and the latest event timestamp. Graph
+node/edge writes require engagement write RBAC and audit rows; reads require
+engagement read RBAC. Graph paths are cycle-free and end at `objective` nodes.
+
 ### Planned endpoints (not implemented yet)
 
 These endpoints are reserved by the target design; the phase is shown for each
 group.
-
-#### Graph (Phase 4)
-
-- `GET /engagements/{id}/graph`
-- `GET /engagements/{id}/graph/paths?start=&objective=&max_depth=`
-- `POST /engagements/{id}/graph/nodes`
-- `POST /engagements/{id}/graph/edges`
-- `POST /engagements/{id}/graph/snapshots`
-- `GET /engagements/{id}/graph/snapshots/{snap}/diff`
 
 #### Reports (Phase 5)
 
@@ -326,19 +335,21 @@ approval-gated actions):
 - `artifact.store` — store bounded base64 evidence in the artifact store
 - `traffic.record` — append a redacted traffic record
 - `approval.request` — open a human-in-the-loop approval request
-- `killchain.transition` — validated objective stage transition
+- `killchain.transition` — validated objective stage transition persisted to
+  `killchain_events`; critical stages require a matching approved `approval_id`
 - `objective.update_progress` — report objective progress/status
+
+Phase 4 tools (same middleware, audit, and redaction; graph targets are also
+scope-validated by the runtime middleware):
+
+- `attack.map_technique` — validate stage/technique and return canonical tactic
+- `graph.upsert_node` — idempotent node upsert with stage/technique metadata
+- `graph.upsert_edge` — idempotent directed edge upsert
+- `graph.find_paths` — cycle-free scored attack paths
 
 Every tool call produces a `tool_calls` row and SSE `tool.call`/`tool.result`
 events; tool arguments are validated with strict Pydantic models and outputs
 are treated as untrusted observations.
-
-### Planned tools (Phase 4)
-
-- `attack.map_technique`
-- `graph.upsert_node`
-- `graph.upsert_edge`
-- `graph.find_paths`
 
 Long tool output is truncated and can be stored in the S3-compatible object
 store as an artifact via `artifact.store`.

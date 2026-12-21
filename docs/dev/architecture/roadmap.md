@@ -6,8 +6,8 @@ The order is arranged so the security, data, and kill-chain foundations are
 completed before risky automated execution. The stack follows
 [tech-stack.md](tech-stack.md) without alternatives.
 
-Phase 0, Phase 1, Phase 2, and Phase 3 are **implemented**. Phases 4–5 are
-**planned** and not available in the current codebase.
+Phase 0, Phase 1, Phase 2, Phase 3, and Phase 4 are **implemented**. Phase 5
+is **planned** and not available in the current codebase.
 
 ## Phase 0 — Foundations (1–2 weeks) — implemented
 
@@ -76,13 +76,23 @@ Deviations: [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md).
   deployment-side per ADR 0003; the authenticated ingestion API/tool, redaction,
   retention maintenance, and SPA viewer are implemented.
 
-## Phase 4 — Graph, Kill Chain & ATT&CK (2 weeks) — planned
+## Phase 4 — Graph, Kill Chain & ATT&CK (2 weeks) — implemented
 
-- Node/edge graph with stage and technique.
-- Recursive CTE attack paths, snapshots, and diffs.
-- React Flow + dagre viewer with filters and path highlighting.
-- Adaptive kill-chain board and ATT&CK coverage matrix.
-- Objective-driven backward planning and forward execution.
+Implementation and audit evidence:
+[../implementation/phase-4-graph-killchain-attack.md](../implementation/phase-4-graph-killchain-attack.md).
+Deviations: [ADR 0004](../adr/0004-phase-4-graph-killchain-deviations.md).
+
+- Relational node/edge graph with stage/technique metadata, confidence,
+  provenance, evidence links, idempotent upserts, and `graph.updated` SSE.
+- Recursive CTE attack paths with cycle-free traversal, confidence/weight
+  scoring, depth/path limits, graph snapshots, and snapshot diffs.
+- React Flow 12 + dagre viewer with kind/source/confidence/stage/technique
+  filters, path highlighting, node detail, and snapshot diffs.
+- Adaptive kill-chain board with persisted `killchain_events`, critical-stage
+  approval gating, event history, and a catalog-wide ATT&CK coverage matrix.
+- Objective-driven backward planning and forward execution remain the existing
+  planner–executor flow; objectives, findings, C2 sessions, and shells now
+  populate graph nodes/edges automatically and agent tools can extend the graph.
 
 ## Phase 5 — Report & Hardening (2 weeks) — planned
 

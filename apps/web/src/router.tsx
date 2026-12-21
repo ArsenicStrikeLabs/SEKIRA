@@ -15,6 +15,8 @@ import { ChatPage } from "@/pages/chat-page";
 import { DashboardPage } from "@/pages/dashboard-page";
 import { EngagementDetailPage } from "@/pages/engagement-detail-page";
 import { EngagementsPage } from "@/pages/engagements-page";
+import { GraphPage } from "@/pages/graph-page";
+import { KillchainPage } from "@/pages/killchain-page";
 import { LLMSettingsPage } from "@/pages/llm-settings-page";
 import { LoginPage } from "@/pages/login-page";
 import { McpSettingsPage } from "@/pages/mcp-settings-page";
@@ -139,6 +141,24 @@ const chatRoute = createRoute({
   component: ChatPage,
 });
 
+const graphRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/engagements/$engagementId/graph",
+  beforeLoad: async ({ context }) => {
+    await requireSession(context);
+  },
+  component: GraphPage,
+});
+
+const killchainRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/engagements/$engagementId/killchain",
+  beforeLoad: async ({ context }) => {
+    await requireSession(context);
+  },
+  component: KillchainPage,
+});
+
 const trafficRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/engagements/$engagementId/traffic",
@@ -187,6 +207,8 @@ const routeTree = rootRoute.addChildren([
   skillsRoute,
   playbooksRoute,
   chatRoute,
+  graphRoute,
+  killchainRoute,
   trafficRoute,
   runsRoute,
   sessionsRoute,

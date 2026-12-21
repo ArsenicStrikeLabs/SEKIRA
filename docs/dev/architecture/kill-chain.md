@@ -1,22 +1,22 @@
 # Adaptive Kill Chain, ATT&CK, and Objective-Driven Execution
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–3 current; 4 planned · **Last verified:** 2026-12-21
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–4 current; 5 planned · **Last verified:** 2026-12-21
 
 SEKIRA = **Synthetic Entity for Kill-chain Reasoning & Attack**. SEKIRA's
 operating model is not a linear command list. The operator sets the end goal,
 then the agent composes an adaptive chain of steps with reference to the MITRE
 ATT&CK Matrix.
 
-**Implemented today (Phase 0–3):** the 14 canonical stages and their
+**Implemented today (Phase 0–4):** the 14 canonical stages and their
 stage→tactic mapping, the bundled ATT&CK catalog, objective validation
 (stage/tactic/technique, risk, success criteria, constraints), a validated
 backward plan plus forward execution with read-only and policy-guarded
 shell/MCP/C2 tools, terminal and C2 objective intake, the kill switch, agent
 chat threads/messages with approvals, validated skills/playbooks with approval
-gates, findings with ATT&CK metadata, and the `killchain.transition` tool
-emitting `killchain.updated`. Adaptive transition state, `killchain_events`
-persistence, graph integration, and report generation are planned for later
-phases as labelled below.
+gates, findings with ATT&CK metadata, persisted `killchain_events`, critical
+stage approval gating, the attack graph with attack paths/snapshots/diffs, the
+catalog-wide ATT&CK coverage matrix, and the `killchain.transition` tool
+emitting `killchain.updated`. Report generation remains planned for Phase 5.
 
 ## 1. Kill Chain Stages (Current)
 
@@ -44,32 +44,34 @@ Each stage defines entry evidence (`entry_evidence`), success criteria
 `exfiltration` stages only run in isolated labs with dummy data and explicit
 approval.
 
-## 2. Adaptive, Not Linear (Planned — Phase 4)
+## 2. Adaptive, Not Linear (Current — Phase 4)
 
-> Current Phase 1 planner produces a validated backward plan toward the
-> objective target stage; the adaptive transition state machine and
-> `killchain_events` persistence below are planned.
-
-The agent uses a state machine whose transitions can:
+`killchain_events` persists each objective transition with from/to stage,
+tactic, technique, status, run/objective references, and redacted evidence.
+The event history makes the following shapes observable even though the
+planner still proposes the route:
 
 - **Skip**: the stage is irrelevant to the objective, e.g., an objective that
   stops at `execution`.
 - **Loop**: return to `discovery` after finding a new host.
-- **Branch**: two parallel access paths toward the same objective.
+- **Branch**: two parallel access paths toward the same objective, represented
+  as separate graph paths.
 - **Replan**: switch techniques when evidence fails or approval is denied.
 - **Rollback**: cancel a simulation step that is no longer relevant.
 
 Transition rules:
 
-1. A transition is valid only if the destination stage's `entry_evidence` is
-   satisfied.
+1. The destination stage and optional technique must validate against the
+   canonical stage→tactic mapping and bundled ATT&CK catalog.
 2. Every transition writes `killchain_events` and an SSE event
-   `killchain.updated`.
-3. The agent cannot jump to a high-impact stage without approval.
-4. The scope guard validates the target at every step, including steps proposed
-   by the planner.
+   `killchain.updated`; the objective graph node is refreshed in the same
+   transaction.
+3. `persistence`, `exfiltration`, and `impact` require an approved, unexpired,
+   single-use approval bound to the exact objective/from/to/technique scope.
+4. The scope guard validates graph targets and execution targets at every step,
+   including steps proposed by the planner.
 
-## 3. Objective as the Final Step (Current + Planned)
+## 3. Objective as the Final Step (Current)
 
 The operator provides an objective as the outcome to prove, not as a command
 list. Objectives can be created through the API/SPA objective page or from a
@@ -103,11 +105,12 @@ risk_level: high
 
 ### Objective-Driven Flow
 
-> Phases 1–3 implement objective intake via the API/SPA and C2 sessions,
+> Phases 1–4 implement objective intake via the API/SPA and C2 sessions,
 > backward planning, forward execution with read-only and policy-guarded tools,
-> chat/approval/finding/playbook surfaces, and terminal-state closure. Task-graph
-> UI, adaptive replanning, and report generation shown below are planned for
-> Phases 4–5.
+> chat/approval/finding/playbook surfaces, graph nodes/paths, and
+> terminal-state closure. Report generation shown below remains planned for
+> Phase 5; replanning is driven by the planner/executor and recorded as
+> kill-chain events rather than a separate autonomous scheduler.
 
 1. **Intake** — the operator writes the objective via agent chat, terminal, the
    objective page, or a simulated C2/backdoor session.
@@ -170,11 +173,13 @@ Objectives can be scoped to:
   lab. No implant is planted on production systems.
 - All sessions are stopped by the engagement kill switch.
 
-## 5. ATT&CK Mapping (Current catalog/objectives; full action mapping planned)
+## 5. ATT&CK Mapping (Current — Phase 4)
 
-Phase 1 validates objective tactic/technique IDs against the bundled
-`attack_techniques` catalog. The full mapping across actions/findings/playbooks/
-graph nodes and UI matrix arrives with later phases.
+Objectives, findings, playbook steps, kill-chain events, and graph nodes carry
+validated ATT&CK tactic/technique metadata. `GET /engagements/{id}/attack-matrix`
+returns every bundled technique with objective, finding, planned, running,
+succeeded, failed, blocked, skipped, and not-tested counts for the operator
+matrix.
 
 Every action, finding, playbook step, and graph node carries ATT&CK metadata:
 
@@ -197,12 +202,12 @@ Rules:
   tested, succeeded, failed, and not yet tested.
 - Reports include detection opportunities for the blue team.
 
-## 6. Data Integration (Current `attack_techniques`; additional tables planned)
+## 6. Data Integration (Current — Phase 4)
 
-`attack_techniques`, `c2_sessions`/`c2_events` (Phase 2), and
-`agent_threads`/`agent_chat_messages`/findings/playbooks (Phase 3) exist in the
-current schema. `killchain_events` remains planned for Phase 4 (see
-[`data-model.md`](data-model.md)).
+`attack_techniques`, `c2_sessions`/`c2_events` (Phase 2),
+`agent_threads`/`agent_chat_messages`/findings/playbooks (Phase 3), and
+`graph_nodes`/`graph_edges`/`graph_snapshots`/`killchain_events` (Phase 4) exist
+in the current schema (see [`data-model.md`](data-model.md)).
 
 Additional tables:
 
@@ -210,6 +215,13 @@ Additional tables:
 killchain_events(id, engagement_id, run_id, objective_id, stage,
                  from_stage, to_stage, tactic, technique, status,
                  evidence JSONB, created_at)
+graph_nodes(id, engagement_id, company_id, kind, label, properties JSONB,
+            confidence, source, evidence_artifact_id, first_seen, last_seen)
+graph_edges(id, engagement_id, src_node_id, dst_node_id, kind,
+            properties JSONB, confidence, source, evidence_artifact_id,
+            first_seen, last_seen)
+graph_snapshots(id, engagement_id, reason, stats JSONB, data JSONB,
+                created_by, created_at)
 attack_techniques(id, tactic, technique, name, parent_id, url)
 c2_sessions(id, engagement_id, target_asset_id, protocol, status,
             last_checkin_at, metadata JSONB)
@@ -229,11 +241,11 @@ Additional fields on existing tables:
   `graph_nodes.properties.attack_technique`.
 - `graph_edges.properties.killchain_stage`.
 
-## 7. C2 and Impact-Specific Guardrails (Current — Phase 2–3)
+## 7. C2 and Impact-Specific Guardrails (Current — Phase 2–4)
 
-Implemented in `sekira.c2`, scope guard, kill switch, and Phase 3 approvals;
-high-impact/critical actions remain fail-closed until a matching single-use
-approval is granted.
+Implemented in `sekira.c2`, scope guard, kill switch, and the approval
+workflow; high-impact/critical actions and critical kill-chain transitions
+remain fail-closed until a matching single-use approval is granted.
 
 - The C2 simulator only runs on the engagement sandbox network.
 - C2 egress is limited to lab endpoints recorded in scope.
@@ -242,15 +254,19 @@ approval is granted.
 - Impact simulation uses dummy targets, not production services.
 - Actions `persistence`, `exfiltration`, and `impact` require `critical`
   approval and are recorded in the audit log.
+- `killchain.transition` transitions into `persistence`, `exfiltration`, or
+  `impact` require a matching single-use approval and their events are recorded.
 - The kill switch stops the listener, implant simulator, shell sessions, and
   objective runs in sequence.
 
-## 8. Simulation Output (Findings Current — Phase 3; Graph/Reports Planned — Phase 4–5)
+## 8. Simulation Output (Findings/Graph Current — Phase 3–4; Reports Planned — Phase 5)
 
-- **Findings** (current Phase 3) linked to objectives, target assets, and
-  evidence artifacts with ATT&CK/kill-chain metadata.
-- **Attack Graph** with nodes/edges containing stage and technique (Phase 4).
-- **Attack Path** from entry point to objective node (Phase 4).
-- **ATT&CK coverage matrix** per engagement (Phase 4).
+- **Findings** linked to objectives, target assets, graph nodes, and evidence
+  artifacts with ATT&CK/kill-chain metadata.
+- **Attack Graph** with nodes/edges containing stage, technique, confidence,
+  provenance, and optional evidence links.
+- **Attack Paths** from entry point to objective node, scored and highlighted in
+  the SPA.
+- **ATT&CK coverage matrix** per engagement across the bundled catalog.
 - **Reports** in Markdown, PDF, and JSON with an executive summary, path,
   techniques, detection opportunities, and recommendations (Phase 5).

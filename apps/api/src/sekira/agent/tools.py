@@ -18,7 +18,6 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sekira_core.catalog import load_attack_catalog
-from sekira_core.events import EventType
 from sekira_core.killchain import definition_for_stage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,15 +29,15 @@ from sekira.artifacts import (
     create_artifact,
     decode_artifact_content,
 )
-from sekira.audit import write_audit_log
 from sekira.c2 import load_c2_session
 from sekira.engagement_gates import (
     engagement_for_activity,
     ensure_engagement_ready_for_execution,
 )
 from sekira.errors import AppError
-from sekira.events.service import publish_event
 from sekira.findings import create_finding, load_finding, update_finding
+from sekira.graph import find_paths, upsert_edge, upsert_node
+from sekira.killchain import transition_objective
 from sekira.mcp_servers import call_mcp_tool, list_mcp_tools
 from sekira.models import (
     AgentRun,
@@ -231,6 +230,7 @@ class KillchainTransitionArgs(BaseModel):
     to_stage: str = Field(min_length=1, max_length=64)
     attack_technique: str | None = Field(default=None, max_length=32)
     reason: str | None = Field(default=None, max_length=2000)
+    approval_id: uuid.UUID | None = None
 
 
 class ObjectiveProgressArgs(BaseModel):
@@ -238,6 +238,44 @@ class ObjectiveProgressArgs(BaseModel):
 
     progress: float = Field(ge=0.0, le=1.0)
     status: str | None = Field(default=None, max_length=32)
+
+
+class AttackMapTechniqueArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stage: str = Field(min_length=1, max_length=64)
+    attack_technique: str | None = Field(default=None, max_length=32)
+
+
+class GraphUpsertNodeArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str = Field(min_length=1, max_length=32)
+    label: str | None = Field(default=None, max_length=200)
+    properties: dict[str, Any] = Field(default_factory=dict)
+    confidence: float = Field(default=1.0, ge=0, le=1)
+    company_id: uuid.UUID | None = None
+    evidence_artifact_id: uuid.UUID | None = None
+
+
+class GraphUpsertEdgeArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    src_node_id: uuid.UUID
+    dst_node_id: uuid.UUID
+    kind: str = Field(min_length=1, max_length=32)
+    properties: dict[str, Any] = Field(default_factory=dict)
+    confidence: float = Field(default=1.0, ge=0, le=1)
+    evidence_artifact_id: uuid.UUID | None = None
+
+
+class GraphFindPathsArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_node_id: uuid.UUID | None = None
+    objective_node_id: uuid.UUID | None = None
+    max_depth: int = Field(default=10, ge=1, le=20)
+    limit: int = Field(default=20, ge=1, le=100)
 
 
 @dataclass(frozen=True, slots=True)
@@ -776,53 +814,104 @@ async def _killchain_transition(
     db: AsyncSession, context: ToolContext, args: KillchainTransitionArgs
 ) -> dict[str, Any]:
     objective = context.objective
-    stage, tactic, technique = validate_stage_and_tactic(args.to_stage, None, args.attack_technique)
     previous_stage = objective.target_stage
-    previous_tactic = objective.attack_tactic
-    previous_technique = objective.attack_technique
-    objective.target_stage = stage
-    objective.attack_tactic = tactic
-    objective.attack_technique = technique
-    await db.flush()
-    await publish_event(
+    event = await transition_objective(
         db,
-        EventType.KILLCHAIN_UPDATED,
-        {
-            "objective_id": str(objective.id),
-            "from_stage": previous_stage.value,
-            "to_stage": stage.value,
-            "tactic": tactic,
-            "technique": technique or "",
-        },
-        engagement_id=objective.engagement_id,
+        objective=objective,
+        to_stage=args.to_stage,
+        attack_technique=args.attack_technique,
         run_id=context.run_id,
-    )
-    await write_audit_log(
-        db,
-        action="killchain.transition",
+        reason=args.reason,
+        approval_id=args.approval_id,
+        settings=context.settings,
         actor_type="agent",
         actor_id=str(context.run_id),
-        engagement_id=objective.engagement_id,
-        subject_type="objective",
-        subject_id=str(objective.id),
-        attrs={
-            "from_stage": previous_stage.value,
-            "to_stage": stage.value,
-            "from_tactic": previous_tactic,
-            "to_tactic": tactic,
-            "from_technique": previous_technique,
-            "to_technique": technique,
-            "reason": args.reason,
-        },
     )
     return {
         "objective_id": str(objective.id),
+        "killchain_event_id": str(event.id),
         "from_stage": previous_stage.value,
-        "to_stage": stage.value,
-        "tactic": tactic,
-        "technique": technique,
+        "to_stage": objective.target_stage.value,
+        "tactic": objective.attack_tactic,
+        "technique": objective.attack_technique,
+        "status": event.status,
         "untrusted": False,
     }
+
+
+async def _attack_map_technique(
+    _db: AsyncSession, _context: ToolContext, args: AttackMapTechniqueArgs
+) -> dict[str, Any]:
+    stage, tactic, technique = validate_stage_and_tactic(args.stage, None, args.attack_technique)
+    definition = definition_for_stage(stage)
+    return {
+        "stage": stage.value,
+        "tactic": tactic,
+        "technique": technique,
+        "tactic_name": definition.tactic_name,
+        "simulation_focus": definition.simulation_focus,
+        "requires_critical_approval": definition.requires_critical_approval,
+        "untrusted": False,
+    }
+
+
+async def _graph_upsert_node(
+    db: AsyncSession, context: ToolContext, args: GraphUpsertNodeArgs
+) -> dict[str, Any]:
+    node = await upsert_node(
+        db,
+        engagement_id=context.engagement_id,
+        kind=args.kind,
+        label=args.label,
+        properties=args.properties,
+        confidence=args.confidence,
+        source="agent",
+        company_id=args.company_id,
+        evidence_artifact_id=args.evidence_artifact_id,
+    )
+    return {
+        "node_id": str(node.id),
+        "kind": node.kind,
+        "key": (node.properties or {}).get("key"),
+        "untrusted": False,
+    }
+
+
+async def _graph_upsert_edge(
+    db: AsyncSession, context: ToolContext, args: GraphUpsertEdgeArgs
+) -> dict[str, Any]:
+    edge = await upsert_edge(
+        db,
+        engagement_id=context.engagement_id,
+        src_node_id=args.src_node_id,
+        dst_node_id=args.dst_node_id,
+        kind=args.kind,
+        properties=args.properties,
+        confidence=args.confidence,
+        source="agent",
+        evidence_artifact_id=args.evidence_artifact_id,
+    )
+    return {
+        "edge_id": str(edge.id),
+        "kind": edge.kind,
+        "src_node_id": str(edge.src_node_id),
+        "dst_node_id": str(edge.dst_node_id),
+        "untrusted": False,
+    }
+
+
+async def _graph_find_paths(
+    db: AsyncSession, context: ToolContext, args: GraphFindPathsArgs
+) -> dict[str, Any]:
+    paths = await find_paths(
+        db,
+        engagement_id=context.engagement_id,
+        start_node_id=args.start_node_id,
+        objective_node_id=args.objective_node_id,
+        max_depth=args.max_depth,
+        limit=args.limit,
+    )
+    return {"count": len(paths), "paths": paths, "untrusted": False}
 
 
 async def _objective_update_progress(
@@ -888,6 +977,44 @@ TOOLS: dict[str, ToolDefinition] = {
             ),
             args_model=GetStageArgs,
             handler=_killchain_get_stage,
+        ),
+        ToolDefinition(
+            name="attack.map_technique",
+            description=(
+                "Validate a kill-chain stage and optional ATT&CK technique, returning the "
+                "canonical tactic and simulation focus. Read-only."
+            ),
+            args_model=AttackMapTechniqueArgs,
+            handler=_attack_map_technique,
+        ),
+        ToolDefinition(
+            name="graph.upsert_node",
+            description=(
+                "Create or refresh an engagement attack-graph node with a stable key, "
+                "confidence, provenance, and optional stage/technique metadata."
+            ),
+            args_model=GraphUpsertNodeArgs,
+            handler=_graph_upsert_node,
+            source="internal",
+        ),
+        ToolDefinition(
+            name="graph.upsert_edge",
+            description=(
+                "Create or refresh a directed attack-graph edge between two engagement nodes."
+            ),
+            args_model=GraphUpsertEdgeArgs,
+            handler=_graph_upsert_edge,
+            source="internal",
+        ),
+        ToolDefinition(
+            name="graph.find_paths",
+            description=(
+                "Find cycle-free entry-point-to-objective attack paths and return their "
+                "confidence scores, stages, and ATT&CK techniques. Read-only."
+            ),
+            args_model=GraphFindPathsArgs,
+            handler=_graph_find_paths,
+            source="internal",
         ),
         ToolDefinition(
             name="shell.open_session",
@@ -1012,7 +1139,8 @@ TOOLS: dict[str, ToolDefinition] = {
             name="killchain.transition",
             description=(
                 "Advance the current objective's kill-chain stage with validated ATT&CK "
-                "metadata and publish killchain.updated."
+                "metadata, persist a killchain_event, and publish killchain.updated. "
+                "Critical stages require an approved approval_id."
             ),
             args_model=KillchainTransitionArgs,
             handler=_killchain_transition,

@@ -1,6 +1,6 @@
 # Architecture Overview
 
-> **Status:** Current · **Audience:** Developer · **Phase:** 0–3 · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Developer · **Phase:** 0–4 · **Last verified:** 2026-12-21
 
 SEKIRA is an agentic adversary-simulation framework for authorized red-team and
 lab engagements. The operator sets an **objective** as the final step of the
@@ -8,11 +8,11 @@ kill chain; the agent performs backward planning to determine prerequisites,
 then executes steps forward within the engagement scope. Every action is mapped
 to a kill-chain stage and a MITRE ATT&CK tactic/technique.
 
-Phase 0, Phase 1, Phase 2, and Phase 3 are implemented. Phases 4–5 are
+Phase 0, Phase 1, Phase 2, Phase 3, and Phase 4 are implemented. Phase 5 is
 planned; see [`roadmap.md`](roadmap.md) and the
 [documentation index](../../README.md).
 
-## Current architecture (Phase 0–3)
+## Current architecture (Phase 0–4)
 
 Two separate planes are used:
 
@@ -67,11 +67,15 @@ Implemented capabilities:
   approvals, immutable skills, validated YAML playbooks with approval gates,
   findings with evidence validation, S3-compatible artifact storage, and
   append-only partitioned traffic records with redaction and live SSE.
+- Phase 4 attack graph with idempotent node/edge upserts, recursive CTE attack
+  paths, snapshots/diffs, persisted kill-chain events, critical-stage approval
+  gates, an adaptive kill-chain board, and a catalog-wide ATT&CK coverage matrix.
 - Statistics/coverage endpoints, append-only partitioned logs, hash-chained
   audit records, and SSE replay/resync with ACLs.
 - SPA pages for login, dashboard, engagements/scope/objectives/stats/logs,
   LLM settings, MCP registry, sessions/C2, the sandbox terminal, skills,
-  playbooks, chat/findings, runs, and traffic/evidence.
+  playbooks, chat/findings, runs, traffic/evidence, attack graph, and
+  kill-chain/ATT&CK board.
 - Hardened single-node Podman/podman-compose stack with Caddy TLS and
   least-privilege database roles.
 
@@ -80,10 +84,9 @@ Implemented capabilities:
 The following components are part of the fixed v1 target but are **not
 implemented yet**:
 
-- Phase 4: attack graph/attack path queries, React Flow + dagre viewer,
-  adaptive kill-chain board, ATT&CK coverage matrix, Recharts.
-- Phase 5: reports (Markdown/PDF/JSON), observability exporters/dashboards
-  (Prometheus/Grafana/Loki), backup/restore hardening, audit archive export.
+- Phase 5: reports (Markdown/PDF/JSON), Recharts dashboards, observability
+  exporters/dashboards (Prometheus/Grafana/Loki), backup/restore hardening,
+  audit archive export.
 
 Execution-plane boundary (Phase 2–3 current; traffic capture adapters are
 deployment-side per [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md)):
@@ -103,7 +106,9 @@ deployment-side per [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviation
 The execution plane has no direct access to the database or control-plane
 secrets. Phase 2 integration notes are recorded in
 [ADR 0002](../adr/0002-phase-2-execution-plane-deviations.md) and Phase 3
-notes in [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md).
+notes in [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md);
+Phase 4 notes are in
+[ADR 0004](../adr/0004-phase-4-graph-killchain-deviations.md).
 
 ## Fixed technology stack
 

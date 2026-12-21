@@ -39,8 +39,8 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { label: "Overview", icon: LayoutDashboard, to: "/", phase: "Phase 0" },
   { label: "Engagements", icon: FolderKanban, to: "/engagements", phase: "Phase 1" },
-  { label: "Kill Chain", icon: Waypoints, phase: "Phase 4" },
-  { label: "Attack Graph", icon: Network, phase: "Phase 4" },
+  { label: "Kill Chain", icon: Waypoints, to: "/engagements", phase: "Phase 4" },
+  { label: "Attack Graph", icon: Network, to: "/engagements", phase: "Phase 4" },
   { label: "Chat & Runs", icon: SquareTerminal, to: "/engagements", phase: "Phase 3" },
   { label: "Sessions & C2", icon: RadioTower, to: "/engagements", phase: "Phase 2" },
   { label: "Traffic", icon: Globe, to: "/engagements", phase: "Phase 3" },
@@ -198,7 +198,7 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
             <div>
               <p className="text-sm font-medium">Authorized simulation workspace</p>
               <p className="hidden text-xs text-muted-foreground sm:block">
-                Phase 2 · sandbox, shell, MCP &amp; C2
+                Phase 4 · graph, kill chain &amp; ATT&amp;CK
               </p>
             </div>
           </div>

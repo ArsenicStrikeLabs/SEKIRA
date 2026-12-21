@@ -24,12 +24,14 @@ repository.
 | Phase 2 integration notes | Internal MCP JSON-RPC client instead of SDK host transports, test-only simulated sandbox backend, line-oriented policy-guarded PTY bridge, and operator-provisioned WireGuard gateway; see [ADR 0002](../adr/0002-phase-2-execution-plane-deviations.md) |
 | Phase 3 (available) | Skills/playbook engines, findings/evidence artifacts via S3-compatible boto3 object store, append-only partitioned traffic metadata API/tool/SSE, approvals workflow, boto3 + PyYAML direct API dependencies |
 | Phase 3 integration notes | Traffic capture adapters (mitmproxy 11/tcpdump 4.99) are deployment-side and native textareas replace Monaco Editor in Phase 3; see [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md) |
-| Phase 4 (planned) | @xyflow/react 12, dagre 1, Recharts 3 |
-| Phase 5 (planned) | WeasyPrint, Jinja2 reports, Prometheus 3, Grafana 12, Loki 3, OpenTelemetry SDK instrumentation |
+| Phase 4 (available) | Graph/kill-chain tables and APIs, @xyflow/react 12, dagre 1, ATT&CK coverage matrix |
+| Phase 4 integration notes | Graph snapshots store serialized payloads, objectives/findings/C2/shells auto-sync into the graph, and critical kill-chain transitions require single-use approvals; see [ADR 0004](../adr/0004-phase-4-graph-killchain-deviations.md) |
+| Phase 5 (planned) | WeasyPrint, Jinja2 reports, Recharts 3, Prometheus 3, Grafana 12, Loki 3, OpenTelemetry SDK instrumentation |
 
 Some tables list components introduced later in the same line; treat the phase
 table above, [`roadmap.md`](roadmap.md), [ADR 0002](../adr/0002-phase-2-execution-plane-deviations.md),
-and [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md) as the
+[ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md), and
+[ADR 0004](../adr/0004-phase-4-graph-killchain-deviations.md) as the
 implementation status reference.
 
 ## Fixed Principles

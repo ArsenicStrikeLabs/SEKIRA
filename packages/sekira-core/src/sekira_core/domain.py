@@ -299,4 +299,67 @@ class TrafficKind(StrEnum):
 TRAFFIC_KIND_VALUES: tuple[str, ...] = tuple(item.value for item in TrafficKind)
 
 
+class GraphNodeKind(StrEnum):
+    """Node kinds accepted by the Phase 4 attack graph."""
+
+    TARGET = "target"
+    HOST = "host"
+    SERVICE = "service"
+    VULNERABILITY = "vulnerability"
+    CREDENTIAL = "credential"
+    ACCESS_SESSION = "access_session"
+    ACTION = "action"
+    OBJECTIVE = "objective"
+    ENTRY_POINT = "entry_point"
+
+
+GRAPH_NODE_KIND_VALUES: tuple[str, ...] = tuple(item.value for item in GraphNodeKind)
+
+
+class GraphEdgeKind(StrEnum):
+    """Edge kinds accepted by the Phase 4 attack graph."""
+
+    RESOLVES_TO = "resolves_to"
+    RUNS_SERVICE = "runs_service"
+    EXPOSES = "exposes"
+    REACHES = "reaches"
+    EXPLOITABLE_VIA = "exploitable_via"
+    REQUIRES = "requires"
+    YIELDS_ACCESS = "yields_access"
+    SUPPORTS_OBJECTIVE = "supports_objective"
+    LEADS_TO = "leads_to"
+    RELATED_TO = "related_to"
+    SPAWNED_SHELL = "spawned_shell"
+    C2_CHECKIN = "c2_checkin"
+
+
+GRAPH_EDGE_KIND_VALUES: tuple[str, ...] = tuple(item.value for item in GraphEdgeKind)
+
+
+class GraphSource(StrEnum):
+    """Provenance of a graph node/edge."""
+
+    AGENT = "agent"
+    PLAYBOOK = "playbook"
+    TOOL = "tool"
+    MANUAL = "manual"
+
+
+GRAPH_SOURCE_VALUES: tuple[str, ...] = tuple(item.value for item in GraphSource)
+
+
+class KillchainEventStatus(StrEnum):
+    """Lifecycle states recorded for one kill-chain transition/event."""
+
+    PLANNED = "planned"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    BLOCKED = "blocked"
+
+
+KILLCHAIN_EVENT_STATUS_VALUES: tuple[str, ...] = tuple(item.value for item in KillchainEventStatus)
+
+
 CHAT_MESSAGE_ROLE_VALUES: tuple[str, ...] = ("system", "user", "assistant", "tool")
