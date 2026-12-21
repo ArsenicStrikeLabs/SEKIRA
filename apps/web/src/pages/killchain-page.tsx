@@ -1,17 +1,21 @@
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { Grid3X3, Waypoints } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
 import { AppShell } from "@/components/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import {
+  errorMessage,
   getAttackMatrix,
   getEngagement,
   getKillchainCoverage,
   listKillchainEvents,
+  listObjectives,
+  transitionKillchain,
 } from "@/lib/api";
 import { meQueryOptions } from "@/lib/queries";
 import { useEventStream } from "@/lib/use-event-stream";
@@ -26,6 +30,12 @@ export function KillchainPage() {
   const navigate = useNavigate();
   const [selectedTactic, setSelectedTactic] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [objectiveId, setObjectiveId] = useState("");
+  const [toStage, setToStage] = useState("reconnaissance");
+  const [technique, setTechnique] = useState("");
+  const [transitionReason, setTransitionReason] = useState("");
+  const [approvalId, setApprovalId] = useState("");
 
   const engagement = useQuery({
     queryKey: ["engagement", engagementId],
@@ -46,12 +56,16 @@ export function KillchainPage() {
     queryKey: ["engagement", engagementId, "attack-matrix"],
     queryFn: () => getAttackMatrix(engagementId),
   });
+  const objectives = useQuery({
+    queryKey: ["engagement", engagementId, "objectives"],
+    queryFn: () => listObjectives(engagementId),
+  });
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ["engagement", engagementId] });
   };
   const streamStatus = useEventStream(
-    `/api/v1/engagements/${engagementId}/stream?types=killchain.updated,objective.updated`,
+    `/api/v1/engagements/${engagementId}/stream?types=killchain.updated,objective.updated,finding.updated,graph.updated`,
     {
       onUnauthorized: () => {
         void navigate({ to: "/login", replace: true });
@@ -59,9 +73,37 @@ export function KillchainPage() {
       events: {
         "killchain.updated": refresh,
         "objective.updated": refresh,
+        "finding.updated": refresh,
+        "graph.updated": refresh,
       },
     },
   );
+
+  const canWrite =
+    engagement.data !== undefined &&
+    (user.roles.includes("admin") ||
+      (user.roles.includes("operator") && engagement.data.membership_role !== "viewer"));
+
+  async function transition(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    try {
+      const result = await transitionKillchain(engagementId, {
+        objective_id: objectiveId,
+        to_stage: toStage,
+        ...(technique.trim() ? { attack_technique: technique.trim() } : {}),
+        ...(transitionReason.trim() ? { reason: transitionReason.trim() } : {}),
+        ...(approvalId.trim() ? { approval_id: approvalId.trim() } : {}),
+      });
+      setNotice(`Transition recorded: ${result.from_stage} → ${result.to_stage}.`);
+      setTechnique("");
+      setTransitionReason("");
+      setApprovalId("");
+      refresh();
+    } catch (error) {
+      setNotice(errorMessage(error));
+      refresh();
+    }
+  }
 
   const tactics = matrix.data?.tactics ?? [];
   useEffect(() => {
@@ -109,6 +151,114 @@ export function KillchainPage() {
           </div>
         </div>
 
+        {notice ? (
+          <p className="rounded-md border border-border bg-secondary/60 px-3 py-2 text-sm">
+            {notice}
+          </p>
+        ) : null}
+        {coverage.error ? (
+          <p role="alert" className="text-sm text-red-300">
+            {errorMessage(coverage.error)}
+          </p>
+        ) : null}
+
+        {canWrite ? (
+          <Card>
+            <CardHeader>
+              <CardTitle>Record transition</CardTitle>
+              <CardDescription>
+                Every stage change is persisted as a kill-chain event. Critical stages require
+                an approved single-use approval ID.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form
+                className="grid gap-3 md:grid-cols-2 xl:grid-cols-6"
+                onSubmit={(event) => void transition(event)}
+              >
+                <select
+                  aria-label="Transition objective"
+                  className={selectClass}
+                  value={objectiveId}
+                  onChange={(event) => setObjectiveId(event.target.value)}
+                  required
+                >
+                  <option value="">Select objective</option>
+                  {(objectives.data ?? []).map((objective) => (
+                    <option key={objective.id} value={objective.id}>
+                      {objective.title}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Transition stage"
+                  className={selectClass}
+                  value={toStage}
+                  onChange={(event) => setToStage(event.target.value)}
+                >
+                  {[
+                    "reconnaissance",
+                    "resource_development",
+                    "initial_access",
+                    "execution",
+                    "persistence",
+                    "privilege_escalation",
+                    "defense_evasion",
+                    "credential_access",
+                    "discovery",
+                    "lateral_movement",
+                    "collection",
+                    "command_and_control",
+                    "exfiltration",
+                    "impact",
+                  ].map((stage) => (
+                    <option key={stage} value={stage}>
+                      {stage}
+                    </option>
+                  ))}
+                </select>
+                <Input
+                  aria-label="Transition technique"
+                  placeholder="Technique (optional)"
+                  value={technique}
+                  onChange={(event) => setTechnique(event.target.value)}
+                />
+                <Input
+                  aria-label="Transition reason"
+                  placeholder="Reason"
+                  value={transitionReason}
+                  onChange={(event) => setTransitionReason(event.target.value)}
+                />
+                <Input
+                  aria-label="Transition approval ID"
+                  placeholder="Approval ID (critical stages)"
+                  value={approvalId}
+                  onChange={(event) => setApprovalId(event.target.value)}
+                />
+                <Button type="submit" size="sm" disabled={!objectiveId}>
+                  Transition
+                </Button>
+              </form>
+              {objectives.error ? (
+                <p role="alert" className="mt-2 text-xs text-red-300">
+                  {errorMessage(objectives.error)}
+                </p>
+              ) : null}
+            </CardContent>
+          </Card>
+        ) : null}
+
+        {events.error ? (
+          <p role="alert" className="text-sm text-red-300">
+            {errorMessage(events.error)}
+          </p>
+        ) : null}
+        {matrix.error ? (
+          <p role="alert" className="text-sm text-red-300">
+            {errorMessage(matrix.error)}
+          </p>
+        ) : null}
+
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -147,6 +297,7 @@ export function KillchainPage() {
                   </p>
                   <div className="mt-2 flex flex-wrap gap-1 text-[10px]">
                     <Badge variant="outline">ok {stage.succeeded}</Badge>
+                    <Badge variant="outline">run {stage.running}</Badge>
                     <Badge variant="outline">fail {stage.failed}</Badge>
                     <Badge variant="outline">plan {stage.planned}</Badge>
                   </div>
@@ -272,8 +423,8 @@ export function KillchainPage() {
                           <td className="p-2">{technique.objective_count}</td>
                           <td className="p-2">{technique.finding_count}</td>
                           <td className="p-2">
-                            {technique.succeeded} ok / {technique.failed} fail /{" "}
-                            {technique.planned} planned
+                            {technique.succeeded} ok / {technique.running} running /{" "}
+                            {technique.failed} fail / {technique.planned} planned
                           </td>
                           <td className="p-2">
                             <Badge

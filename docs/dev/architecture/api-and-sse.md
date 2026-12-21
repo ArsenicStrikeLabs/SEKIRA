@@ -277,19 +277,29 @@ and set `Cache-Control: no-store`.
 #### Phase 4: Graph, Kill Chain & ATT&CK
 
 - `GET /engagements/{id}/graph?kind=&source=&min_confidence=&stage=&technique=&company_id=`
-- `GET /engagements/{id}/graph/paths?start=&objective=&max_depth=&limit=`
-- `POST /engagements/{id}/graph/nodes` (scope-validated; idempotent natural key)
-- `POST /engagements/{id}/graph/edges`
-- `GET /engagements/{id}/graph/snapshots`
-- `POST /engagements/{id}/graph/snapshots`
+  (bounded to 500 nodes; response includes `total_nodes` and `truncated`)
+- `GET /engagements/{id}/graph/paths?start=&objective=&company_id=&max_depth=&limit=`
+  (bounded traversal; max depth 10, max 100 paths)
+- `POST /engagements/{id}/graph/nodes` (scope-validated on all target-like
+  properties and minimal required identity properties; idempotent natural key)
+- `POST /engagements/{id}/graph/edges` (scope-validated on target-like
+  properties; idempotent edge identity)
+- `GET /engagements/{id}/graph/snapshots?limit=` (default 50, max 200)
+- `POST /engagements/{id}/graph/snapshots` (capped payload; write RBAC)
 - `GET /engagements/{id}/graph/snapshots/{snap}/diff?against=`
 - `GET /engagements/{id}/killchain/events?objective_id=&status=&limit=`
+- `POST /engagements/{id}/killchain/transition` (operator/admin write; same
+  approval-gated transition service as the agent tool)
 - `GET /engagements/{id}/attack-matrix`
 
-The existing `GET /engagements/{id}/killchain` stage list now also returns
-per-stage event counts, status breakdowns, and the latest event timestamp. Graph
-node/edge writes require engagement write RBAC and audit rows; reads require
-engagement read RBAC. Graph paths are cycle-free and end at `objective` nodes.
+`PATCH /objectives/{id}` stage changes go through the kill-chain transition
+service, persist `killchain_events`, and accept optional `approval_id` for
+critical stages (`persistence`, `exfiltration`, `impact`) so they cannot bypass
+the approval gate. `GET /engagements/{id}/killchain` returns per-stage event
+counts (including `running`), status breakdowns, and the latest timestamp.
+Graph node/edge writes require engagement write RBAC and write both graph action
+audit rows and attributed `scope.check` rows; reads require engagement read
+RBAC. Graph paths are cycle-free and end at `objective` nodes.
 
 ### Planned endpoints (not implemented yet)
 

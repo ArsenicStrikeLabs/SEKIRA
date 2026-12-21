@@ -517,6 +517,20 @@ async def test_profile_connection(
             use_fallback=False,
             max_tokens_override=settings.llm_test_max_tokens,
         )
+        if not completion.content.strip():
+            # Reasoning models can consume the test cap before emitting content;
+            # treat an empty response as a failed connection test.
+            return {
+                "ok": False,
+                "status": "empty_response",
+                "model": completion.model,
+                "provider": completion.provider,
+                "latency_ms": completion.latency_ms,
+                "first_token_ms": completion.first_token_ms,
+                "call_id": completion.call_id,
+                "message": "provider returned an empty response",
+                "error": "empty response content",
+            }
         return {
             "ok": True,
             "status": "success",

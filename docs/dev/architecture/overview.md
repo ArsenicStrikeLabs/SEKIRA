@@ -67,9 +67,10 @@ Implemented capabilities:
   approvals, immutable skills, validated YAML playbooks with approval gates,
   findings with evidence validation, S3-compatible artifact storage, and
   append-only partitioned traffic records with redaction and live SSE.
-- Phase 4 attack graph with idempotent node/edge upserts, recursive CTE attack
-  paths, snapshots/diffs, persisted kill-chain events, critical-stage approval
-  gates, an adaptive kill-chain board, and a catalog-wide ATT&CK coverage matrix.
+- Phase 4 attack graph with idempotent node/edge upserts, bounded attack-path
+  traversal, snapshots/diffs, persisted kill-chain events, critical-stage
+  approval gates, an adaptive kill-chain board, and a catalog-wide ATT&CK
+  coverage matrix.
 - Statistics/coverage endpoints, append-only partitioned logs, hash-chained
   audit records, and SSE replay/resync with ACLs.
 - SPA pages for login, dashboard, engagements/scope/objectives/stats/logs,

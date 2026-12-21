@@ -8,12 +8,14 @@ single-use approval bound to the exact transition scope.
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 from sekira_core.domain import (
     KILLCHAIN_EVENT_STATUS_VALUES,
+    KillchainEventStatus,
     ObjectiveStatus,
     RiskLevel,
 )
@@ -46,8 +48,6 @@ MAX_EVIDENCE_BYTES = 16_000
 
 def validate_event_status(value: str) -> str:
     try:
-        from sekira_core.domain import KillchainEventStatus
-
         return KillchainEventStatus(value).value
     except ValueError as exc:
         raise AppError(
@@ -66,7 +66,14 @@ def _clean_evidence(evidence: dict[str, Any] | None) -> dict[str, Any]:
     safe = ensure_json_safe(evidence, "evidence")
     redacted = redact_data(safe)
     if not isinstance(redacted, dict):
-        return {}
+        raise AppError("validation_error", "evidence must be an object", status_code=422)
+    encoded = json.dumps(redacted, sort_keys=True, allow_nan=False)
+    if len(encoded.encode("utf-8")) > MAX_EVIDENCE_BYTES:
+        raise AppError(
+            "validation_error",
+            f"evidence must be at most {MAX_EVIDENCE_BYTES} bytes",
+            status_code=422,
+        )
     return redacted
 
 
@@ -102,20 +109,31 @@ async def record_killchain_event(
     status: str = "succeeded",
     evidence: dict[str, Any] | None = None,
 ) -> KillchainEvent:
-    """Append one kill-chain event row."""
+    """Append one validated kill-chain event row."""
 
     normalized_status = validate_event_status(status)
     normalized_evidence = _clean_evidence(evidence)
+    stage, normalized_tactic, normalized_technique = validate_stage_and_tactic(
+        to_stage, tactic, technique
+    )
+    try:
+        previous_stage = (
+            from_stage if isinstance(from_stage, KillChainStage) else KillChainStage(from_stage)
+        )
+    except ValueError as exc:
+        raise AppError(
+            "validation_error", f"unknown from_stage: {from_stage!r}", status_code=422
+        ) from exc
     event = KillchainEvent(
         id=uuid.uuid4(),
         engagement_id=engagement_id,
         run_id=run_id,
         objective_id=objective.id if objective is not None else None,
-        stage=to_stage,
-        from_stage=from_stage,
-        to_stage=to_stage,
-        tactic=tactic,
-        technique=technique,
+        stage=stage,
+        from_stage=previous_stage,
+        to_stage=stage,
+        tactic=normalized_tactic,
+        technique=normalized_technique,
         status=normalized_status,
         evidence=normalized_evidence,
         created_at=datetime.now(UTC),
@@ -171,6 +189,9 @@ async def transition_objective(
                     f"run:{run_id}" if run_id is not None else f"actor:{actor_id or 'system'}"
                 ),
             )
+            # The pending approval/event must survive the raised 403 even when
+            # the caller closes an uncommitted request session.
+            await db.commit()
             raise AppError(
                 "approval_required",
                 f"stage {stage.value} requires critical approval",
@@ -182,15 +203,20 @@ async def transition_objective(
                 },
             )
         approval = await load_approval(db, approval_id, engagement_id=objective.engagement_id)
-        await consume_approval(
-            db,
-            approval=approval,
-            subject_type=scope["subject_type"],
-            subject_id=scope["subject_id"],
-            action=scope["action"],
-            target=scope["target"],
-            arguments=scope["arguments"],
-        )
+        try:
+            await consume_approval(
+                db,
+                approval=approval,
+                subject_type=scope["subject_type"],
+                subject_id=scope["subject_id"],
+                action=scope["action"],
+                target=scope["target"],
+                arguments=scope["arguments"],
+            )
+        except AppError:
+            # Preserve expiry/consumed status updates made before rejection.
+            await db.commit()
+            raise
 
     objective.target_stage = stage
     objective.attack_tactic = tactic

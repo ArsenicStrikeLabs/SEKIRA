@@ -2,9 +2,9 @@
 
 > **Status:** Current · **Audience:** Developer · **Phase:** 4 · **Last verified:** 2026-12-21
 
-> Phase 4 is implemented. The graph tables/API, `graph.updated` publisher,
-> recursive CTE paths, snapshots/diffs, and React Flow + dagre SPA pages are
-> live. Implementation notes are at the end of this document.
+Phase 4 is implemented: graph tables/API, `graph.updated` events, bounded
+attack-path traversal, snapshots/diffs, and the React Flow + dagre SPA pages.
+Implementation details and the audit follow-up are summarized at the end.
 
 ## Purpose
 
@@ -23,20 +23,24 @@ engagement. The graph is not a recommendation for real-world attacks.
 
 ### Nodes (`graph_nodes.kind`)
 
-| Kind | Meaning | Required properties |
-| --- | --- | --- |
-| `target` | In-scope asset/company | `asset_id`, `kind`, `value` |
-| `host` | Discovered host | `ip`, `hostname`, `os` |
-| `service` | Service/port/protocol | `port`, `protocol`, `banner` |
-| `vulnerability` | Validated weakness | `cve`, `cwe`, `cvss` |
-| `credential` | Credential/simulated session reference | `type`, `scope` |
-| `access_session` | Simulated shell or C2 session | `session_id`, `protocol` |
-| `action` | Executed step | `tool_call_id`, `playbook_step` |
-| `objective` | Goal and success criteria | `objective_id`, `target_stage` |
-| `entry_point` | Simulation starting point | `asset_id` |
+The service and database enforce a minimal identity group per kind so malformed
+nodes cannot dodge scope extraction:
 
-Every node has `properties.killchain_stage` and
-`properties.attack_technique`. Stage values use the enum in
+| Kind | Meaning | Required property (at least one per listed group) |
+| --- | --- | --- |
+| `target` | In-scope asset/company | `value` |
+| `host` | Discovered host | `host`, `hostname`, or `ip` |
+| `service` | Service/port/protocol | `port` |
+| `vulnerability` | Validated weakness | `finding_id`, `cve`, or `cwe` |
+| `credential` | Credential/simulated session reference | `type` |
+| `access_session` | Simulated shell or C2 session | `session_id`, `c2_session_id`, or `shell_session_id` |
+| `action` | Executed step | `tool_call_id`, `playbook_step`, or `action` |
+| `objective` | Goal and success criteria | `objective_id` |
+| `entry_point` | Simulation starting point | `asset_id` or `target` |
+
+Nodes may carry `properties.killchain_stage`, `properties.attack_tactic`, and
+`properties.attack_technique`; supplied stage metadata is validated against the
+catalog. Stage values use the enum in
 [`../architecture/kill-chain.md`](../architecture/kill-chain.md).
 
 ### Edges (`graph_edges.kind`)
@@ -54,18 +58,20 @@ Every node has `properties.killchain_stage` and
 - `spawned_shell`
 - `c2_checkin`
 
-Nodes and edges must have `confidence` (0–1), `source` (`agent`, `playbook`,
+Nodes and edges have `confidence` (0–1), `source` (`agent`, `playbook`,
 `tool`, `manual`), `evidence_artifact_id`, `first_seen`, and `last_seen`.
 `evidence_artifact_id` is `NULL` when evidence is not yet available.
 
-Updates are idempotent. The natural key uses
-(`engagement_id`, `kind`, `properties->>'key'`) and a hash to prevent
-duplicates when a tool reports the same thing repeatedly.
+Updates are idempotent. A node's natural identity is
+(`engagement_id`, `kind`, `properties.key`) backed by a unique expression
+index; edges are unique on (`engagement_id`, `src_node_id`, `dst_node_id`,
+`kind`). Concurrent upserts recover from the unique-index race inside a
+savepoint and update the winning row.
 
 ## Attack Path
 
-Definition: a simple, cycle-free path from an `entry_point` node to an
-`objective` node.
+Definition: a simple, cycle-free path from an `entry_point` node (or an explicit
+start node) to an `objective` node.
 
 ```text
 path_score = min(edge.confidence) * product(node.weight) * objective_weight
@@ -73,66 +79,77 @@ path_score = min(edge.confidence) * product(node.weight) * objective_weight
 
 Rules:
 
-- Edges with status `hypothesis` are marked and are not reported as `confirmed`
-  without validation.
-- Paths that violate scope are never displayed. Queries filter by `company_id`
-  and allowlist.
-- Default depth limit is 10. The UI displays at most 100 paths.
-- Paths passing through an `access_session` display a C2 or shell label.
-- Each path includes the list of stages and ATT&CK techniques traversed.
+- Edges with properties `status: "hypothesis"` are marked as hypothesis paths.
+- Out-of-scope nodes and nodes outside the requested `company_id` are excluded
+  before traversal; target-like properties on nodes and edges are scope-checked
+  when written.
+- Default depth limit is 10 (hard maximum 10). The UI displays at most 100
+  paths. Path `depth` is the edge count.
+- Traversal is bounded by `MAX_PATH_EXPLORATIONS` (20,000) and
+  `MAX_PATH_CANDIDATES` (500) so dense graphs cannot cause unbounded recursive
+  fan-out. Results are sorted by score and truncated to the requested limit.
+- Each path includes node/edge IDs, stages, ATT&CK techniques, confidence,
+  score, and the hypothesis flag.
 
-The recursive CTE query is in
-[`../architecture/data-model.md`](../architecture/data-model.md). Required indexes:
+Required indexes are created in migration `0009_phase4_graph_killchain`:
 
 ```sql
-CREATE INDEX idx_graph_edges_src ON graph_edges(engagement_id, src_node_id);
-CREATE INDEX idx_graph_edges_dst ON graph_edges(engagement_id, dst_node_id);
+CREATE UNIQUE INDEX uq_graph_nodes_natural_key
+  ON graph_nodes (engagement_id, kind, (properties->>'key'))
+  WHERE properties ? 'key';
+CREATE INDEX ix_graph_edges_src ON graph_edges(engagement_id, src_node_id);
+CREATE INDEX ix_graph_edges_dst ON graph_edges(engagement_id, dst_node_id);
 ```
 
 ## Events & Updates
 
-- Internal tools and playbooks call `graph.upsert_node` and `graph.upsert_edge`
-  with scope validation.
+- Internal tools, REST writes, and automatic sync call `graph.upsert_node` /
+  `graph.upsert_edge` with scope validation and attribution.
 - Every change writes an `events` row of type `graph.updated` containing
-  `{node_ids, edge_ids, reason, run_id, stage, technique}`.
-- SSE forwards the event to the SPA.
-- `graph_snapshots` snapshots are created at run end, before and after large
-  playbooks, and when the operator requests a manual snapshot.
-- The UI shows diffs between snapshots: new, changed, and removed nodes/edges.
+  `{node_ids, edge_ids, stage, technique}` and SSE forwards it to the SPA.
+- Snapshots are created through the operator REST endpoint
+  (`POST /engagements/{id}/graph/snapshots`), capped at 1,000 nodes/5,000 edges,
+  and store the serialized nodes/edges in `graph_snapshots.data`.
+- Snapshot diffs compare added/removed nodes and edges plus changed node/edge
+  fields (including properties, confidence, source, company/evidence links, and
+  timestamps) against the current graph or another snapshot (`?against=`).
 
 ## Visualization
 
-Fixed visualization stack:
+The fixed visualization stack is used:
 
 - **@xyflow/react 12** to render the graph.
 - **dagre 1** for left-to-right layout.
-- **React 19** and **Zustand 5** for position and filter state.
+- **React 19**; graph filter/selection state uses local component state (Zustand
+  remains available for other ephemeral UI state).
 
-UI features:
+UI features implemented:
 
-- Nodes are grouped by company, target, or kind with collapsible groups.
-- Filters: kind, minimum confidence, source, finding status, kill-chain stage,
-  ATT&CK tactic, ATT&CK technique, and paths to the selected objective.
-- Actions: select start/end to compute paths, highlight paths, and open the node
-  detail panel.
-- The detail panel displays properties, evidence, related findings, related
-  commands/logs, and related C2 sessions.
-- Render limit is 500 nodes. Above that limit, the UI uses clustering and
-  level-of-detail.
-- Severity and confidence colors use an accessible palette with labels and
-  icons.
+- Filters: kind, source, minimum confidence, kill-chain stage, and ATT&CK
+  technique.
+- Actions: select any start/objective node to compute paths, highlight the
+  selected path, inspect node properties, capture snapshots, and diff snapshots
+  against the current graph or another snapshot.
+- Render limit is 500 nodes with a visible truncation warning
+  (`truncated`/`total_nodes` in the API response). Collapsible grouping and
+  above-500-node clustering are not implemented yet.
+- Snapshot capture is hidden for read-only viewer accounts; graph and query
+  errors render in the page.
 
 ## Integration with Other Features
 
 - **Findings** link `finding.node_id` to a graph node. Creating a finding
-  automatically creates a `supports_objective` edge when relevant.
-- **Objectives** become `objective` nodes. Progress is computed from paths that
-  reach the node and from verified findings.
+  creates/links a `vulnerability` node and a `supports_objective` edge when an
+  objective is linked; changing or clearing `objective_id` removes stale
+  `supports_objective` edges; unlinking or deleting a finding removes the
+  auto-created node.
+- **Objectives** become `objective` nodes and are refreshed on transitions;
+  deleting a draft objective removes its node.
 - **C2 sessions** become `access_session` nodes with `c2_checkin` and
   `spawned_shell` edges.
-- **Playbooks and agents** use graph tools. The agent does not write SQL
-  directly.
-- **Reports** export the relevant Attack Path subgraph as JSON and SVG into a
+- **Playbooks and agents** use graph tools; agents also have
+  `attack.map_technique` and `graph.find_paths`.
+- **Reports** export the relevant Attack Path subgraph as JSON and SVG into an
   object-store appendix (planned Phase 5).
 - **ATT&CK coverage** is computed from kill-chain events, confirmed findings,
   and objective metadata across the full bundled catalog
@@ -141,20 +158,23 @@ UI features:
 ## Implementation Notes (Current)
 
 - Migration `0009_phase4_graph_killchain` creates `graph_nodes`, `graph_edges`,
-  `graph_snapshots`, and `killchain_events`. Snapshots store the serialized
-  payload in `data` so diffs stay stable after later graph mutations.
-- Nodes/edges are upserted by natural key; objective creation/updates, findings,
-  C2 sessions, and shells populate graph nodes/edges automatically. Agent tools
-  `graph.upsert_node`, `graph.upsert_edge`, and `graph.find_paths` (plus
-  `attack.map_technique`) share the same service layer.
-- `GET /engagements/{id}/graph/paths` requires paths to end at an `objective`
-  node, starts from an explicit node or all `entry_point` nodes, and uses the
-  recursive CTE in `sekira.graph` with cycle prevention and depth/limit bounds.
-  Path depth reports the edge count.
-- Snapshot diff compares a snapshot to the current graph or another snapshot.
-- The SPA player uses the fixed `@xyflow/react` 12 + dagre 1 stack with
-  kind/source/confidence/stage/technique filters, path highlighting, node detail
-  JSON, and snapshot diffs. Group collapsing and above-500-node clustering are
-  not implemented yet; filters and graph queries are bounded to 500 nodes.
+  `graph_snapshots`, and `killchain_events`; migration `0010_phase4_audit_fixes`
+  adds append-only triggers for snapshots/events, integrity constraints, and
+  runtime `DELETE` grants for graph node/edge cleanup.
+- All target-like properties on graph nodes/edges are scope-checked (not only
+  the first matching field), including `hostname`; node kinds enforce minimal
+  required property groups in service and database constraints.
+- Graph writes and scope decisions record actor attribution (user/agent);
+  read-only viewers can read graph/coverage but cannot mutate or capture
+  snapshots.
+- `GET /engagements/{id}/graph/paths` uses bounded in-service traversal after
+  loading and scope/company-filtering engagement nodes/edges instead of the
+  original unbounded recursive CTE. Path depth is the edge count and
+  `max_depth=1` allows only one-edge paths.
+- Snapshot payloads live in `data`; diffs cover node and edge changes. Snapshot
+  listing is bounded (`limit`, default 50/max 200).
+- The SPA uses the fixed `@xyflow/react` 12 + dagre 1 stack with lazy-loaded
+  routes (code splitting), non-draggable controlled nodes, path highlighting,
+  node detail JSON, snapshot diff details, and live SSE invalidation.
 - See [ADR 0004](../adr/0004-phase-4-graph-killchain-deviations.md) for the
-  implementation decisions.
+  implementation decisions and audit follow-up.

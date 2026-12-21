@@ -39,9 +39,23 @@ consistent without adding extra services or tables.
    `graph_nodes`/`graph_edges` are mutable. Graph writes require engagement
    write RBAC and audit rows; reads require engagement read RBAC.
 6. **Path semantics.** Paths start at an explicit node or every `entry_point`
-   node, end at an `objective` node, are cycle-free, and are bounded by depth
-   (default 10, max 20) and result count (max 100). The reported `depth` is the
-   edge count; `score` applies the documented confidence/weight formula.
+   node, end at an `objective` node, are cycle-free, filter out-of-scope and
+   non-company nodes, and are bounded by depth (hard maximum 10), 20,000
+   explorations, 500 candidates, and 100 results. The reported `depth` is the
+   edge count (so `max_depth=1` permits one edge); `score` applies the
+   documented confidence/weight formula. The original recursive CTE was
+   replaced during the audit follow-up to prevent exponential fan-out.
+7. **Race-safe upserts and graph cleanup.** Node/edge natural-key upserts catch
+   the concurrent unique-index race inside a savepoint and update the winning
+   row. `sekira_app` receives `DELETE` on graph nodes/edges for automatic
+   cleanup when findings/objectives are unlinked or deleted; snapshots and
+   kill-chain events remain append-only with database triggers as defense in
+   depth.
+8. **Single transition path.** Objective creation/update, agent tool, and
+   operator REST transition all go through the same kill-chain service; stage
+   changes via `PATCH /objectives/{id}` persist events and enforce critical
+   approvals. Graph node/edge scope validation covers all target-like fields,
+   including edges, with actor attribution in audit rows.
 
 ## Consequences
 

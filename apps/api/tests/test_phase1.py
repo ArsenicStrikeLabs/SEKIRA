@@ -505,6 +505,14 @@ async def test_llm_profile_crud_secrets_test_and_validation(
     assert test_ok.json()["ok"] is True
     assert test_ok.json()["call_id"] is not None
 
+    # Empty reasoning output fails the connection test instead of reporting ok.
+    gateway.test_content = ""
+    test_empty = await api_client.post(f"/api/v1/llm-profiles/{profile_id}/test", headers=ORIGIN)
+    assert test_empty.status_code == 200
+    assert test_empty.json()["ok"] is False
+    assert test_empty.json()["status"] == "empty_response"
+    gateway.test_content = "OK"
+
     # Provider failure is recorded and returned as a non-exception result.
     gateway.fail_models.add("anthropic/claude-sonnet-4-5")
     test_failed = await api_client.post(f"/api/v1/llm-profiles/{profile_id}/test", headers=ORIGIN)
@@ -533,9 +541,9 @@ async def test_llm_profile_crud_secrets_test_and_validation(
                 )
             ).all()
         )
-    assert [row.status for row in call_rows] == ["success", "error"]
+    assert [row.status for row in call_rows] == ["success", "success", "error"]
     assert all(row.role == "test" for row in call_rows)
-    assert call_rows[1].error is not None
+    assert call_rows[2].error is not None
 
     await _logout(api_client)
     await _login(api_client, viewer)

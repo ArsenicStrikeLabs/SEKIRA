@@ -274,7 +274,8 @@ class GraphFindPathsArgs(BaseModel):
 
     start_node_id: uuid.UUID | None = None
     objective_node_id: uuid.UUID | None = None
-    max_depth: int = Field(default=10, ge=1, le=20)
+    company_id: uuid.UUID | None = None
+    max_depth: int = Field(default=10, ge=1, le=10)
     limit: int = Field(default=20, ge=1, le=100)
 
 
@@ -868,6 +869,10 @@ async def _graph_upsert_node(
         source="agent",
         company_id=args.company_id,
         evidence_artifact_id=args.evidence_artifact_id,
+        settings=context.settings,
+        enforce_scope=True,
+        actor_type="agent",
+        actor_id=str(context.run_id),
     )
     return {
         "node_id": str(node.id),
@@ -890,6 +895,10 @@ async def _graph_upsert_edge(
         confidence=args.confidence,
         source="agent",
         evidence_artifact_id=args.evidence_artifact_id,
+        settings=context.settings,
+        enforce_scope=True,
+        actor_type="agent",
+        actor_id=str(context.run_id),
     )
     return {
         "edge_id": str(edge.id),
@@ -908,8 +917,10 @@ async def _graph_find_paths(
         engagement_id=context.engagement_id,
         start_node_id=args.start_node_id,
         objective_node_id=args.objective_node_id,
+        company_id=args.company_id,
         max_depth=args.max_depth,
         limit=args.limit,
+        settings=context.settings,
     )
     return {"count": len(paths), "paths": paths, "untrusted": False}
 

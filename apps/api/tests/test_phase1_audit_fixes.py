@@ -538,6 +538,7 @@ async def test_phase1_execution_gates_terminal_state_and_metrics_coverage(
 async def test_phase1_planner_stage_and_approval_gates(
     api_client: httpx.AsyncClient,
     app: Any,
+    database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
     admin = await create_account(email="admin@example.com", roles=["admin"])
@@ -562,20 +563,55 @@ async def test_phase1_planner_stage_and_approval_gates(
     assert failed.json()["status"] == "failed"
     assert "target_stage" in (failed.json()["error"] or "")
 
-    # Critical-approval stage plans are rejected until approval exists.
+    # Critical-stage plans are accepted; execution reaches the approval gate.
+    technique = _technique_for("TA0040")
     gateway.planner_content = _plan_json("TA0040", "impact")
+    gateway.executor_contents = [
+        json.dumps(
+            {
+                "thought": "attempt critical transition",
+                "tool": "killchain.transition",
+                "arguments": {"to_stage": "impact", "attack_technique": technique},
+            }
+        ),
+        json.dumps({"thought": "done", "tool": None, "final": "approval requested"}),
+    ]
     impact_objective = await api_client.post(
         f"/api/v1/engagements/{engagement_id}/objectives",
         headers=ORIGIN,
-        json={"title": "Impact blocked", "target_stage": "impact"},
+        json={"title": "Impact approval flow", "target_stage": "impact"},
     )
     assert impact_objective.status_code == 201
-    blocked = await api_client.post(
+    executed = await api_client.post(
         f"/api/v1/objectives/{impact_objective.json()['id']}/execute", headers=ORIGIN
     )
-    assert blocked.status_code == 200
-    assert blocked.json()["status"] == "failed"
-    assert "approval" in (blocked.json()["error"] or "")
+    assert executed.status_code == 200
+    assert executed.json()["status"] == "completed"
+    async with database.sessionmaker() as session:
+        approval_count = int(
+            (
+                await session.execute(
+                    text(
+                        "SELECT count(*) FROM approvals WHERE engagement_id = :eid "
+                        "AND action = 'killchain.transition' AND status = 'pending'"
+                    ),
+                    {"eid": engagement_id},
+                )
+            ).scalar_one()
+        )
+        tool_summaries = list(
+            (
+                await session.execute(
+                    text(
+                        "SELECT result_summary FROM tool_calls "
+                        "WHERE tool_name = 'killchain.transition' AND engagement_id = :eid"
+                    ),
+                    {"eid": engagement_id},
+                )
+            ).scalars()
+        )
+        assert approval_count == 1
+        assert any("approval_id" in (summary or "") for summary in tool_summaries)
 
 
 @pytest.mark.asyncio

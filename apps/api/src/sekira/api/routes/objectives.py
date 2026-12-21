@@ -78,6 +78,11 @@ async def patch_objective(
         status=payload.status.value if payload.status is not None else None,
         company_id=payload.company_id,
         company_id_provided="company_id" in fields,
+        approval_id=payload.approval_id,
+        settings=request.app.state.settings,
+        actor_type="user",
+        actor_id=context.user.id,
+        reason="objective update",
     )
     await write_audit_log(
         db,

@@ -183,8 +183,9 @@ steps:
   actions, entry points, and objectives.
 - Every node/edge has `source`, `confidence`, `evidence_artifact_id`,
   `properties.killchain_stage`/`attack_technique`, `first_seen`, and `last_seen`.
-- Attack Paths are computed with recursive CTEs, scored, and displayed in React
-  Flow + dagre with filters, path highlighting, snapshots, and diffs.
+- Attack Paths are computed with bounded cycle-free traversal, scope/company
+  filtered, scored, and displayed in React Flow + dagre with filters, path
+  highlighting, snapshots, and diffs.
 - Objectives, findings, C2 sessions, and shells populate graph nodes/edges
   automatically; agent tools can extend the graph; every change publishes
   `graph.updated` over SSE.

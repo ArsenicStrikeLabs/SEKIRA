@@ -25,6 +25,7 @@ from sekira.audit import write_audit_log
 from sekira.auth import AuthContext
 from sekira.config import Settings
 from sekira.graph import (
+    MAX_PATH_DEPTH,
     MAX_PATHS,
     create_snapshot,
     diff_snapshot,
@@ -52,7 +53,7 @@ async def get_graph(
     db: AsyncSession = Depends(get_db),
 ) -> GraphOut:
     await require_engagement_read(db, engagement_id, context)
-    nodes, edges = await list_graph(
+    nodes, edges, total_nodes, truncated = await list_graph(
         db,
         engagement_id=engagement_id,
         kind=kind,
@@ -66,6 +67,8 @@ async def get_graph(
         nodes=[GraphNodeOut.from_node(node) for node in nodes],
         edges=[GraphEdgeOut.from_edge(edge) for edge in edges],
         stats={"nodes": len(nodes), "edges": len(edges)},
+        total_nodes=total_nodes,
+        truncated=truncated,
     )
 
 
@@ -77,7 +80,6 @@ async def get_graph(
 async def post_graph_node(
     engagement_id: uuid.UUID,
     payload: GraphNodeCreateRequest,
-    request: Request,
     context: AuthContext = Depends(get_current_auth),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
@@ -95,17 +97,8 @@ async def post_graph_node(
         evidence_artifact_id=payload.evidence_artifact_id,
         settings=settings,
         enforce_scope=True,
-    )
-    await write_audit_log(
-        db,
-        action="graph.upsert_node",
         actor_type="user",
         actor_id=context.user.id,
-        engagement_id=engagement_id,
-        subject_type="graph_node",
-        subject_id=str(node.id),
-        attrs={"kind": node.kind, "key": (node.properties or {}).get("key")},
-        ip=client_ip(request),
     )
     await db.commit()
     return GraphNodeOut.from_node(node)
@@ -119,9 +112,9 @@ async def post_graph_node(
 async def post_graph_edge(
     engagement_id: uuid.UUID,
     payload: GraphEdgeCreateRequest,
-    request: Request,
     context: AuthContext = Depends(get_current_auth),
     db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> GraphEdgeOut:
     await require_engagement_write(db, engagement_id, context)
     edge = await upsert_edge(
@@ -134,17 +127,10 @@ async def post_graph_edge(
         confidence=payload.confidence,
         source=payload.source,
         evidence_artifact_id=payload.evidence_artifact_id,
-    )
-    await write_audit_log(
-        db,
-        action="graph.upsert_edge",
+        settings=settings,
+        enforce_scope=True,
         actor_type="user",
         actor_id=context.user.id,
-        engagement_id=engagement_id,
-        subject_type="graph_edge",
-        subject_id=str(edge.id),
-        attrs={"kind": edge.kind},
-        ip=client_ip(request),
     )
     await db.commit()
     return GraphEdgeOut.from_edge(edge)
@@ -155,10 +141,12 @@ async def get_graph_paths(
     engagement_id: uuid.UUID,
     start: uuid.UUID | None = Query(default=None),
     objective: uuid.UUID | None = Query(default=None),
-    max_depth: int = Query(default=10, ge=1, le=20),
+    company_id: uuid.UUID | None = Query(default=None),
+    max_depth: int = Query(default=10, ge=1, le=MAX_PATH_DEPTH),
     limit: int = Query(default=MAX_PATHS, ge=1, le=MAX_PATHS),
     context: AuthContext = Depends(get_current_auth),
     db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> GraphPathsOut:
     await require_engagement_read(db, engagement_id, context)
     paths = await find_paths(
@@ -166,14 +154,17 @@ async def get_graph_paths(
         engagement_id=engagement_id,
         start_node_id=start,
         objective_node_id=objective,
+        company_id=company_id,
         max_depth=max_depth,
         limit=limit,
+        settings=settings,
     )
     return GraphPathsOut(
         paths=paths,
         max_depth=max_depth,
         start_node_id=start,
         objective_node_id=objective,
+        company_id=company_id,
     )
 
 
@@ -183,11 +174,12 @@ async def get_graph_paths(
 )
 async def get_graph_snapshots(
     engagement_id: uuid.UUID,
+    limit: int = Query(default=50, ge=1, le=200),
     context: AuthContext = Depends(get_current_auth),
     db: AsyncSession = Depends(get_db),
 ) -> list[GraphSnapshotOut]:
     await require_engagement_read(db, engagement_id, context)
-    snapshots = await list_snapshots(db, engagement_id)
+    snapshots = await list_snapshots(db, engagement_id, limit=limit)
     return [GraphSnapshotOut.from_snapshot(snapshot) for snapshot in snapshots]
 
 

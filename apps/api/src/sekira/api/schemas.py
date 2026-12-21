@@ -447,6 +447,7 @@ class ObjectiveUpdateRequest(BaseModel):
     risk_level: RiskLevel | None = None
     status: ObjectiveStatus | None = None
     company_id: uuid.UUID | None = None
+    approval_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def _at_least_one_field(self) -> Self:
@@ -843,6 +844,7 @@ class KillChainStageCoverageOut(BaseModel):
     succeeded: int = 0
     failed: int = 0
     planned: int = 0
+    running: int = 0
     blocked: int = 0
     skipped: int = 0
     latest_event_at: datetime | None = None
@@ -899,6 +901,16 @@ class KillchainEventOut(BaseModel):
             evidence=event.evidence or {},
             created_at=event.created_at,
         )
+
+
+class KillchainTransitionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    objective_id: uuid.UUID
+    to_stage: str = Field(min_length=1, max_length=64)
+    attack_technique: str | None = Field(default=None, max_length=32)
+    reason: str | None = Field(default=None, max_length=2000)
+    approval_id: uuid.UUID | None = None
 
 
 class AttackMatrixTechniqueOut(BaseModel):
@@ -1038,6 +1050,8 @@ class GraphOut(BaseModel):
     nodes: list[GraphNodeOut]
     edges: list[GraphEdgeOut]
     stats: dict[str, int]
+    total_nodes: int = 0
+    truncated: bool = False
 
 
 class GraphPathOut(BaseModel):
@@ -1058,6 +1072,7 @@ class GraphPathsOut(BaseModel):
     max_depth: int
     start_node_id: uuid.UUID | None
     objective_node_id: uuid.UUID | None
+    company_id: uuid.UUID | None = None
 
 
 class GraphSnapshotCreateRequest(BaseModel):

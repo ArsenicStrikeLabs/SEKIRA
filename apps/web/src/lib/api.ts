@@ -1158,6 +1158,8 @@ export interface GraphData {
   nodes: GraphNode[];
   edges: GraphEdge[];
   stats: { nodes: number; edges: number };
+  total_nodes: number;
+  truncated: boolean;
 }
 
 export interface GraphPath {
@@ -1178,6 +1180,7 @@ export interface GraphPaths {
   max_depth: number;
   start_node_id: string | null;
   objective_node_id: string | null;
+  company_id: string | null;
 }
 
 export interface GraphSnapshot {
@@ -1219,6 +1222,7 @@ export interface KillchainStageCoverage {
   succeeded: number;
   failed: number;
   planned: number;
+  running: number;
   blocked: number;
   skipped: number;
   latest_event_at: string | null;
@@ -1306,45 +1310,14 @@ export async function getGraph(
   return apiFetch<GraphData>(`/api/v1/engagements/${engagementId}/graph${suffix}`);
 }
 
-export async function createGraphNode(
-  engagementId: string,
-  input: {
-    kind: string;
-    label?: string;
-    properties?: Record<string, unknown>;
-    confidence?: number;
-    source?: string;
-    company_id?: string;
-    evidence_artifact_id?: string;
-  },
-): Promise<GraphNode> {
-  return apiFetch<GraphNode>(`/api/v1/engagements/${engagementId}/graph/nodes`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export async function createGraphEdge(
-  engagementId: string,
-  input: {
-    src_node_id: string;
-    dst_node_id: string;
-    kind: string;
-    properties?: Record<string, unknown>;
-    confidence?: number;
-    source?: string;
-    evidence_artifact_id?: string;
-  },
-): Promise<GraphEdge> {
-  return apiFetch<GraphEdge>(`/api/v1/engagements/${engagementId}/graph/edges`, {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
 export async function getGraphPaths(
   engagementId: string,
-  input: { start?: string; objective?: string; max_depth?: number } = {},
+  input: {
+    start?: string;
+    objective?: string;
+    company_id?: string;
+    max_depth?: number;
+  } = {},
 ): Promise<GraphPaths> {
   const params = new URLSearchParams();
   if (input.start) {
@@ -1352,6 +1325,9 @@ export async function getGraphPaths(
   }
   if (input.objective) {
     params.set("objective", input.objective);
+  }
+  if (input.company_id) {
+    params.set("company_id", input.company_id);
   }
   if (input.max_depth !== undefined) {
     params.set("max_depth", String(input.max_depth));
@@ -1364,9 +1340,10 @@ export async function getGraphPaths(
 
 export async function listGraphSnapshots(
   engagementId: string,
+  limit = 50,
 ): Promise<GraphSnapshot[]> {
   return apiFetch<GraphSnapshot[]>(
-    `/api/v1/engagements/${engagementId}/graph/snapshots`,
+    `/api/v1/engagements/${engagementId}/graph/snapshots?limit=${limit}`,
   );
 }
 
@@ -1425,5 +1402,25 @@ export async function listKillchainEvents(
 export async function getAttackMatrix(engagementId: string): Promise<AttackMatrix> {
   return apiFetch<AttackMatrix>(
     `/api/v1/engagements/${engagementId}/attack-matrix`,
+  );
+}
+
+
+export async function transitionKillchain(
+  engagementId: string,
+  input: {
+    objective_id: string;
+    to_stage: string;
+    attack_technique?: string;
+    reason?: string;
+    approval_id?: string;
+  },
+): Promise<KillchainEvent> {
+  return apiFetch<KillchainEvent>(
+    `/api/v1/engagements/${engagementId}/killchain/transition`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
   );
 }

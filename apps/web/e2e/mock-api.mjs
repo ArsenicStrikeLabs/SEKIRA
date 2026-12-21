@@ -246,6 +246,104 @@ const server = createServer(async (request, response) => {
     }
     return;
   }
+  const phase4Match = url.pathname.match(
+    /^\/api\/v1\/engagements\/([^/]+)\/(objectives|graph|graph\/paths|graph\/snapshots|killchain|killchain\/events|attack-matrix|stream)$/,
+  );
+  if (phase4Match) {
+    const account = currentUser(request);
+    if (!account) {
+      error(response, 401, "unauthenticated", "a valid session is required");
+      return;
+    }
+    const resource = phase4Match[2];
+    if (request.method === "GET" && resource === "objectives") {
+      sendJson(response, 200, []);
+      return;
+    }
+    if (request.method === "GET" && resource === "graph") {
+      sendJson(response, 200, {
+        nodes: [],
+        edges: [],
+        stats: { nodes: 0, edges: 0 },
+        total_nodes: 0,
+        truncated: false,
+      });
+      return;
+    }
+    if (request.method === "GET" && resource === "graph/paths") {
+      sendJson(response, 200, {
+        paths: [],
+        max_depth: 10,
+        start_node_id: null,
+        objective_node_id: null,
+        company_id: null,
+      });
+      return;
+    }
+    if (resource === "graph/snapshots") {
+      sendJson(response, request.method === "POST" ? 201 : 200, []);
+      return;
+    }
+    if (request.method === "GET" && resource === "killchain") {
+      const stages = [
+        ["reconnaissance", "TA0043", "Reconnaissance"],
+        ["resource_development", "TA0042", "Resource Development"],
+        ["initial_access", "TA0001", "Initial Access"],
+        ["execution", "TA0002", "Execution"],
+        ["persistence", "TA0003", "Persistence"],
+        ["privilege_escalation", "TA0004", "Privilege Escalation"],
+        ["defense_evasion", "TA0005", "Defense Evasion"],
+        ["credential_access", "TA0006", "Credential Access"],
+        ["discovery", "TA0007", "Discovery"],
+        ["lateral_movement", "TA0008", "Lateral Movement"],
+        ["collection", "TA0009", "Collection"],
+        ["command_and_control", "TA0011", "Command and Control"],
+        ["exfiltration", "TA0010", "Exfiltration"],
+        ["impact", "TA0040", "Impact"],
+      ].map(([stage, tactic, tactic_name], index) => ({
+        order: index + 1,
+        stage,
+        tactic,
+        tactic_name,
+        requires_critical_approval: ["persistence", "exfiltration", "impact"].includes(stage),
+        objective_count: 0,
+        event_count: 0,
+        succeeded: 0,
+        failed: 0,
+        planned: 0,
+        running: 0,
+        blocked: 0,
+        skipped: 0,
+        latest_event_at: null,
+      }));
+      sendJson(response, 200, { stages });
+      return;
+    }
+    if (request.method === "GET" && resource === "killchain/events") {
+      sendJson(response, 200, []);
+      return;
+    }
+    if (request.method === "GET" && resource === "attack-matrix") {
+      sendJson(response, 200, {
+        tactics: [],
+        totals: { techniques: 0, tested: 0, succeeded: 0, failed: 0 },
+      });
+      return;
+    }
+    if (request.method === "GET" && resource === "stream") {
+      response.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
+      response.write("retry: 3000\n\n");
+      response.write(": ping\n\n");
+      const interval = setInterval(() => response.write(": ping\n\n"), 5000);
+      request.on("close", () => clearInterval(interval));
+      return;
+    }
+  }
   const engagementMatch = url.pathname.match(/^\/api\/v1\/engagements\/([^/]+)$/);
   if (request.method === "GET" && engagementMatch) {
     const account = currentUser(request);

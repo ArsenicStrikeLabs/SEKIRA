@@ -98,13 +98,23 @@ Implemented in Phase 0–4:
   run/tool/C2/finding references, and 90-day partition retention maintenance.
   Chat titles/messages are redacted, public message posts are limited to user
   roles, and tool-call references are validated against the engagement.
-- Phase 4 graph/kill-chain: graph/node/edge writes require engagement write RBAC
-  and audit rows; node properties are redacted, JSON-size bounded, and
-  stage/technique validated; graph targets are scope-checked at write time and
-  through agent tool middleware; snapshots/events are append-only for the
-  runtime role; attack paths are bounded/cycle-free; critical kill-chain
-  transitions (`persistence`, `exfiltration`, `impact`) require a matching,
-  single-use approval bound to the exact objective/from/to/technique scope.
+- Phase 4 graph/kill-chain: graph node/edge writes require engagement write RBAC
+  and write attributed `graph.upsert_*` and `scope.check` audit rows; node
+  properties are redacted, JSON-size bounded, stage/technique validated, and
+  minimal per-kind identity properties are enforced in service and database
+  checks; every target-like property on nodes and edges (including `hostname`)
+  is scope-checked at write time and through agent tool middleware; snapshots
+  and kill-chain events are `SELECT, INSERT` only for `sekira_app` plus
+  append-only triggers against UPDATE/DELETE/TRUNCATE, with delete grants on
+  graph nodes/edges only for runtime cleanup; snapshots are capped and graph
+  listing reports truncation; attack paths filter out-of-scope/company nodes
+  and are depth/result/exploration-bounded; every stage transition (tool,
+  operator endpoint, or objective PATCH) persists a validated event with
+  evidence-size checks, and critical stages (`persistence`, `exfiltration`,
+  `impact`) require a matching single-use approval bound to the exact
+  objective/from/to/technique scope. Tool results include `details.approval_id`
+  for approval-required retries; planner plans may include critical stages
+  because execution stays approval-gated.
 
 Planned for Phase 5:
 
@@ -297,7 +307,8 @@ Current (Phase 0–4):
   shell commands/denials, scope guard decisions, MCP registry/health/calls,
   C2 lifecycle, kill-switch actions, chat thread/message changes, approval
   decisions, skill/playbook mutations and runs, finding changes, traffic
-  creation, artifact creation/downloads, and kill-chain transitions.
+  creation, artifact creation/downloads, graph node/edge upserts, scope checks,
+  and kill-chain transitions.
 - Secret redaction is applied before hashing and insertion.
 - `verify_audit_chain` replays the full chain and compares the tail against
   the singleton `audit_chain_state` anchor, detecting tail deletion/truncation

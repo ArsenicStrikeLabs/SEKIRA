@@ -130,7 +130,7 @@ class Settings(BaseSettings):
     agent_default_max_tool_calls: int = 10
     agent_default_max_duration_seconds: int = 300
     agent_max_observation_chars: int = 4_000
-    llm_test_max_tokens: int = 16
+    llm_test_max_tokens: int = 256
     # Allow loopback/private base_url targets (e.g. local Ollama). Link-local
     # metadata endpoints remain blocked regardless of this flag.
     llm_allow_private_base_urls: bool = False

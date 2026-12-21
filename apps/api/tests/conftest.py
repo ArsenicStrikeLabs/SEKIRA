@@ -106,6 +106,8 @@ async def clean_database(database: Database) -> AsyncIterator[None]:
         await session.execute(text("ALTER TABLE events DISABLE TRIGGER ALL"))
         await session.execute(text("ALTER TABLE audit_logs DISABLE TRIGGER ALL"))
         await session.execute(text("ALTER TABLE logs DISABLE TRIGGER ALL"))
+        await session.execute(text("ALTER TABLE graph_snapshots DISABLE TRIGGER ALL"))
+        await session.execute(text("ALTER TABLE killchain_events DISABLE TRIGGER ALL"))
         # Phase 3 traffic_records is append-only; its DELETE trigger would
         # otherwise block TRUNCATE ... CASCADE cleanup between tests. Like the
         # events/logs triggers above, triggers are re-enabled right after reset.
@@ -150,6 +152,8 @@ async def clean_database(database: Database) -> AsyncIterator[None]:
         await session.execute(text("ALTER TABLE events ENABLE TRIGGER ALL"))
         await session.execute(text("ALTER TABLE audit_logs ENABLE TRIGGER ALL"))
         await session.execute(text("ALTER TABLE logs ENABLE TRIGGER ALL"))
+        await session.execute(text("ALTER TABLE graph_snapshots ENABLE TRIGGER ALL"))
+        await session.execute(text("ALTER TABLE killchain_events ENABLE TRIGGER ALL"))
         await session.execute(
             text(
                 """
