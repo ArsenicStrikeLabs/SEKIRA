@@ -523,6 +523,7 @@ class ExecuteObjectiveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     budget: RunBudgetRequest | None = None
+    thread_id: uuid.UUID | None = None
 
 
 class CreateRunRequest(BaseModel):
@@ -530,6 +531,7 @@ class CreateRunRequest(BaseModel):
 
     objective_id: uuid.UUID
     budget: RunBudgetRequest | None = None
+    thread_id: uuid.UUID | None = None
 
 
 class AgentRunOut(BaseModel):
@@ -1502,6 +1504,7 @@ class FindingCreateRequest(BaseModel):
     reproduction_steps: str | None = Field(default=None, max_length=16000)
     evidence: list[dict[str, Any]] = Field(default_factory=list)
     owner_id: uuid.UUID | None = None
+    false_positive_reason: str | None = Field(default=None, max_length=4000)
 
 
 class FindingUpdateRequest(BaseModel):

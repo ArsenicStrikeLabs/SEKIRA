@@ -15,7 +15,8 @@ Implemented in Phase 0–3:
 - Engagement lifecycle gates (active status, period, RoE artifact, owner,
   company, target asset, allow scope rule) and immutable terminal objectives.
 - Scope/asset validation and default-deny scope data enforced by API CRUD and
-  the four read-only Phase 1 tools; no execution tools exist yet.
+  the Phase 1 read-only tools; Phase 2/3 shell, MCP, C2, skill, playbook,
+  finding, artifact, and traffic tools remain policy/scope guarded.
 - LLM API keys write-only in OpenBao KV v2 with restricted `openbao://` refs and
   SSRF protection for provider `base_url` (loopback/private/link-local/metadata
   blocked by default).
@@ -65,28 +66,38 @@ Implemented in Phase 0–3:
   detects tail deletion/truncation and simultaneous wipe/missing anchor, hourly
   chain verification/retention report, and 90-day `c2_events` retention.
 - Phase 3 human-in-the-loop approvals: engagement-scoped requests with a
-  SHA-256 fingerprint over subject/action/target/redacted arguments, pending
-  dedupe, TTL bounds (`1..86400s`), single-use consumption, denial reasons,
-  audited decisions, and `approval.requested`/`approval.decided` SSE.
+  SHA-256 fingerprint over subject/action/redacted target/redacted arguments,
+  a unique pending-fingerprint index, TTL bounds (`1..86400s`), row-locked
+  single-use consumption (`consumed` status), denial reasons, audited
+  decisions, and `approval.requested`/`approval.decided` SSE. Redacted targets
+  never expose command/argument secrets.
   High-impact shell executables and `requires_approval` MCP tools still return
   `403 approval_required` but open a pending approval (`details.approval_id`);
   retrying with the matching approved `approval_id` consumes it before
   execution and rejects replays, expiry, or scope mismatches. Deciding a gated
   playbook step resumes or fails the run in the same transaction.
 - Phase 3 skills/playbooks/findings: immutable skill versions with SHA-256
-  checksums; YAML playbooks parsed with `safe_load` and validated for unique
-  steps, dependency existence, acyclicity, bounded steps, and stage/ATT&CK
-  metadata; approval gates pause runs as `waiting_approval`; findings validate
-  severity/status/CVSS/ATT&CK metadata, require evidence for `confirmed` and a
-  reason for `false_positive`, and redact evidence.
+  checksums, synchronization between skill columns and version manifests, and
+  database triggers rejecting version mutation; YAML playbooks parsed with
+  `safe_load` and validated for unique steps, dependency existence,
+  acyclicity, bounded steps, allowed internal actions, success-criteria syntax,
+  and stage/ATT&CK metadata; each run snapshots its definition so a playbook
+  replace cannot corrupt an in-flight gate; approval gates pause runs as
+  `waiting_approval`, and expiry/denial fails the run and skips unfinished
+  steps; findings validate severity/status/CVSS/ATT&CK metadata (including on
+  create), require evidence for `confirmed` and a reason for `false_positive`
+  in every final state, validate owners, and redact evidence/reproduction text.
 - Phase 3 artifacts/traffic: production API/worker settings reject the
-  in-memory artifact store; uploads validate plain filenames (no traversal),
-  content types, base64, and configured byte limits; downloads verify SHA-256
-  and are audited. `traffic_records` is monthly range-partitioned and
-  append-only (triggers reject UPDATE/DELETE/TRUNCATE), with redacted
-  headers/previews/metadata, bounded previews, engagement-owned artifact
-  references, and 90-day partition retention maintenance. Chat messages are
-  redacted before persistence/SSE.
+  in-memory artifact store and empty/placeholder object-store credentials;
+  uploads validate plain filenames (no traversal or header-breaking
+  characters), content types, base64, and configured byte limits; downloads
+  use RFC 5987-safe names, verify SHA-256, and are audited. `traffic_records`
+  is monthly range-partitioned with explicit per-month partitions (no default
+  partition), append-only triggers, bounded timestamps, redacted
+  headers/previews/metadata/paths, database artifact FKs, engagement-owned
+  run/tool/C2/finding references, and 90-day partition retention maintenance.
+  Chat titles/messages are redacted, public message posts are limited to user
+  roles, and tool-call references are validated against the engagement.
 
 Planned for Phase 4–5:
 

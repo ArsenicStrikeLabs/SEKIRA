@@ -321,6 +321,18 @@ class Settings(BaseSettings):
             raise ValueError("SEKIRA_SANDBOX_BACKEND=simulated is not allowed in production")
         if self.artifact_store_backend == "memory":
             raise ValueError("SEKIRA_ARTIFACT_STORE_BACKEND=memory is not allowed in production")
+        if self.artifact_store_backend == "s3":
+            for field_name in (
+                "objectstore_access_key",
+                "objectstore_secret_key",
+                "objectstore_bucket",
+            ):
+                value = str(getattr(self, field_name)).strip()
+                if not value or looks_like_placeholder(value):
+                    raise ValueError(
+                        f"SEKIRA_{field_name.upper()} must be set to a non-placeholder value "
+                        "in production"
+                    )
         return self
 
     @property

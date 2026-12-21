@@ -13,7 +13,13 @@ from sekira.api.routing_helpers import client_ip
 from sekira.api.schemas import FindingCreateRequest, FindingOut, FindingUpdateRequest
 from sekira.audit import write_audit_log
 from sekira.auth import AuthContext
-from sekira.findings import create_finding, list_findings, load_finding, update_finding
+from sekira.findings import (
+    create_finding,
+    delete_finding,
+    list_findings,
+    load_finding,
+    update_finding,
+)
 
 router = APIRouter(tags=["findings"])
 
@@ -26,6 +32,8 @@ async def get_findings(
     objective_id: uuid.UUID | None = Query(default=None),
     company_id: uuid.UUID | None = Query(default=None),
     target_asset_id: uuid.UUID | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     context: AuthContext = Depends(get_current_auth),
     db: AsyncSession = Depends(get_db),
 ) -> list[FindingOut]:
@@ -38,6 +46,8 @@ async def get_findings(
         objective_id=objective_id,
         company_id=company_id,
         target_asset_id=target_asset_id,
+        limit=limit,
+        offset=offset,
     )
     return [FindingOut.from_finding(finding) for finding in findings]
 
@@ -77,7 +87,9 @@ async def post_finding(
         reproduction_steps=payload.reproduction_steps,
         evidence=payload.evidence,
         owner_id=payload.owner_id,
+        false_positive_reason=payload.false_positive_reason,
         created_by=context.user.id,
+        verified_by=context.user.id,
     )
     await write_audit_log(
         db,
@@ -103,6 +115,30 @@ async def get_finding(
     finding = await load_finding(db, finding_id)
     await require_engagement_read(db, finding.engagement_id, context)
     return FindingOut.from_finding(finding)
+
+
+@router.delete("/findings/{finding_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_finding(
+    finding_id: uuid.UUID,
+    request: Request,
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    finding = await load_finding(db, finding_id)
+    await require_engagement_write(db, finding.engagement_id, context)
+    await write_audit_log(
+        db,
+        action="finding.delete",
+        actor_type="user",
+        actor_id=context.user.id,
+        engagement_id=finding.engagement_id,
+        subject_type="finding",
+        subject_id=str(finding.id),
+        attrs={"title": finding.title, "status": finding.status},
+        ip=client_ip(request),
+    )
+    await delete_finding(db, finding)
+    await db.commit()
 
 
 @router.patch("/findings/{finding_id}", response_model=FindingOut)

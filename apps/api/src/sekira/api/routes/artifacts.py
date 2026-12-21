@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sekira.access import require_engagement_read, require_engagement_write
@@ -13,6 +13,7 @@ from sekira.api.routing_helpers import client_ip
 from sekira.api.schemas import ArtifactCreateRequest, ArtifactOut
 from sekira.artifacts import (
     ObjectStore,
+    content_disposition_header,
     create_artifact,
     decode_artifact_content,
     download_artifact,
@@ -39,11 +40,13 @@ def _get_object_store(request: Request) -> ObjectStore:
 @router.get("/engagements/{engagement_id}/artifacts", response_model=list[ArtifactOut])
 async def get_artifacts(
     engagement_id: uuid.UUID,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     context: AuthContext = Depends(get_current_auth),
     db: AsyncSession = Depends(get_db),
 ) -> list[ArtifactOut]:
     await require_engagement_read(db, engagement_id, context)
-    artifacts = await list_artifacts(db, engagement_id)
+    artifacts = await list_artifacts(db, engagement_id, limit=limit, offset=offset)
     return [ArtifactOut.from_artifact(artifact) for artifact in artifacts]
 
 
@@ -130,7 +133,7 @@ async def download_artifact_route(
         content=data,
         media_type=artifact.content_type,
         headers={
-            "Content-Disposition": f'attachment; filename="{artifact.filename}"',
+            "Content-Disposition": content_disposition_header(artifact.filename),
             "X-Content-SHA256": artifact.sha256,
             "Cache-Control": "no-store",
         },

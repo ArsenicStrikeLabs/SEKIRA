@@ -25,8 +25,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sekira.errors import AppError
 from sekira.events.service import publish_event
-from sekira.models import Artifact, Company, Finding, Objective, TargetAsset
-from sekira.redaction import redact_data
+from sekira.models import (
+    Artifact,
+    Company,
+    EngagementMember,
+    Finding,
+    Objective,
+    TargetAsset,
+)
+from sekira.redaction import redact_data, redact_text
 from sekira.taxonomy import validate_stage_and_tactic
 from sekira.validation import ensure_json_safe, ensure_no_nul
 
@@ -54,7 +61,7 @@ def _clean_optional_text(
 ) -> str | None:
     if value is None:
         return None
-    normalized = ensure_no_nul(value, field).strip()
+    normalized = redact_text(ensure_no_nul(value, field)).strip()
     if not normalized:
         return None
     if len(normalized) > limit:
@@ -171,6 +178,25 @@ async def _validate_artifact_refs(
         )
 
 
+async def _validate_owner(
+    db: AsyncSession, *, engagement_id: uuid.UUID, owner_id: uuid.UUID | None
+) -> None:
+    """Ensure a finding owner is a member of the finding's engagement."""
+
+    if owner_id is None:
+        return
+    exists = (
+        await db.execute(
+            select(EngagementMember.user_id).where(
+                EngagementMember.engagement_id == engagement_id,
+                EngagementMember.user_id == owner_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if exists is None:
+        raise AppError("not_found", "owner not found in this engagement", status_code=404)
+
+
 async def publish_finding_updated(db: AsyncSession, finding: Finding) -> None:
     await publish_event(
         db,
@@ -207,12 +233,13 @@ async def create_finding(
     reproduction_steps: str | None = None,
     evidence: Any = None,
     owner_id: uuid.UUID | None = None,
+    false_positive_reason: str | None = None,
     created_by: uuid.UUID | None = None,
     verified_by: uuid.UUID | None = None,
 ) -> Finding:
     """Create one finding and publish ``finding.updated``."""
 
-    normalized_title = ensure_no_nul(title, "title").strip()
+    normalized_title = redact_text(ensure_no_nul(title, "title")).strip()
     if not normalized_title:
         raise AppError("validation_error", "title must not be empty", status_code=422)
     if len(normalized_title) > MAX_TITLE_LENGTH:
@@ -245,8 +272,12 @@ async def create_finding(
         company_id=company_id,
         target_asset_id=target_asset_id,
     )
+    await _validate_owner(db, engagement_id=engagement_id, owner_id=owner_id)
     normalized_evidence = _normalize_evidence(evidence)
     await _validate_artifact_refs(db, engagement_id=engagement_id, evidence=normalized_evidence)
+    normalized_false_positive = _clean_optional_text(
+        false_positive_reason, "false_positive_reason", limit=4_000
+    )
     now = datetime.now(UTC)
     # A confirmed finding needs validated evidence; a false positive needs a reason.
     verified_at = now if normalized_status == FindingStatus.CONFIRMED.value else None
@@ -254,6 +285,12 @@ async def create_finding(
         raise AppError(
             "validation_error",
             "a confirmed finding requires at least one evidence item",
+            status_code=422,
+        )
+    if normalized_status == FindingStatus.FALSE_POSITIVE.value and not normalized_false_positive:
+        raise AppError(
+            "validation_error",
+            "a false positive finding requires false_positive_reason",
             status_code=422,
         )
     finding = Finding(
@@ -280,6 +317,7 @@ async def create_finding(
         owner_id=owner_id,
         verified_by=verified_by if verified_at is not None else None,
         verified_at=verified_at,
+        false_positive_reason=normalized_false_positive,
         created_by=created_by,
         created_at=now,
         updated_at=now,
@@ -308,6 +346,8 @@ async def list_findings(
     objective_id: uuid.UUID | None = None,
     company_id: uuid.UUID | None = None,
     target_asset_id: uuid.UUID | None = None,
+    limit: int = 100,
+    offset: int = 0,
 ) -> list[Finding]:
     query = select(Finding).where(Finding.engagement_id == engagement_id)
     if severity is not None:
@@ -320,7 +360,11 @@ async def list_findings(
         query = query.where(Finding.company_id == company_id)
     if target_asset_id is not None:
         query = query.where(Finding.target_asset_id == target_asset_id)
-    rows = await db.execute(query.order_by(Finding.created_at.desc(), Finding.id.desc()))
+    rows = await db.execute(
+        query.order_by(Finding.created_at.desc(), Finding.id.desc())
+        .limit(max(1, min(limit, 500)))
+        .offset(max(0, offset))
+    )
     return list(rows.scalars())
 
 
@@ -362,7 +406,7 @@ async def update_finding(
 
     now = datetime.now(UTC)
     if title is not None:
-        normalized_title = ensure_no_nul(title, "title").strip()
+        normalized_title = redact_text(ensure_no_nul(title, "title")).strip()
         if not normalized_title or len(normalized_title) > MAX_TITLE_LENGTH:
             raise AppError(
                 "validation_error",
@@ -435,6 +479,7 @@ async def update_finding(
         )
         finding.evidence = normalized_evidence
     if owner_id_provided:
+        await _validate_owner(db, engagement_id=finding.engagement_id, owner_id=owner_id)
         finding.owner_id = owner_id
     if false_positive_reason_provided:
         finding.false_positive_reason = _clean_optional_text(
@@ -443,29 +488,37 @@ async def update_finding(
     if status is not None:
         normalized_status = _validate_status(status)
         if normalized_status == FindingStatus.CONFIRMED.value:
-            if not finding.evidence:
-                raise AppError(
-                    "validation_error",
-                    "a confirmed finding requires at least one evidence item",
-                    status_code=422,
-                )
             finding.verified_by = verified_by
             finding.verified_at = now
-        elif normalized_status == FindingStatus.FALSE_POSITIVE.value:
-            if not finding.false_positive_reason:
-                raise AppError(
-                    "validation_error",
-                    "a false positive finding requires false_positive_reason",
-                    status_code=422,
-                )
-        else:
+        elif normalized_status != FindingStatus.FALSE_POSITIVE.value:
             finding.verified_by = None
             finding.verified_at = None
         finding.status = normalized_status
+    # Re-check invariants against the final state so a PATCH that only clears
+    # evidence/reason cannot bypass the confirmed/false-positive rules.
+    if finding.status == FindingStatus.CONFIRMED.value and not finding.evidence:
+        raise AppError(
+            "validation_error",
+            "a confirmed finding requires at least one evidence item",
+            status_code=422,
+        )
+    if finding.status == FindingStatus.FALSE_POSITIVE.value and not finding.false_positive_reason:
+        raise AppError(
+            "validation_error",
+            "a false positive finding requires false_positive_reason",
+            status_code=422,
+        )
     finding.updated_at = now
     await db.flush()
     await publish_finding_updated(db, finding)
     return finding
+
+
+async def delete_finding(db: AsyncSession, finding: Finding) -> None:
+    """Delete one finding; dependent objectives/traffic references set null."""
+
+    await db.delete(finding)
+    await db.flush()
 
 
 def finding_evidence_summary(finding: Finding) -> list[dict[str, Any]]:
@@ -479,6 +532,7 @@ __all__ = [
     "MAX_TEXT_LENGTH",
     "MAX_TITLE_LENGTH",
     "create_finding",
+    "delete_finding",
     "finding_evidence_summary",
     "list_findings",
     "load_finding",

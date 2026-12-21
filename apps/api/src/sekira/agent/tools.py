@@ -32,11 +32,16 @@ from sekira.artifacts import (
 )
 from sekira.audit import write_audit_log
 from sekira.c2 import load_c2_session
+from sekira.engagement_gates import (
+    engagement_for_activity,
+    ensure_engagement_ready_for_execution,
+)
 from sekira.errors import AppError
 from sekira.events.service import publish_event
 from sekira.findings import create_finding, load_finding, update_finding
 from sekira.mcp_servers import call_mcp_tool, list_mcp_tools
 from sekira.models import (
+    AgentRun,
     C2Session,
     Company,
     Engagement,
@@ -585,6 +590,8 @@ async def _playbook_run(
 ) -> dict[str, Any]:
     if context.settings is None:
         raise AppError("service_unavailable", "settings are not available", status_code=503)
+    engagement = await engagement_for_activity(db, context.engagement_id)
+    await ensure_engagement_ready_for_execution(db, engagement)
     playbook = await load_playbook_by_slug(db, args.slug)
     objective_id = args.objective_id or context.objective.id
     if objective_id != context.objective.id:
@@ -602,6 +609,9 @@ async def _playbook_run(
         created_by=None,
         settings=context.settings,
     )
+    agent_run = await db.get(AgentRun, context.run_id)
+    if agent_run is not None and agent_run.playbook_run_id is None:
+        agent_run.playbook_run_id = run.id
     return {
         "playbook_run_id": str(run.id),
         "playbook": playbook.slug,

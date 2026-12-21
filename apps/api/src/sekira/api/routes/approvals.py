@@ -51,6 +51,10 @@ async def get_approval(
 ) -> ApprovalOut:
     approval = await load_approval(db, approval_id)
     await require_engagement_read(db, approval.engagement_id, context)
+    expired = await expire_stale_approvals(db, engagement_id=approval.engagement_id)
+    if expired:
+        await db.commit()
+        approval = await load_approval(db, approval_id)
     return ApprovalOut.from_approval(approval)
 
 

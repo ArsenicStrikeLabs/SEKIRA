@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sekira.errors import AppError
 from sekira.models import Skill, SkillVersion
+from sekira.taxonomy import validate_stage_and_tactic
 from sekira.validation import ensure_json_safe, ensure_no_nul
 
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9._/-]{0,127}$")
@@ -150,24 +151,27 @@ def validate_skill_manifest(manifest: dict[str, Any], *, slug: str, version: str
     normalized["requires_approval"] = bool(normalized.get("requires_approval", False))
     normalized["inputs"] = _validate_io_map(normalized.get("inputs"), "manifest.inputs")
     normalized["outputs"] = _validate_io_map(normalized.get("outputs"), "manifest.outputs")
-    if normalized.get("killchain_stage") is not None:
-        from sekira_core.killchain import KillChainStage
-
-        try:
-            normalized["killchain_stage"] = KillChainStage(str(normalized["killchain_stage"])).value
-        except ValueError as exc:
-            raise AppError(
-                "validation_error",
-                f"invalid manifest.killchain_stage: {normalized['killchain_stage']!r}",
-                status_code=422,
-            ) from exc
-    if normalized.get("attack_technique") is not None:
-        normalized["attack_technique"] = (
-            ensure_no_nul(str(normalized["attack_technique"]), "manifest.attack_technique").strip()[
-                :32
-            ]
-            or None
+    stage_value = normalized.get("killchain_stage")
+    technique_value = normalized.get("attack_technique")
+    technique = (
+        ensure_no_nul(str(technique_value), "manifest.attack_technique").strip()
+        if technique_value is not None
+        else None
+    )
+    if technique and stage_value is None:
+        raise AppError(
+            "validation_error",
+            "manifest.attack_technique requires manifest.killchain_stage",
+            status_code=422,
         )
+    if stage_value is not None:
+        stage, _tactic, validated_technique = validate_stage_and_tactic(
+            str(stage_value), None, technique or None
+        )
+        normalized["killchain_stage"] = stage.value
+        normalized["attack_technique"] = validated_technique
+    elif "attack_technique" in normalized:
+        normalized["attack_technique"] = None
     return normalized
 
 
@@ -225,8 +229,13 @@ async def create_skill(
         slug=normalized_slug,
         version=resolved_version,
     )
-    if normalized_tags and not resolved_manifest.get("tags"):
-        resolved_manifest["tags"] = normalized_tags
+    # Outer skill columns are canonical; keep the manifest synchronized so
+    # risk/name/tags cannot disagree between the skill row and its version.
+    resolved_manifest["name"] = normalized_name
+    resolved_manifest["risk_level"] = normalized_risk
+    final_tags = normalized_tags or list(resolved_manifest.get("tags") or [])
+    resolved_manifest["tags"] = final_tags
+    normalized_tags = final_tags
     existing = (
         await db.execute(select(Skill.id).where(Skill.slug == normalized_slug))
     ).scalar_one_or_none()
@@ -330,6 +339,9 @@ async def add_skill_version(
         slug=skill.slug,
         version=resolved_version,
     )
+    resolved_manifest["name"] = skill.name
+    resolved_manifest["risk_level"] = skill.risk_level
+    resolved_manifest["tags"] = list(skill.tags or [])
     now = datetime.now(UTC)
     row = SkillVersion(
         id=uuid.uuid4(),

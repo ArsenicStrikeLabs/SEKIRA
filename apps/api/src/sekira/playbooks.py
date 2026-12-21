@@ -25,7 +25,14 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from sekira_core.domain import (
     ApprovalStatus,
     PlaybookRunStatus,
@@ -43,13 +50,36 @@ from sekira.errors import AppError
 from sekira.events.service import publish_event
 from sekira.findings import create_finding
 from sekira.models import Approval, Playbook, PlaybookRun, PlaybookStep
+from sekira.redaction import redact_data
 from sekira.skills import load_skill_by_slug, load_skill_version, validate_slug
 from sekira.taxonomy import validate_stage_and_tactic
 from sekira.validation import ensure_json_safe, ensure_no_nul, sanitize_untrusted_json
 
 MAX_PLAYBOOK_STEPS = 50
 MAX_STEP_OUTPUT_CHARS = 16_000
+MAX_STEP_ID_LENGTH = 64
+INTERNAL_ACTIONS: frozenset[str] = frozenset({"noop", "create_finding", "request_approval"})
 _TEMPLATE = re.compile(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}")
+_CRITERIA_PATH = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
+
+
+def _parse_success_criteria(criteria: str) -> tuple[str, str, Any]:
+    """Parse a restricted ``path == literal`` / ``path != literal`` check."""
+
+    normalized = criteria.strip()
+    for operator in ("==", "!="):
+        if operator in normalized:
+            path, _, literal = normalized.partition(operator)
+            clean_path = path.strip()
+            raw_literal = literal.strip()
+            if not _CRITERIA_PATH.match(clean_path) or not raw_literal:
+                break
+            try:
+                expected = json.loads(raw_literal)
+            except json.JSONDecodeError:
+                expected = raw_literal.strip("'\"")
+            return operator, clean_path, expected
+    raise ValueError("success_criteria must use 'path == value' or 'path != value'")
 
 
 class PlaybookStepDefinition(BaseModel):
@@ -57,7 +87,7 @@ class PlaybookStepDefinition(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    id: str = Field(min_length=1, max_length=128)
+    id: str = Field(min_length=1, max_length=MAX_STEP_ID_LENGTH)
     uses: str = Field(min_length=1, max_length=256)
     with_: dict[str, Any] = Field(default_factory=dict, alias="with")
     depends_on: list[str] = Field(default_factory=list)
@@ -73,7 +103,7 @@ class PlaybookStepDefinition(BaseModel):
     @classmethod
     def _validate_step_id(cls, value: str) -> str:
         normalized = ensure_no_nul(value, "step.id").strip()
-        if not re.match(r"^[A-Za-z][A-Za-z0-9_-]{0,127}$", normalized):
+        if not re.match(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$", normalized):
             raise ValueError("step id must start with a letter and use letters, digits, _ or -")
         return normalized
 
@@ -84,9 +114,33 @@ class PlaybookStepDefinition(BaseModel):
         if ":" not in normalized:
             raise ValueError("step uses must be 'internal:<action>' or 'skill:<slug>'")
         kind, _, target = normalized.partition(":")
-        if kind not in {"internal", "skill"} or not target:
+        if kind == "internal":
+            if target not in INTERNAL_ACTIONS:
+                raise ValueError(
+                    f"unsupported internal action: {target!r}; allowed: {sorted(INTERNAL_ACTIONS)}"
+                )
+        elif kind == "skill":
+            try:
+                validate_slug(target, "step.uses")
+            except AppError as exc:
+                raise ValueError(exc.message) from exc
+        else:
             raise ValueError("step uses must be 'internal:<action>' or 'skill:<slug>'")
         return normalized
+
+    @field_validator("success_criteria")
+    @classmethod
+    def _validate_success_criteria(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        _parse_success_criteria(value)
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _validate_attack_metadata(self) -> PlaybookStepDefinition:
+        if self.attack_technique is not None and self.stage is None:
+            raise ValueError("step attack_technique requires a stage")
+        return self
 
 
 class PlaybookDefinition(BaseModel):
@@ -106,7 +160,16 @@ class PlaybookDefinition(BaseModel):
     @field_validator("id")
     @classmethod
     def _validate_id(cls, value: str) -> str:
-        return validate_slug(value, "id")
+        normalized = validate_slug(value, "id")
+        if "/" in normalized:
+            raise ValueError("playbook id must not contain '/'")
+        return normalized
+
+    @model_validator(mode="after")
+    def _validate_attack_metadata(self) -> PlaybookDefinition:
+        if self.attack_technique is not None and self.stage is None:
+            raise ValueError("attack_technique requires a stage")
+        return self
 
     @field_validator("inputs")
     @classmethod
@@ -369,7 +432,14 @@ def _render_value(value: Any, context: dict[str, Any]) -> Any:
         if whole is not None:
             # Preserve the original type when the whole string is a placeholder.
             return _resolve_path(context, whole.group(1))
-        return _TEMPLATE.sub(lambda match: str(_resolve_path(context, match.group(1)) or ""), value)
+        return _TEMPLATE.sub(
+            lambda match: (
+                ""
+                if (resolved := _resolve_path(context, match.group(1))) is None
+                else str(resolved)
+            ),
+            value,
+        )
     if isinstance(value, dict):
         return {key: _render_value(item, context) for key, item in value.items()}
     if isinstance(value, list):
@@ -380,22 +450,12 @@ def _render_value(value: Any, context: dict[str, Any]) -> Any:
 def _evaluate_success_criteria(criteria: str, output: dict[str, Any]) -> bool:
     """Evaluate a restricted ``path == literal`` / ``path != literal`` check."""
 
-    normalized = criteria.strip()
-    for operator in ("==", "!="):
-        if operator in normalized:
-            path, _, literal = normalized.partition(operator)
-            actual = _resolve_path(output, path.strip())
-            raw_literal = literal.strip()
-            try:
-                expected = json.loads(raw_literal)
-            except json.JSONDecodeError:
-                expected = raw_literal.strip("'\"")
-            return bool(actual == expected if operator == "==" else actual != expected)
-    raise AppError(
-        "validation_error",
-        "success_criteria must use 'path == value' or 'path != value'",
-        status_code=422,
-    )
+    try:
+        operator, path, expected = _parse_success_criteria(criteria)
+    except ValueError as exc:
+        raise AppError("validation_error", str(exc), status_code=422) from exc
+    actual = _resolve_path(output, path)
+    return bool(actual == expected if operator == "==" else actual != expected)
 
 
 # --- Engine ------------------------------------------------------------------
@@ -544,7 +604,9 @@ async def _execute_step(
     step.started_at = now
     step.updated_at = now
     await publish_step_updated(db, run, step)
-    payload = _render_value(step_definition.with_, context)
+    rendered = _render_value(step_definition.with_, context)
+    payload: dict[str, Any] = rendered if isinstance(rendered, dict) else {}
+    payload = redact_data(ensure_json_safe(payload, "step payload"))
     if not isinstance(payload, dict):
         payload = {}
     # A step-level approval gate blocks execution until an operator approves.
@@ -590,7 +652,9 @@ async def _execute_step(
             output = await _run_internal_action(
                 db, run=run, step_definition=step_definition, payload=payload
             )
-        output = sanitize_untrusted_json(ensure_json_safe(output, "step output"))
+        output = redact_data(sanitize_untrusted_json(ensure_json_safe(output, "step output")))
+        if not isinstance(output, dict):
+            output = {"value": output}
         if step_definition.success_criteria is not None and not _evaluate_success_criteria(
             step_definition.success_criteria, output
         ):
@@ -612,6 +676,82 @@ async def _execute_step(
     step.updated_at = step.ended_at
     await publish_step_updated(db, run, step)
     return False
+
+
+async def _fail_run_for_step(
+    db: AsyncSession,
+    *,
+    run: PlaybookRun,
+    steps_by_key: dict[str, PlaybookStep],
+    step: PlaybookStep,
+    reason: str,
+) -> PlaybookRun:
+    """Mark a step/run failed and skip every other unfinished step."""
+
+    now = datetime.now(UTC)
+    step.status = PlaybookStepStatus.FAILED.value
+    step.error = reason[:2_000]
+    step.ended_at = now
+    step.updated_at = now
+    run.status = PlaybookRunStatus.FAILED.value
+    run.error = f"step {step.step_key} failed: {step.error}"
+    run.ended_at = now
+    run.updated_at = now
+    await publish_step_updated(db, run, step)
+    for other in steps_by_key.values():
+        if other.id == step.id:
+            continue
+        if other.status in {
+            PlaybookStepStatus.PENDING.value,
+            PlaybookStepStatus.WAITING_APPROVAL.value,
+        }:
+            if other.status == PlaybookStepStatus.WAITING_APPROVAL.value and other.approval_id:
+                other_approval = await db.get(Approval, other.approval_id)
+                if (
+                    other_approval is not None
+                    and other_approval.status == ApprovalStatus.PENDING.value
+                ):
+                    other_approval.status = ApprovalStatus.CANCELLED.value
+                    other_approval.updated_at = now
+                    await publish_event(
+                        db,
+                        EventType.APPROVAL_DECIDED,
+                        {"approval_id": str(other_approval.id), "status": other_approval.status},
+                        engagement_id=run.engagement_id,
+                    )
+            other.status = PlaybookStepStatus.SKIPPED.value
+            other.ended_at = now
+            other.updated_at = now
+            await publish_step_updated(db, run, other)
+    await publish_run_updated(db, run)
+    return run
+
+
+async def fail_playbook_run_for_approval(
+    db: AsyncSession, *, approval_id: uuid.UUID, reason: str
+) -> None:
+    """Fail the waiting playbook step/run linked to an expired/denied approval."""
+
+    step = (
+        await db.execute(
+            select(PlaybookStep).where(
+                PlaybookStep.approval_id == approval_id,
+                PlaybookStep.status == PlaybookStepStatus.WAITING_APPROVAL.value,
+            )
+        )
+    ).scalar_one_or_none()
+    if step is None:
+        return
+    run = await db.get(PlaybookRun, step.playbook_run_id)
+    if run is None or run.status not in {
+        PlaybookRunStatus.PENDING.value,
+        PlaybookRunStatus.RUNNING.value,
+        PlaybookRunStatus.WAITING_APPROVAL.value,
+    }:
+        return
+    steps = await list_playbook_steps(db, run.id)
+    steps_by_key = {item.step_key: item for item in steps}
+    await _fail_run_for_step(db, run=run, steps_by_key=steps_by_key, step=step, reason=reason)
 
 
 async def _advance(
@@ -666,28 +806,26 @@ async def _advance(
             return run
         if step.status == PlaybookStepStatus.FAILED.value:
             # Failure halts the DAG; remaining steps are marked skipped.
-            run.status = PlaybookRunStatus.FAILED.value
-            run.error = f"step {step.step_key} failed: {step.error}"
-            run.ended_at = datetime.now(UTC)
-            run.updated_at = run.ended_at
-            for remaining in definition.steps:
-                other = steps_by_key[remaining.id]
-                if other.status == PlaybookStepStatus.PENDING.value:
-                    other.status = PlaybookStepStatus.SKIPPED.value
-                    other.updated_at = datetime.now(UTC)
-                    await publish_step_updated(db, run, other)
-            await publish_run_updated(db, run)
+            await _fail_run_for_step(
+                db,
+                run=run,
+                steps_by_key=steps_by_key,
+                step=step,
+                reason=step.error or "step failed",
+            )
             return run
 
     run.status = PlaybookRunStatus.SUCCEEDED.value
     run.ended_at = datetime.now(UTC)
     run.updated_at = run.ended_at
     run.error = None
-    run.outputs = {
+    raw_outputs = {
         key: {"output": step.output, "status": step.status}
         for key, step in steps_by_key.items()
         if step.output
     }
+    redacted_outputs = redact_data(raw_outputs)
+    run.outputs = redacted_outputs if isinstance(redacted_outputs, dict) else {}
     await publish_run_updated(db, run)
     return run
 
@@ -705,9 +843,11 @@ async def start_playbook_run(
     """Create and execute one playbook run."""
 
     definition = PlaybookDefinition.model_validate(playbook.definition)
-    normalized_inputs = ensure_json_safe(inputs or {}, "inputs")
-    if not isinstance(normalized_inputs, dict):
+    safe_inputs = ensure_json_safe(inputs or {}, "inputs")
+    if not isinstance(safe_inputs, dict):
         raise AppError("validation_error", "inputs must be an object", status_code=422)
+    redacted_inputs = redact_data(safe_inputs)
+    normalized_inputs = redacted_inputs if isinstance(redacted_inputs, dict) else {}
     missing = [name for name in definition.inputs if name not in normalized_inputs]
     if missing:
         raise AppError(
@@ -725,6 +865,7 @@ async def start_playbook_run(
         status=PlaybookRunStatus.PENDING.value,
         inputs=normalized_inputs,
         outputs={},
+        definition=definition.model_dump(by_alias=True, mode="json"),
         created_by=created_by,
         created_at=now,
         updated_at=now,
@@ -757,7 +898,8 @@ async def resume_playbook_run(
     """
 
     playbook = await load_playbook(db, run.playbook_id)
-    definition = PlaybookDefinition.model_validate(playbook.definition)
+    raw_definition = run.definition if run.definition else playbook.definition
+    definition = PlaybookDefinition.model_validate(raw_definition)
     steps = await list_playbook_steps(db, run.id)
     steps_by_key = {step.step_key: step for step in steps}
     step = steps_by_key.get(step_key)
@@ -777,17 +919,13 @@ async def resume_playbook_run(
             status_code=409,
         )
     if approval_row is None or approval_row.status != ApprovalStatus.APPROVED.value:
-        step.status = PlaybookStepStatus.FAILED.value
-        step.error = "approval was not granted"
-        step.ended_at = datetime.now(UTC)
-        step.updated_at = step.ended_at
-        run.status = PlaybookRunStatus.FAILED.value
-        run.error = f"step {step_key} approval was not granted"
-        run.ended_at = datetime.now(UTC)
-        run.updated_at = run.ended_at
-        await publish_step_updated(db, run, step)
-        await publish_run_updated(db, run)
-        return run
+        return await _fail_run_for_step(
+            db,
+            run=run,
+            steps_by_key=steps_by_key,
+            step=step,
+            reason="approval was not granted",
+        )
     step.status = PlaybookStepStatus.PENDING.value
     step.updated_at = datetime.now(UTC)
     await publish_step_updated(db, run, step)
@@ -832,6 +970,17 @@ async def cancel_playbook_run(db: AsyncSession, *, run: PlaybookRun) -> Playbook
             PlaybookStepStatus.RUNNING.value,
             PlaybookStepStatus.WAITING_APPROVAL.value,
         }:
+            if step.approval_id is not None:
+                approval = await db.get(Approval, step.approval_id)
+                if approval is not None and approval.status == ApprovalStatus.PENDING.value:
+                    approval.status = ApprovalStatus.CANCELLED.value
+                    approval.updated_at = now
+                    await publish_event(
+                        db,
+                        EventType.APPROVAL_DECIDED,
+                        {"approval_id": str(approval.id), "status": approval.status},
+                        engagement_id=run.engagement_id,
+                    )
             step.status = PlaybookStepStatus.CANCELLED.value
             step.ended_at = now
             step.updated_at = now
@@ -846,6 +995,7 @@ __all__ = [
     "PlaybookStepDefinition",
     "cancel_playbook_run",
     "create_playbook",
+    "fail_playbook_run_for_approval",
     "list_playbook_runs",
     "list_playbook_steps",
     "list_playbooks",

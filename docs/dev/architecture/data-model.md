@@ -6,7 +6,7 @@ PostgreSQL 16 is the only source of truth. Redis 7 is only the ARQ queue and
 cache. The S3-compatible object store stores artifacts. OpenBao stores secrets.
 
 This document covers the target v1 schema. Sections marked **(Current)** exist
-in migrations `0001`–`0007`; sections marked **(Planned)** describe tables that
+in migrations `0001`–`0008`; sections marked **(Planned)** describe tables that
 arrive in Phase 4–5. Columns shown for planned tables are design targets, not
 yet in the database.
 
@@ -120,8 +120,8 @@ skill_versions(id, skill_id, version, manifest JSONB, content,
 playbooks(id, slug UNIQUE, name, description, version, definition JSONB,
           created_by, created_at, updated_at)
 playbook_runs(id, engagement_id, playbook_id, objective_id, status,
-              inputs JSONB, outputs JSONB, error, created_by,
-              started_at, ended_at, created_at, updated_at)
+              inputs JSONB, outputs JSONB, definition JSONB, error,
+              created_by, started_at, ended_at, created_at, updated_at)
 playbook_steps(id, playbook_run_id, step_key, status, attempt,
                stage, attack_technique, output JSONB, approval_id,
                error, started_at, ended_at, created_at, updated_at)
@@ -138,8 +138,11 @@ checksum. `playbook_steps.status` uses `pending`, `running`,
 `playbook_runs.status` uses `pending`, `running`, `waiting_approval`,
 `succeeded`, `failed`, and `cancelled`. `approvals.status` uses `pending`,
 `approved`, `denied`, `expired`, `cancelled`, and `consumed`; `fingerprint` is a SHA-256 over
-the action scope (subject/action/target/redacted arguments) and `consumed_at`
-enforces single-use approval semantics.
+the action scope (subject/action/redacted target/redacted arguments), a unique
+partial index enforces one pending fingerprint per engagement, and `consumed_at`
+plus the `consumed` status enforce single-use approval semantics. `playbook_runs.definition`
+snapshots the validated playbook document used at run start so later playbook
+replacements cannot change an in-flight approval gate.
 
 ## MCP, Shell, and C2 (Current — Phase 2)
 
@@ -225,8 +228,10 @@ Reports use `format` values `markdown`, `pdf`, and `json`.
 
 `events`, `logs`, `traffic_records`, and `audit_logs` are **(Current)**.
 `traffic_records` is monthly range-partitioned by `started_at` with composite
-primary key `(id, started_at)`, a default partition, and append-only triggers
-rejecting `UPDATE`, `DELETE`, and `TRUNCATE`.
+primary key `(id, started_at)`, explicit per-month partitions (no default
+partition), append-only triggers rejecting `UPDATE`, `DELETE`, and `TRUNCATE`,
+and artifact foreign keys for request/response/PCAP evidence. `started_at` is
+bounded to the retention/partition window.
 
 ```sql
 events(id BIGSERIAL, engagement_id, run_id, type, payload JSONB,
@@ -355,7 +360,8 @@ Current (Phase 0–2):
 Current (Phase 3):
 
 - `traffic_records`: monthly partitions maintained by
-  `sekira_ensure_traffic_partitions`/`sekira_drop_expired_traffic_partitions`;
+  `sekira_ensure_traffic_partition_for`/`sekira_ensure_traffic_partitions` and
+  `sekira_drop_expired_traffic_partitions`;
   expired partitions past `SEKIRA_TRAFFIC_RETENTION_DAYS` (default 90) are
   dropped whole while retained rows stay append-only. PCAP/evidence artifacts
   follow the engagement retention policy.

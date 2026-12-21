@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { Check, MessageSquare, Plus, ShieldCheck, Trash2, X } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 
 import { AppShell } from "@/components/app-shell";
 import { Badge } from "@/components/ui/badge";
@@ -17,6 +17,7 @@ import {
   errorMessage,
   getEngagement,
   listApprovals,
+  listArtifacts,
   listFindings,
   listThreadMessages,
   listThreads,
@@ -24,6 +25,7 @@ import {
   updateFinding,
 } from "@/lib/api";
 import { meQueryOptions } from "@/lib/queries";
+import { useEventStream } from "@/lib/use-event-stream";
 
 const selectClass =
   "flex h-10 w-full rounded-md border border-input bg-background/60 px-3 py-2 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -49,6 +51,7 @@ export function ChatPage() {
   const { engagementId } = useParams({ from: "/engagements/$engagementId/chat" });
   const { data: user } = useSuspenseQuery(meQueryOptions);
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [notice, setNotice] = useState<string | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [threadTitle, setThreadTitle] = useState("");
@@ -58,6 +61,16 @@ export function ChatPage() {
   const [findingStage, setFindingStage] = useState("reconnaissance");
   const [findingDescription, setFindingDescription] = useState("");
   const [findingEvidence, setFindingEvidence] = useState("");
+  const [findingCvss, setFindingCvss] = useState("");
+  const [findingTactic, setFindingTactic] = useState("");
+  const [findingTechnique, setFindingTechnique] = useState("");
+  const [findingCategory, setFindingCategory] = useState("");
+  const [findingCwe, setFindingCwe] = useState("");
+  const [findingOwasp, setFindingOwasp] = useState("");
+  const [findingImpact, setFindingImpact] = useState("");
+  const [findingRemediation, setFindingRemediation] = useState("");
+  const [findingReproduction, setFindingReproduction] = useState("");
+  const [findingArtifactId, setFindingArtifactId] = useState("");
   const [denyReasons, setDenyReasons] = useState<Record<string, string>>({});
   const [falsePositiveReasons, setFalsePositiveReasons] = useState<Record<string, string>>({});
 
@@ -87,35 +100,27 @@ export function ChatPage() {
     queryKey: ["engagement", engagementId, "findings"],
     queryFn: () => listFindings(engagementId),
   });
-
-  useEffect(() => {
-    const source = new EventSource(
-      `/api/v1/engagements/${engagementId}/stream?types=agent.chat.message,approval.requested,approval.decided,finding.updated`,
-      { withCredentials: true },
-    );
-    const refresh = () => {
-      void queryClient.invalidateQueries({ queryKey: ["engagement", engagementId] });
-    };
-    for (const type of [
-      "agent.chat.message",
-      "approval.requested",
-      "approval.decided",
-      "finding.updated",
-    ]) {
-      source.addEventListener(type, refresh);
-    }
-    return () => {
-      for (const type of [
-        "agent.chat.message",
-        "approval.requested",
-        "approval.decided",
-        "finding.updated",
-      ]) {
-        source.removeEventListener(type, refresh);
-      }
-      source.close();
-    };
-  }, [engagementId, queryClient]);
+  const artifacts = useQuery({
+    queryKey: ["engagement", engagementId, "artifacts"],
+    queryFn: () => listArtifacts(engagementId),
+  });
+  const refreshStream = () => {
+    void queryClient.invalidateQueries({ queryKey: ["engagement", engagementId] });
+  };
+  const streamStatus = useEventStream(
+    `/api/v1/engagements/${engagementId}/stream?types=agent.chat.message,approval.requested,approval.decided,finding.updated`,
+    {
+      onUnauthorized: () => {
+        void navigate({ to: "/login", replace: true });
+      },
+      events: {
+        "agent.chat.message": refreshStream,
+        "approval.requested": refreshStream,
+        "approval.decided": refreshStream,
+        "finding.updated": refreshStream,
+      },
+    },
+  );
 
   const canWrite =
     engagement.data !== undefined &&
@@ -171,18 +176,47 @@ export function ChatPage() {
   const findingMutation = useMutation({
     mutationFn: () => {
       const note = findingEvidence.trim();
+      const evidence: Array<Record<string, unknown>> = [];
+      if (findingArtifactId || note) {
+        evidence.push({
+          ...(findingArtifactId ? { artifact_id: findingArtifactId } : {}),
+          ...(note ? { note } : {}),
+        });
+      }
+      const cvssValue = findingCvss.trim() ? Number(findingCvss) : undefined;
       return createFinding(engagementId, {
         title: findingTitle.trim(),
         severity: findingSeverity,
         killchain_stage: findingStage,
+        ...(cvssValue !== undefined && Number.isFinite(cvssValue) ? { cvss: cvssValue } : {}),
+        ...(findingTactic.trim() ? { attack_tactic: findingTactic.trim() } : {}),
+        ...(findingTechnique.trim() ? { attack_technique: findingTechnique.trim() } : {}),
+        ...(findingCategory.trim() ? { category: findingCategory.trim() } : {}),
+        ...(findingCwe.trim() ? { cwe: findingCwe.trim() } : {}),
+        ...(findingOwasp.trim() ? { owasp: findingOwasp.trim() } : {}),
         ...(findingDescription.trim() ? { description: findingDescription.trim() } : {}),
-        ...(note ? { evidence: [{ note }] } : {}),
+        ...(findingImpact.trim() ? { impact: findingImpact.trim() } : {}),
+        ...(findingRemediation.trim() ? { remediation: findingRemediation.trim() } : {}),
+        ...(findingReproduction.trim()
+          ? { reproduction_steps: findingReproduction.trim() }
+          : {}),
+        ...(evidence.length > 0 ? { evidence } : {}),
       });
     },
     onSuccess: async () => {
       setFindingTitle("");
       setFindingDescription("");
       setFindingEvidence("");
+      setFindingCvss("");
+      setFindingTactic("");
+      setFindingTechnique("");
+      setFindingCategory("");
+      setFindingCwe("");
+      setFindingOwasp("");
+      setFindingImpact("");
+      setFindingRemediation("");
+      setFindingReproduction("");
+      setFindingArtifactId("");
       setNotice("Finding recorded.");
       await refresh();
     },
@@ -223,6 +257,7 @@ export function ChatPage() {
               {engagement.data?.name ?? "Engagement"} · persisted threads, human-in-the-loop
               approvals, and validated findings.
             </p>
+            <p className="text-xs text-muted-foreground">Live stream: {streamStatus}</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button asChild size="sm" variant="outline">
@@ -490,8 +525,29 @@ export function ChatPage() {
                     {finding.killchain_stage ? (
                       <p className="mt-1 text-[11px] text-muted-foreground">
                         stage {finding.killchain_stage}
+                        {finding.attack_tactic ? ` · ${finding.attack_tactic}` : ""}
                         {finding.attack_technique ? ` · ${finding.attack_technique}` : ""}
+                        {finding.cvss !== null ? ` · CVSS ${finding.cvss}` : ""}
                       </p>
+                    ) : null}
+                    {finding.category || finding.cwe || finding.owasp ? (
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        {[finding.category, finding.cwe, finding.owasp]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    ) : null}
+                    {finding.evidence.length > 0 ? (
+                      <ul className="mt-1 space-y-1 text-[11px] text-muted-foreground">
+                        {finding.evidence.map((item, index) => (
+                          <li key={index} className="font-mono">
+                            {typeof item.artifact_id === "string"
+                              ? `artifact ${item.artifact_id.slice(0, 8)}`
+                              : "evidence"}
+                            {typeof item.note === "string" ? `: ${item.note}` : ""}
+                          </li>
+                        ))}
+                      </ul>
                     ) : null}
                     {canWrite && finding.status !== "false_positive" ? (
                       <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -613,6 +669,108 @@ export function ChatPage() {
                       value={findingDescription}
                       onChange={(event) => setFindingDescription(event.target.value)}
                     />
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="finding-cvss">CVSS</Label>
+                      <Input
+                        id="finding-cvss"
+                        type="number"
+                        min={0}
+                        max={10}
+                        step={0.1}
+                        value={findingCvss}
+                        onChange={(event) => setFindingCvss(event.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="finding-tactic">ATT&CK tactic</Label>
+                      <Input
+                        id="finding-tactic"
+                        value={findingTactic}
+                        onChange={(event) => setFindingTactic(event.target.value)}
+                        placeholder="TA0043"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="finding-technique">ATT&CK technique</Label>
+                      <Input
+                        id="finding-technique"
+                        value={findingTechnique}
+                        onChange={(event) => setFindingTechnique(event.target.value)}
+                        placeholder="T1595"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="finding-category">Category</Label>
+                      <Input
+                        id="finding-category"
+                        value={findingCategory}
+                        onChange={(event) => setFindingCategory(event.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="finding-cwe">CWE</Label>
+                      <Input
+                        id="finding-cwe"
+                        value={findingCwe}
+                        onChange={(event) => setFindingCwe(event.target.value)}
+                        placeholder="CWE-79"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="finding-owasp">OWASP</Label>
+                      <Input
+                        id="finding-owasp"
+                        value={findingOwasp}
+                        onChange={(event) => setFindingOwasp(event.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor="finding-impact">Impact</Label>
+                      <Input
+                        id="finding-impact"
+                        value={findingImpact}
+                        onChange={(event) => setFindingImpact(event.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="finding-remediation">Remediation</Label>
+                      <Input
+                        id="finding-remediation"
+                        value={findingRemediation}
+                        onChange={(event) => setFindingRemediation(event.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="finding-reproduction">Reproduction steps</Label>
+                    <Input
+                      id="finding-reproduction"
+                      value={findingReproduction}
+                      onChange={(event) => setFindingReproduction(event.target.value)}
+                      placeholder="Redacted steps to reproduce"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="finding-artifact">Evidence artifact</Label>
+                    <select
+                      id="finding-artifact"
+                      className={selectClass}
+                      value={findingArtifactId}
+                      onChange={(event) => setFindingArtifactId(event.target.value)}
+                    >
+                      <option value="">No artifact</option>
+                      {(artifacts.data ?? []).map((artifact) => (
+                        <option key={artifact.id} value={artifact.id}>
+                          {artifact.filename} ({artifact.size_bytes}B)
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   <div className="space-y-1">
                     <Label htmlFor="finding-evidence">Evidence note</Label>

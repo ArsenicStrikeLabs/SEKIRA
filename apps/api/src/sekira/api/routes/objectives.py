@@ -134,7 +134,11 @@ async def execute_objective(
         else None
     )
     run = await create_run_for_objective(
-        db, objective=objective, settings=request.app.state.settings, budget=budget
+        db,
+        objective=objective,
+        settings=request.app.state.settings,
+        budget=budget,
+        thread_id=payload.thread_id if payload is not None else None,
     )
     await write_audit_log(
         db,

@@ -119,6 +119,25 @@ describe("useEventStream", () => {
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
 
+  it("dispatches named event handlers", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const queryClient = new QueryClient();
+    const handler = vi.fn();
+    renderHook(
+      () =>
+        useEventStream("/api/v1/engagements/e1/stream?types=traffic.record", {
+          events: { "traffic.record": handler },
+        }),
+      { wrapper: wrapperFor(queryClient) },
+    );
+    const source = FakeEventSource.instances[0];
+    expect(source).toBeDefined();
+    act(() => {
+      source?.emit("traffic.record");
+    });
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps reconnecting on transient network errors", async () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("network down")));

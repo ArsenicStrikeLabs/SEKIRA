@@ -11,7 +11,7 @@ importer.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sekira_core.domain import TRAFFIC_KIND_VALUES, TrafficKind
@@ -22,7 +22,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sekira.config import Settings
 from sekira.errors import AppError
 from sekira.events.service import publish_event
-from sekira.models import Artifact, TrafficRecord
+from sekira.models import (
+    AgentRun,
+    Artifact,
+    C2Session,
+    Finding,
+    ToolCall,
+    TrafficRecord,
+)
 from sekira.redaction import redact_data, redact_headers, redact_text
 from sekira.validation import ensure_json_safe, ensure_no_nul, normalize_utc_datetime
 
@@ -46,7 +53,7 @@ def _validate_kind(kind: str) -> str:
 def _clean_optional(value: str | None, field: str, *, limit: int) -> str | None:
     if value is None:
         return None
-    normalized = ensure_no_nul(value, field).strip()
+    normalized = redact_text(ensure_no_nul(value, field)).strip()
     if not normalized:
         return None
     if len(normalized) > limit:
@@ -96,6 +103,48 @@ async def _validate_artifact_refs(
             status_code=404,
             details={"artifact_ids": missing},
         )
+
+
+async def _validate_engagement_refs(
+    db: AsyncSession,
+    *,
+    engagement_id: uuid.UUID,
+    run_id: uuid.UUID | None,
+    tool_call_id: uuid.UUID | None,
+    c2_session_id: uuid.UUID | None,
+    finding_id: uuid.UUID | None,
+) -> None:
+    """Ensure optional traffic references belong to the same engagement."""
+
+    checks: tuple[tuple[str, Any, Any], ...] = (
+        ("run_id", AgentRun, run_id),
+        ("tool_call_id", ToolCall, tool_call_id),
+        ("c2_session_id", C2Session, c2_session_id),
+        ("finding_id", Finding, finding_id),
+    )
+    for field, model, value in checks:
+        if value is None:
+            continue
+        exists = (
+            await db.execute(
+                select(model.id).where(model.id == value, model.engagement_id == engagement_id)
+            )
+        ).scalar_one_or_none()
+        if exists is None:
+            raise AppError(
+                "not_found",
+                f"traffic record {field} not found in this engagement",
+                status_code=404,
+            )
+
+
+async def ensure_traffic_partition_for(db: AsyncSession, *, moment: datetime) -> None:
+    """Ensure the monthly partition covering ``moment`` exists."""
+
+    await db.execute(
+        text("SELECT sekira_ensure_traffic_partition_for(:moment)"),
+        {"moment": moment},
+    )
 
 
 async def ensure_traffic_partitions(db: AsyncSession, *, months_ahead: int) -> None:
@@ -155,7 +204,16 @@ async def create_traffic_record(
     ):
         if value < 0:
             raise AppError("validation_error", f"{field} must be non-negative", status_code=422)
-    moment = normalize_utc_datetime(started_at, "started_at") or datetime.now(UTC)
+    now = datetime.now(UTC)
+    moment = normalize_utc_datetime(started_at, "started_at") or now
+    earliest = now - timedelta(days=settings.traffic_retention_days)
+    latest = now + timedelta(days=31 * (settings.traffic_partition_months_ahead + 1))
+    if moment < earliest or moment > latest:
+        raise AppError(
+            "validation_error",
+            "started_at is outside the traffic retention/partition window",
+            status_code=422,
+        )
     normalized_metadata = ensure_json_safe(metadata or {}, "metadata")
     if not isinstance(normalized_metadata, dict):
         raise AppError("validation_error", "metadata must be an object", status_code=422)
@@ -163,19 +221,33 @@ async def create_traffic_record(
     if not isinstance(normalized_metadata, dict):
         normalized_metadata = {}
     max_chars = settings.traffic_max_preview_chars
-    if request_preview is not None:
-        normalized_metadata.setdefault(
-            "request_preview", _truncate_preview(request_preview, max_chars=max_chars)
-        )
-    if response_preview is not None:
-        normalized_metadata.setdefault(
-            "response_preview", _truncate_preview(response_preview, max_chars=max_chars)
-        )
+    for key, explicit in (
+        ("request_preview", request_preview),
+        ("response_preview", response_preview),
+    ):
+        if explicit is not None:
+            normalized_metadata[key] = _truncate_preview(explicit, max_chars=max_chars)
+            continue
+        if key in normalized_metadata:
+            raw_preview = normalized_metadata[key]
+            if raw_preview is not None and not isinstance(raw_preview, str):
+                raise AppError(
+                    "validation_error", f"metadata.{key} must be a string", status_code=422
+                )
+            normalized_metadata[key] = _truncate_preview(raw_preview, max_chars=max_chars)
+    await _validate_engagement_refs(
+        db,
+        engagement_id=engagement_id,
+        run_id=run_id,
+        tool_call_id=tool_call_id,
+        c2_session_id=c2_session_id,
+        finding_id=finding_id,
+    )
     artifact_ids = [
         item for item in (req_artifact_id, resp_artifact_id, pcap_artifact_id) if item is not None
     ]
     await _validate_artifact_refs(db, engagement_id=engagement_id, artifact_ids=artifact_ids)
-    await ensure_traffic_partitions(db, months_ahead=settings.traffic_partition_months_ahead)
+    await ensure_traffic_partition_for(db, moment=moment)
     record = TrafficRecord(
         engagement_id=engagement_id,
         run_id=run_id,
@@ -257,6 +329,7 @@ async def load_traffic_record(db: AsyncSession, traffic_id: int) -> TrafficRecor
 
 __all__ = [
     "create_traffic_record",
+    "ensure_traffic_partition_for",
     "ensure_traffic_partitions",
     "list_traffic_records",
     "load_traffic_record",

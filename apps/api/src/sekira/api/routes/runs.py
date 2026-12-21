@@ -148,7 +148,11 @@ async def create_run(
         raise AppError("not_found", "objective not found", status_code=404)
     budget = payload.budget.model_dump(exclude_none=True) if payload.budget is not None else None
     run = await create_run_for_objective(
-        db, objective=objective, settings=request.app.state.settings, budget=budget
+        db,
+        objective=objective,
+        settings=request.app.state.settings,
+        budget=budget,
+        thread_id=payload.thread_id,
     )
     await write_audit_log(
         db,

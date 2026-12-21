@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sekira.access import require_engagement_read, require_engagement_write
-from sekira.api.deps import get_current_auth, get_db
+from sekira.api.deps import get_current_auth, get_db, get_settings
 from sekira.api.routing_helpers import client_ip
 from sekira.api.schemas import (
     ChatMessageCreateRequest,
@@ -26,16 +26,10 @@ from sekira.chat import (
     list_threads,
     load_thread,
 )
+from sekira.config import Settings
+from sekira.errors import AppError
 
 router = APIRouter(tags=["chat"])
-
-
-async def _load_thread_for_read(
-    db: AsyncSession, thread_id: uuid.UUID, context: AuthContext
-) -> object:
-    thread = await load_thread(db, thread_id)
-    await require_engagement_read(db, thread.engagement_id, context)
-    return thread
 
 
 @router.get("/engagements/{engagement_id}/threads", response_model=list[ThreadOut])
@@ -107,12 +101,18 @@ async def remove_thread(
 @router.get("/threads/{thread_id}/messages", response_model=list[ChatMessageOut])
 async def get_thread_messages(
     thread_id: uuid.UUID,
+    limit: int | None = Query(default=None, ge=1, le=200),
+    before_id: int | None = Query(default=None, ge=1),
     context: AuthContext = Depends(get_current_auth),
     db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> list[ChatMessageOut]:
     thread = await load_thread(db, thread_id)
     await require_engagement_read(db, thread.engagement_id, context)
-    messages = await list_messages(db, thread_id=thread.id)
+    resolved_limit = min(limit or settings.chat_max_history_messages, 200)
+    messages = await list_messages(
+        db, thread_id=thread.id, limit=resolved_limit, before_id=before_id
+    )
     return [ChatMessageOut.from_message(message) for message in messages]
 
 
@@ -130,6 +130,18 @@ async def post_thread_message(
 ) -> ChatMessageOut:
     thread = await load_thread(db, thread_id)
     await require_engagement_write(db, thread.engagement_id, context)
+    if payload.role != "user":
+        raise AppError(
+            "validation_error",
+            "only user messages may be posted to chat threads",
+            status_code=422,
+        )
+    if payload.tool_call_id is not None:
+        raise AppError(
+            "validation_error",
+            "tool_call_id is not allowed on user messages",
+            status_code=422,
+        )
     message = await append_message(
         db,
         thread=thread,
