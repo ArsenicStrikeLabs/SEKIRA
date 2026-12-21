@@ -63,13 +63,16 @@ Transition rules:
 
 1. The destination stage and optional technique must validate against the
    canonical stage→tactic mapping and bundled ATT&CK catalog.
-2. Every transition writes `killchain_events` and an SSE event
-   `killchain.updated`; the objective graph node is refreshed in the same
-   transaction.
+2. Every transition—agent tool, operator
+   `POST /engagements/{id}/killchain/transition`, or `PATCH /objectives/{id}`
+   stage change—writes `killchain_events` and an SSE event `killchain.updated`;
+   the objective graph node is refreshed in the same transaction.
 3. `persistence`, `exfiltration`, and `impact` require an approved, unexpired,
-   single-use approval bound to the exact objective/from/to/technique scope.
-4. The scope guard validates graph targets and execution targets at every step,
-   including steps proposed by the planner.
+   single-use approval bound to the exact objective/from/to/technique scope
+   (including through objective PATCH).
+4. The scope guard validates all target-like properties on graph nodes/edges
+   and execution targets at every step, including steps proposed by the
+   planner; graph paths exclude out-of-scope and other-company nodes.
 
 ## 3. Objective as the Final Step (Current)
 
@@ -254,8 +257,10 @@ remain fail-closed until a matching single-use approval is granted.
 - Impact simulation uses dummy targets, not production services.
 - Actions `persistence`, `exfiltration`, and `impact` require `critical`
   approval and are recorded in the audit log.
-- `killchain.transition` transitions into `persistence`, `exfiltration`, or
-  `impact` require a matching single-use approval and their events are recorded.
+- `killchain.transition`, operator transition, and objective PATCH transitions
+  into `persistence`, `exfiltration`, or `impact` require a matching single-use
+  approval and record kill-chain events; planner plans may include critical
+  stages because execution remains approval-gated.
 - The kill switch stops the listener, implant simulator, shell sessions, and
   objective runs in sequence.
 

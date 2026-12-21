@@ -8,6 +8,7 @@ import {
   redirect,
 } from "@tanstack/react-router";
 import type { QueryClient } from "@tanstack/react-query";
+import { lazy, Suspense, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { meQueryOptions } from "@/lib/queries";
@@ -15,8 +16,6 @@ import { ChatPage } from "@/pages/chat-page";
 import { DashboardPage } from "@/pages/dashboard-page";
 import { EngagementDetailPage } from "@/pages/engagement-detail-page";
 import { EngagementsPage } from "@/pages/engagements-page";
-import { GraphPage } from "@/pages/graph-page";
-import { KillchainPage } from "@/pages/killchain-page";
 import { LLMSettingsPage } from "@/pages/llm-settings-page";
 import { LoginPage } from "@/pages/login-page";
 import { McpSettingsPage } from "@/pages/mcp-settings-page";
@@ -27,6 +26,23 @@ import { SessionsPage } from "@/pages/sessions-page";
 import { SkillsPage } from "@/pages/skills-page";
 import { TerminalPage } from "@/pages/terminal-page";
 import { TrafficPage } from "@/pages/traffic-page";
+
+const GraphPage = lazy(() =>
+  import("@/pages/graph-page").then((module) => ({ default: module.GraphPage })),
+);
+const KillchainPage = lazy(() =>
+  import("@/pages/killchain-page").then((module) => ({ default: module.KillchainPage })),
+);
+
+function LazyPage({ children }: { children: ReactNode }) {
+  return (
+    <Suspense
+      fallback={<p className="p-6 text-sm text-muted-foreground">Loading…</p>}
+    >
+      {children}
+    </Suspense>
+  );
+}
 
 export interface RouterContext {
   queryClient: QueryClient;
@@ -147,7 +163,11 @@ const graphRoute = createRoute({
   beforeLoad: async ({ context }) => {
     await requireSession(context);
   },
-  component: GraphPage,
+  component: () => (
+    <LazyPage>
+      <GraphPage />
+    </LazyPage>
+  ),
 });
 
 const killchainRoute = createRoute({
@@ -156,7 +176,11 @@ const killchainRoute = createRoute({
   beforeLoad: async ({ context }) => {
     await requireSession(context);
   },
-  component: KillchainPage,
+  component: () => (
+    <LazyPage>
+      <KillchainPage />
+    </LazyPage>
+  ),
 });
 
 const trafficRoute = createRoute({

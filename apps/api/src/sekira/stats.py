@@ -459,6 +459,7 @@ async def killchain_coverage(db: AsyncSession, engagement_id: uuid.UUID) -> list
             "succeeded": status_counts.get(definition.stage.value, {}).get("succeeded", 0),
             "failed": status_counts.get(definition.stage.value, {}).get("failed", 0),
             "planned": status_counts.get(definition.stage.value, {}).get("planned", 0),
+            "running": status_counts.get(definition.stage.value, {}).get("running", 0),
             "blocked": status_counts.get(definition.stage.value, {}).get("blocked", 0),
             "skipped": status_counts.get(definition.stage.value, {}).get("skipped", 0),
             "latest_event_at": latest_event_at.get(definition.stage.value),

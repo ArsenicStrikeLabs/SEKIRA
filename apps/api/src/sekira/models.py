@@ -1464,6 +1464,23 @@ class GraphNode(Base):
         CheckConstraint("confidence >= 0 AND confidence <= 1", name="ck_graph_nodes_confidence"),
         CheckConstraint("jsonb_typeof(properties) = 'object'", name="ck_graph_nodes_properties"),
         CheckConstraint("length(btrim(label)) > 0", name="ck_graph_nodes_label"),
+        CheckConstraint(
+            "(kind <> 'target' OR properties ? 'value') "
+            "AND (kind <> 'host' OR properties ? 'host' OR properties ? 'hostname' "
+            "OR properties ? 'ip') "
+            "AND (kind <> 'service' OR properties ? 'port') "
+            "AND (kind <> 'vulnerability' OR properties ? 'finding_id' "
+            "OR properties ? 'cve' OR properties ? 'cwe') "
+            "AND (kind <> 'credential' OR properties ? 'type') "
+            "AND (kind <> 'access_session' OR properties ? 'session_id' "
+            "OR properties ? 'c2_session_id' OR properties ? 'shell_session_id') "
+            "AND (kind <> 'action' OR properties ? 'tool_call_id' "
+            "OR properties ? 'playbook_step' OR properties ? 'action') "
+            "AND (kind <> 'objective' OR properties ? 'objective_id') "
+            "AND (kind <> 'entry_point' OR properties ? 'asset_id' "
+            "OR properties ? 'target')",
+            name="ck_graph_nodes_required_properties",
+        ),
         Index("ix_graph_nodes_engagement_kind", "engagement_id", "kind"),
         Index("ix_graph_nodes_company_id", "company_id"),
     )
@@ -1595,6 +1612,16 @@ class KillchainEvent(Base):
             name="ck_killchain_events_status",
         ),
         CheckConstraint("jsonb_typeof(evidence) = 'object'", name="ck_killchain_events_evidence"),
+        CheckConstraint("stage = to_stage", name="ck_killchain_events_stage_matches_to"),
+        CheckConstraint("tactic ~ '^TA[0-9]{4}$'", name="ck_killchain_events_tactic_format"),
+        CheckConstraint(
+            "technique IS NULL OR technique ~ '^T[0-9]{4}(\\.[0-9]{3})?$'",
+            name="ck_killchain_events_technique_format",
+        ),
+        CheckConstraint(
+            "octet_length(evidence::text) <= 16000",
+            name="ck_killchain_events_evidence_size",
+        ),
         Index("ix_killchain_events_engagement_created", "engagement_id", "created_at"),
         Index("ix_killchain_events_engagement_stage", "engagement_id", "stage"),
         Index("ix_killchain_events_objective_id", "objective_id"),

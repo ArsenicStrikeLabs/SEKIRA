@@ -886,12 +886,20 @@ async def execute_agent_run(
                                 "session_killed",
                             }
                             status = "denied" if exc.code in denied_codes else "error"
-                            result_json = _safe_json(
-                                {
-                                    "error": exc.code,
-                                    "detail": sanitize_error_text(exc.message),
-                                }
-                            )
+                            error_payload: dict[str, Any] = {
+                                "error": exc.code,
+                                "detail": sanitize_error_text(exc.message),
+                            }
+                            if exc.details is not None:
+                                try:
+                                    error_payload["details"] = sanitize_untrusted_json(
+                                        ensure_json_safe(exc.details, "error details")
+                                    )
+                                except (AppError, TypeError, ValueError):
+                                    error_payload["details"] = sanitize_error_text(
+                                        str(exc.details)
+                                    )[:2_000]
+                            result_json = _safe_json(error_payload)
                         except Exception as exc:
                             logger.warning(
                                 "tool %s failed: %s",

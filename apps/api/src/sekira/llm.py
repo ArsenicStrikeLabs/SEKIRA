@@ -126,6 +126,18 @@ def _usage_values(usage: Any) -> tuple[int, int, int]:
     return max(0, prompt_tokens), max(0, completion_tokens), max(0, cache_tokens)
 
 
+# Conservative fallback rates (USD per 1M tokens) for custom/unpriced models so
+# cost budgets remain enforceable when LiteLLM has no pricing entry.
+DEFAULT_INPUT_COST_PER_MILLION = 0.50
+DEFAULT_OUTPUT_COST_PER_MILLION = 1.50
+
+
+def _fallback_cost(request_tokens: int, response_tokens: int) -> float:
+    input_cost = max(0, request_tokens) / 1_000_000 * DEFAULT_INPUT_COST_PER_MILLION
+    output_cost = max(0, response_tokens) / 1_000_000 * DEFAULT_OUTPUT_COST_PER_MILLION
+    return max(0.0, input_cost + output_cost)
+
+
 def _estimate_cost(
     *,
     model: str,
@@ -134,19 +146,19 @@ def _estimate_cost(
     request_tokens: int,
     response_tokens: int,
 ) -> float:
-    """Best-effort cost calculation; providers without pricing report 0."""
+    """Calculate provider cost with a conservative fallback for unpriced models."""
 
     try:
         import litellm
     except Exception:  # pragma: no cover - dependency is installed in production
-        return 0.0
+        return _fallback_cost(request_tokens, response_tokens)
     try:
         cost = litellm.completion_cost(
             model=model,
             prompt=prompt_text,
             completion=completion,
         )
-        if cost is not None:
+        if cost is not None and float(cost) > 0.0:
             return max(0.0, float(cost))
     except Exception:
         pass
@@ -156,9 +168,12 @@ def _estimate_cost(
             prompt_tokens=request_tokens,
             completion_tokens=response_tokens,
         )
-        return max(0.0, float(prompt_cost) + float(completion_cost))
+        estimated = float(prompt_cost) + float(completion_cost)
+        if estimated > 0.0:
+            return estimated
     except Exception:
-        return 0.0
+        pass
+    return _fallback_cost(request_tokens, response_tokens)
 
 
 class LiteLLMGateway:

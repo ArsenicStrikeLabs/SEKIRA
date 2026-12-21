@@ -53,3 +53,19 @@ test("viewer role is denied admin API access", async ({ page }) => {
   const users = await page.request.get("/api/v1/users");
   expect(users.status()).toBe(403);
 });
+
+test("Phase 4 graph and kill-chain pages render for an engagement", async ({ page }) => {
+  await login(page, ADMIN_EMAIL, ADMIN_SECRET);
+  const engagementId = "33333333-3333-4333-8333-000000000404";
+
+  await page.goto(`/engagements/${engagementId}/graph`);
+  await expect(page.getByRole("heading", { name: "Attack Graph" })).toBeVisible();
+  await expect(page.getByText(/No graph nodes yet/)).toBeVisible();
+
+  await page.goto(`/engagements/${engagementId}/killchain`);
+  await expect(
+    page.getByRole("heading", { name: "Adaptive Kill Chain & ATT&CK Coverage" }),
+  ).toBeVisible();
+  await expect(page.getByText("Adaptive board")).toBeVisible();
+  await expect(page.getByText(/No kill-chain events yet/)).toBeVisible();
+});

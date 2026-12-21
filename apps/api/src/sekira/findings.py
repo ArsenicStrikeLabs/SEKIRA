@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sekira.errors import AppError
 from sekira.events.service import publish_event
-from sekira.graph import load_node, sync_finding_node
+from sekira.graph import delete_finding_node, load_node, sync_finding_node
 from sekira.models import (
     Artifact,
     Company,
@@ -195,7 +195,8 @@ async def _sync_finding_graph(
 ) -> None:
     """Keep an auto-created finding node in sync without overwriting manual links."""
 
-    if explicit_node_id and finding.node_id is not None:
+    if explicit_node_id:
+        # An explicit node_id (including null to unlink) always wins.
         return
     if finding.node_id is not None:
         linked = await db.get(GraphNode, finding.node_id)
@@ -468,6 +469,8 @@ async def update_finding(
         finding.target_asset_id = target_asset_id
     if node_id_provided:
         await _validate_graph_node(db, engagement_id=finding.engagement_id, node_id=node_id)
+        if node_id is None:
+            await delete_finding_node(db, finding)
         finding.node_id = node_id
     await _validate_foreign_refs(
         db,
@@ -559,8 +562,9 @@ async def update_finding(
 
 
 async def delete_finding(db: AsyncSession, finding: Finding) -> None:
-    """Delete one finding; dependent objectives/traffic references set null."""
+    """Delete one finding and its auto-created graph node/edges."""
 
+    await delete_finding_node(db, finding)
     await db.delete(finding)
     await db.flush()
 

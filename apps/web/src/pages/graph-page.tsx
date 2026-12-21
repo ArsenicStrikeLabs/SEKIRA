@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tansta
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import dagre from "dagre";
 import { Network, Route, UploadCloud } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   Background,
   Controls,
@@ -163,6 +163,7 @@ export function GraphPage() {
   const [selectedPathIndex, setSelectedPathIndex] = useState<number | null>(null);
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
   const [snapshotReason, setSnapshotReason] = useState("manual snapshot");
+  const [againstSnapshotId, setAgainstSnapshotId] = useState("");
   const [diff, setDiff] = useState<GraphSnapshotDiff | null>(null);
 
   const engagement = useQuery({
@@ -238,15 +239,30 @@ export function GraphPage() {
     onError: (error) => setNotice(errorMessage(error)),
   });
   const diffMutation = useMutation({
-    mutationFn: (snapshotId: string) => getGraphSnapshotDiff(engagementId, snapshotId),
+    mutationFn: (snapshotId: string) =>
+      getGraphSnapshotDiff(
+        engagementId,
+        snapshotId,
+        againstSnapshotId || undefined,
+      ),
     onSuccess: (result) => {
       setDiff(result);
-      setNotice("Snapshot diff computed against the current graph.");
+      setNotice(
+        result.against_snapshot_id
+          ? "Snapshot diff computed against the selected snapshot."
+          : "Snapshot diff computed against the current graph.",
+      );
     },
     onError: (error) => setNotice(errorMessage(error)),
   });
 
-  const graphData = graph.data ?? { nodes: [], edges: [], stats: { nodes: 0, edges: 0 } };
+  const graphData: GraphData = graph.data ?? {
+    nodes: [],
+    edges: [],
+    stats: { nodes: 0, edges: 0 },
+    total_nodes: 0,
+    truncated: false,
+  };
   const selectedPath =
     selectedPathIndex !== null ? (paths[selectedPathIndex] ?? null) : null;
   const highlightedNodeIds = useMemo(
@@ -282,9 +298,22 @@ export function GraphPage() {
     [layout.edges, highlightedEdgeIds],
   );
   const objectiveNodes = graphData.nodes.filter((node) => node.kind === "objective");
-  const startNodes = graphData.nodes.filter(
-    (node) => node.kind === "entry_point" || node.kind === "access_session",
-  );
+  const startNodes = graphData.nodes;
+  const canWrite =
+    engagement.data !== undefined &&
+    (user.roles.includes("admin") ||
+      (user.roles.includes("operator") && engagement.data.membership_role !== "viewer"));
+
+  useEffect(() => {
+    setPaths([]);
+    setSelectedPathIndex(null);
+  }, [kindFilter, sourceFilter, stageFilter, techniqueFilter, minConfidence]);
+
+  useEffect(() => {
+    setSelectedNode((current) =>
+      current && graphData.nodes.some((node) => node.id === current.id) ? current : null,
+    );
+  }, [graphData]);
 
   function findPaths(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
@@ -323,6 +352,16 @@ export function GraphPage() {
         {notice ? (
           <p className="rounded-md border border-border bg-secondary/60 px-3 py-2 text-sm">
             {notice}
+          </p>
+        ) : null}
+        {graph.error ? (
+          <p role="alert" className="rounded-md border border-destructive/40 px-3 py-2 text-sm text-red-300">
+            {errorMessage(graph.error)}
+          </p>
+        ) : null}
+        {graphData.truncated ? (
+          <p className="rounded-md border border-amber-500/40 bg-amber-950/20 px-3 py-2 text-xs">
+            Showing the first {graphData.stats.nodes} of {graphData.total_nodes} nodes.
           </p>
         ) : null}
 
@@ -420,6 +459,8 @@ export function GraphPage() {
                   fitView
                   minZoom={0.2}
                   maxZoom={1.6}
+                  nodesDraggable={false}
+                  nodesConnectable={false}
                   onNodeClick={(_event, node) => {
                     const found = graphData.nodes.find((item) => item.id === node.id) ?? null;
                     setSelectedNode(found);
@@ -532,28 +573,48 @@ export function GraphPage() {
                 <CardDescription>Capture the graph for later diffs.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
-                <form
-                  className="flex gap-2"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    snapshotMutation.mutate();
-                  }}
-                >
-                  <Input
-                    aria-label="Snapshot reason"
-                    value={snapshotReason}
-                    onChange={(event) => setSnapshotReason(event.target.value)}
-                  />
-                  <Button
-                    type="submit"
-                    size="sm"
-                    disabled={snapshotMutation.isPending || !snapshotReason.trim()}
+                {canWrite ? (
+                  <form
+                    className="flex gap-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      snapshotMutation.mutate();
+                    }}
                   >
-                    Capture
-                  </Button>
-                </form>
+                    <Input
+                      aria-label="Snapshot reason"
+                      value={snapshotReason}
+                      onChange={(event) => setSnapshotReason(event.target.value)}
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={snapshotMutation.isPending || !snapshotReason.trim()}
+                    >
+                      Capture
+                    </Button>
+                  </form>
+                ) : null}
+                <select
+                  aria-label="Diff against snapshot"
+                  className={selectClass}
+                  value={againstSnapshotId}
+                  onChange={(event) => setAgainstSnapshotId(event.target.value)}
+                >
+                  <option value="">Compare against current graph</option>
+                  {(snapshots.data ?? []).map((snapshot) => (
+                    <option key={snapshot.id} value={snapshot.id}>
+                      Against: {snapshot.reason}
+                    </option>
+                  ))}
+                </select>
+                {snapshots.error ? (
+                  <p role="alert" className="text-xs text-red-300">
+                    {errorMessage(snapshots.error)}
+                  </p>
+                ) : null}
                 <ul className="space-y-2">
-                  {(snapshots.data ?? []).slice(0, 10).map((snapshot) => (
+                  {(snapshots.data ?? []).map((snapshot) => (
                     <li
                       key={snapshot.id}
                       className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background/40 px-3 py-2 text-xs"
@@ -587,8 +648,19 @@ export function GraphPage() {
                     </p>
                     <p className="mt-1">
                       Edges {diff.stats.edges.base} → {diff.stats.edges.target} ·{" "}
-                      {diff.edges.added.length} added · {diff.edges.removed.length} removed
+                      {diff.edges.added.length} added · {diff.edges.removed.length} removed ·{" "}
+                      {diff.edges.changed.length} changed
                     </p>
+                    {diff.nodes.changed.length > 0 ? (
+                      <p className="mt-1 break-all font-mono text-[10px]">
+                        changed nodes: {diff.nodes.changed.join(", ")}
+                      </p>
+                    ) : null}
+                    {diff.edges.changed.length > 0 ? (
+                      <p className="mt-1 break-all font-mono text-[10px]">
+                        changed edges: {diff.edges.changed.join(", ")}
+                      </p>
+                    ) : null}
                   </div>
                 ) : null}
               </CardContent>

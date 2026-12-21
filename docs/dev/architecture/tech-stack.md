@@ -161,7 +161,7 @@ Realtime rules:
 | --- | --- | --- |
 | PostgreSQL | 16.x | Source of truth for all state |
 | JSONB | PostgreSQL 16 | Tool payloads, event metadata, graph properties |
-| Recursive CTE | PostgreSQL 16 | Attack Path and reachability queries |
+| Bounded graph traversal | PostgreSQL 16 + `sekira.graph` | Attack Path and reachability queries |
 | Full-text search (`tsvector`) | PostgreSQL 16 | Log and finding search |
 | `pg_trgm` | PostgreSQL 16 | Substring and fuzzy search |
 | S3-compatible object store | pinned in compose (SeaweedFS mini) | Artifacts, evidence, reports, PCAP |

@@ -47,7 +47,7 @@ linked from [`../README.md`](../README.md).
   SSE. Traffic capture adapters are deployment-side; records are ingested via
   the authenticated API or `traffic.record` tool.
 - **Attack graph & kill-chain board (Phase 4):** node/edge graph with confidence,
-  provenance, stage/technique metadata, recursive-CTE attack paths, snapshots
+  provenance, stage/technique metadata, bounded attack-path traversal, snapshots
   and diffs, an interactive graph viewer with filters and path highlighting,
   persisted kill-chain transition events with critical-stage approvals, and a
   full ATT&CK coverage matrix.

@@ -31,7 +31,8 @@ from sekira.engagement_gates import (
 )
 from sekira.errors import AppError
 from sekira.events.service import publish_event
-from sekira.graph import sync_objective_node
+from sekira.graph import delete_objective_node, sync_objective_node
+from sekira.killchain import transition_objective
 from sekira.llm_runtime import RunBudget
 from sekira.logs import write_log
 from sekira.models import (
@@ -298,6 +299,11 @@ async def update_objective(
     status: str | None = None,
     company_id: uuid.UUID | None = None,
     company_id_provided: bool = False,
+    approval_id: uuid.UUID | None = None,
+    settings: Settings | None = None,
+    actor_type: str = "user",
+    actor_id: uuid.UUID | str | None = None,
+    reason: str | None = None,
 ) -> Objective:
     if objective.status in TERMINAL_OBJECTIVE_STATUSES:
         raise AppError(
@@ -305,6 +311,7 @@ async def update_objective(
             "terminal objectives cannot be modified",
             status_code=409,
         )
+    normalized_title: str | None = None
     if title is not None:
         normalized_title = ensure_no_nul(title, "title").strip()
         if not normalized_title or len(normalized_title) > MAX_TITLE_LENGTH:
@@ -313,7 +320,7 @@ async def update_objective(
                 f"title must be between 1 and {MAX_TITLE_LENGTH} characters",
                 status_code=422,
             )
-        objective.title = normalized_title
+    normalized_description: str | None = None
     if description_provided:
         normalized_description = (
             ensure_no_nul(description, "description").strip() if description else None
@@ -324,7 +331,6 @@ async def update_objective(
                 f"description must be at most {MAX_DESCRIPTION_LENGTH} characters",
                 status_code=422,
             )
-        objective.description = normalized_description
     new_stage = target_stage if target_stage is not None else objective.target_stage
     technique_candidate = (
         attack_technique if attack_technique_provided else objective.attack_technique
@@ -335,15 +341,16 @@ async def update_objective(
     stage, tactic, technique = validate_stage_and_tactic(
         new_stage, tactic_candidate, technique_candidate
     )
-    objective.target_stage = stage
-    objective.attack_tactic = tactic
-    objective.attack_technique = technique
+    normalized_success: list[str] | None = None
     if success_criteria is not None:
-        objective.success_criteria = _validate_string_list(success_criteria, "success_criteria")
+        normalized_success = _validate_string_list(success_criteria, "success_criteria")
+    normalized_constraints: list[str] | None = None
     if constraints is not None:
-        objective.constraints = _validate_string_list(constraints, "constraints")
+        normalized_constraints = _validate_string_list(constraints, "constraints")
+    normalized_risk: str | None = None
     if risk_level is not None:
-        objective.risk_level = _validate_risk(risk_level)
+        normalized_risk = _validate_risk(risk_level)
+    normalized_status: str | None = None
     if status is not None:
         normalized_status = _validate_objective_status(status)
         if normalized_status in TERMINAL_OBJECTIVE_STATUSES:
@@ -352,9 +359,41 @@ async def update_objective(
                 "terminal objective status must be set through execute or cancel",
                 status_code=409,
             )
-        objective.status = normalized_status
     if company_id_provided:
         await _validate_company(db, engagement_id=objective.engagement_id, company_id=company_id)
+
+    # Stage changes are kill-chain transitions: they persist an event and use
+    # the same critical-stage approval gate as the agent tool. Apply them before
+    # mutating other fields so an approval_required commit cannot leak edits.
+    if stage != objective.target_stage:
+        await transition_objective(
+            db,
+            objective=objective,
+            to_stage=stage.value,
+            attack_technique=technique,
+            reason=reason,
+            approval_id=approval_id,
+            settings=settings,
+            actor_type=actor_type,
+            actor_id=actor_id,
+        )
+    else:
+        objective.attack_tactic = tactic
+        objective.attack_technique = technique
+
+    if normalized_title is not None:
+        objective.title = normalized_title
+    if description_provided:
+        objective.description = normalized_description
+    if normalized_success is not None:
+        objective.success_criteria = normalized_success
+    if normalized_constraints is not None:
+        objective.constraints = normalized_constraints
+    if normalized_risk is not None:
+        objective.risk_level = normalized_risk
+    if normalized_status is not None:
+        objective.status = normalized_status
+    if company_id_provided:
         objective.company_id = company_id
     objective.updated_at = datetime.now(UTC)
     await db.flush()
@@ -384,6 +423,7 @@ async def delete_objective(db: AsyncSession, objective: Objective) -> None:
             "cancel active runs before deleting this objective",
             status_code=409,
         )
+    await delete_objective_node(db, objective)
     await db.delete(objective)
     await db.flush()
 

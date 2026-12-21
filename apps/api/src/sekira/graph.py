@@ -29,7 +29,8 @@ from sekira_core.domain import (
 )
 from sekira_core.events import EventType
 from sekira_core.killchain import KillChainStage
-from sqlalchemy import select, text
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sekira.audit import write_audit_log
@@ -49,7 +50,12 @@ from sekira.models import (
     TargetAsset,
 )
 from sekira.redaction import redact_data, redact_text
-from sekira.scope import enforce_target_scope
+from sekira.scope import (
+    enforce_target_scope,
+    evaluate_scope,
+    extract_targets_from_arguments,
+    load_scope_rules,
+)
 from sekira.taxonomy import validate_stage_and_tactic
 from sekira.validation import ensure_json_safe, ensure_no_nul
 
@@ -58,8 +64,12 @@ MAX_KEY_LENGTH = 256
 MAX_PROPERTIES_BYTES = 16_000
 MAX_SNAPSHOT_REASON_LENGTH = 200
 MAX_GRAPH_NODES = 500
-MAX_PATH_DEPTH = 20
+MAX_SNAPSHOT_NODES = 1_000
+MAX_SNAPSHOT_EDGES = 5_000
+MAX_PATH_DEPTH = 10
 MAX_PATHS = 100
+MAX_PATH_EXPLORATIONS = 20_000
+MAX_PATH_CANDIDATES = 500
 _SCOPE_NODE_KINDS = frozenset(
     {
         GraphNodeKind.TARGET.value,
@@ -68,6 +78,19 @@ _SCOPE_NODE_KINDS = frozenset(
         GraphNodeKind.ENTRY_POINT.value,
     }
 )
+# Minimal identity groups enforced per node kind so malformed nodes cannot dodge
+# scope extraction or graph queries. Each group requires at least one key.
+_REQUIRED_NODE_PROPERTY_GROUPS: dict[str, tuple[tuple[str, ...], ...]] = {
+    GraphNodeKind.TARGET.value: (("value",),),
+    GraphNodeKind.HOST.value: (("host", "hostname", "ip"),),
+    GraphNodeKind.SERVICE.value: (("port",),),
+    GraphNodeKind.VULNERABILITY.value: (("finding_id", "cve", "cwe"),),
+    GraphNodeKind.CREDENTIAL.value: (("type",),),
+    GraphNodeKind.ACCESS_SESSION.value: (("session_id", "c2_session_id", "shell_session_id"),),
+    GraphNodeKind.ACTION.value: (("tool_call_id", "playbook_step", "action"),),
+    GraphNodeKind.OBJECTIVE.value: (("objective_id",),),
+    GraphNodeKind.ENTRY_POINT.value: (("asset_id", "target"),),
+}
 
 
 def _validate_node_kind(value: str) -> str:
@@ -229,14 +252,145 @@ async def _validate_artifact(
         )
 
 
-def _scope_target(kind: str, properties: dict[str, Any]) -> str | None:
+def _validate_required_properties(kind: str, properties: dict[str, Any]) -> None:
+    """Enforce minimal per-kind identity properties before persistence."""
+
+    groups = _REQUIRED_NODE_PROPERTY_GROUPS.get(kind, ())
+    for group in groups:
+        if not any(properties.get(field) not in (None, "", [], {}) for field in group):
+            raise AppError(
+                "validation_error",
+                f"graph node kind {kind!r} requires one of {list(group)}",
+                status_code=422,
+                details={"kind": kind, "required_any": list(group)},
+            )
+
+
+_SCOPE_PROPERTY_KEYS = frozenset(
+    {
+        "target",
+        "targets",
+        "host",
+        "hosts",
+        "hostname",
+        "hostnames",
+        "ip",
+        "ips",
+        "address",
+        "addresses",
+        "url",
+        "urls",
+        "uri",
+        "uris",
+        "endpoint",
+        "endpoints",
+    }
+)
+
+
+def _dedupe_targets(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    unique: list[dict[str, Any]] = []
+    seen: set[tuple[str, int | None, str | None]] = set()
+    for entry in entries:
+        target = entry.get("target")
+        if not isinstance(target, str) or not target.strip():
+            continue
+        marker = (
+            target.strip(),
+            entry.get("port") if isinstance(entry.get("port"), int) else None,
+            entry.get("protocol") if isinstance(entry.get("protocol"), str) else None,
+        )
+        if marker in seen:
+            continue
+        seen.add(marker)
+        unique.append(entry)
+    return unique
+
+
+def _scope_property_subset(value: Any, *, include_value: bool) -> Any:
+    """Keep only target-like keys so metadata such as OS names are not guessed."""
+
+    if isinstance(value, dict):
+        selected: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                continue
+            lowered = key.lower()
+            if lowered in _SCOPE_PROPERTY_KEYS or (include_value and lowered == "value"):
+                selected[key] = item
+            elif isinstance(item, dict | list):
+                nested = _scope_property_subset(item, include_value=include_value)
+                if nested:
+                    selected[key] = nested
+        return selected
+    if isinstance(value, list):
+        nested_items = [
+            item
+            for entry in value
+            if (item := _scope_property_subset(entry, include_value=include_value))
+        ]
+        return nested_items
+    return {}
+
+
+def _scope_entries_for_properties(kind: str, properties: dict[str, Any]) -> list[dict[str, Any]]:
+    subset = _scope_property_subset(
+        properties,
+        include_value=kind in {GraphNodeKind.TARGET.value, GraphNodeKind.ENTRY_POINT.value},
+    )
+    if not isinstance(subset, dict):
+        return []
+    return _dedupe_targets(extract_targets_from_arguments(subset))
+
+
+async def _scope_targets_for_node(
+    db: AsyncSession,
+    *,
+    engagement_id: uuid.UUID,
+    kind: str,
+    properties: dict[str, Any],
+) -> list[dict[str, Any]]:
     if kind not in _SCOPE_NODE_KINDS:
-        return None
-    for field in ("target", "value", "host", "ip"):
-        candidate = properties.get(field)
-        if isinstance(candidate, str) and candidate.strip():
-            return candidate.strip()
-    return None
+        return []
+    entries = _scope_entries_for_properties(kind, properties)
+    if entries:
+        return entries
+    raw_asset_id = properties.get("asset_id")
+    if isinstance(raw_asset_id, str) and raw_asset_id.strip():
+        try:
+            asset_id = uuid.UUID(raw_asset_id)
+        except ValueError as exc:
+            raise AppError("validation_error", "asset_id must be a UUID", status_code=422) from exc
+        asset = (
+            await db.execute(
+                select(TargetAsset).where(
+                    TargetAsset.id == asset_id, TargetAsset.engagement_id == engagement_id
+                )
+            )
+        ).scalar_one_or_none()
+        if asset is None:
+            raise AppError(
+                "not_found", "target asset not found in this engagement", status_code=404
+            )
+        return [{"target": asset.value}]
+    if kind in {
+        GraphNodeKind.TARGET.value,
+        GraphNodeKind.HOST.value,
+        GraphNodeKind.ENTRY_POINT.value,
+    }:
+        raise AppError(
+            "validation_error",
+            f"graph node kind {kind!r} requires a scope-checkable target property",
+            status_code=422,
+        )
+    return []
+
+
+def _edge_scope_targets(properties: dict[str, Any]) -> list[dict[str, Any]]:
+    subset = _scope_property_subset(properties, include_value=False)
+    if not isinstance(subset, dict):
+        return []
+    return _dedupe_targets(extract_targets_from_arguments(subset))
 
 
 async def load_node(
@@ -279,34 +433,39 @@ async def upsert_node(
         raise AppError("validation_error", "graph node key must not be empty", status_code=422)
     clean_properties["key"] = key
     _normalize_stage_metadata(clean_properties)
+    _validate_required_properties(normalized_kind, clean_properties)
     await _validate_company(db, engagement_id=engagement_id, company_id=company_id)
     await _validate_artifact(db, engagement_id=engagement_id, artifact_id=evidence_artifact_id)
-    if enforce_scope and settings is not None:
-        target = _scope_target(normalized_kind, clean_properties)
-        if target is not None:
+    scope_targets = await _scope_targets_for_node(
+        db,
+        engagement_id=engagement_id,
+        kind=normalized_kind,
+        properties=clean_properties,
+    )
+    if enforce_scope:
+        for entry in scope_targets:
             await enforce_target_scope(
                 db,
                 engagement_id=engagement_id,
-                target=target,
+                target=str(entry["target"]),
+                port=entry.get("port") if isinstance(entry.get("port"), int) else None,
+                protocol=(
+                    entry.get("protocol") if isinstance(entry.get("protocol"), str) else None
+                ),
                 tool="graph.upsert_node",
                 settings=settings,
                 actor_type=actor_type or "system",
                 actor_id=actor_id,
             )
     now = datetime.now(UTC)
-    existing = (
-        await db.execute(
-            select(GraphNode)
-            .where(
-                GraphNode.engagement_id == engagement_id,
-                GraphNode.kind == normalized_kind,
-                GraphNode.properties["key"].astext == key,
-            )
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
+    node_query = select(GraphNode).where(
+        GraphNode.engagement_id == engagement_id,
+        GraphNode.kind == normalized_kind,
+        GraphNode.properties["key"].astext == key,
+    )
+    existing = (await db.execute(node_query)).scalar_one_or_none()
     if existing is None:
-        node = GraphNode(
+        candidate = GraphNode(
             id=uuid.uuid4(),
             engagement_id=engagement_id,
             company_id=company_id,
@@ -319,7 +478,31 @@ async def upsert_node(
             first_seen=now,
             last_seen=now,
         )
-        db.add(node)
+        try:
+            async with db.begin_nested():
+                db.add(candidate)
+                await db.flush()
+            node = candidate
+        except IntegrityError:
+            # A concurrent writer won the natural-key race. Roll back only the
+            # savepoint, then update the committed row under a row lock.
+            if candidate in db:
+                db.expunge(candidate)
+            existing = (
+                await db.execute(
+                    node_query.with_for_update().execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            if existing is None:
+                raise
+            node = existing
+            node.company_id = company_id
+            node.label = normalized_label or key
+            node.properties = clean_properties
+            node.confidence = normalized_confidence
+            node.source = normalized_source
+            node.evidence_artifact_id = evidence_artifact_id
+            node.last_seen = now
     else:
         node = existing
         node.company_id = company_id
@@ -366,6 +549,8 @@ async def upsert_edge(
     confidence: float = 1.0,
     source: str = GraphSource.MANUAL.value,
     evidence_artifact_id: uuid.UUID | None = None,
+    settings: Settings | None = None,
+    enforce_scope: bool = False,
     actor_type: str | None = None,
     actor_id: uuid.UUID | str | None = None,
 ) -> GraphEdge:
@@ -380,21 +565,31 @@ async def upsert_edge(
     await load_node(db, src_node_id, engagement_id=engagement_id)
     await load_node(db, dst_node_id, engagement_id=engagement_id)
     await _validate_artifact(db, engagement_id=engagement_id, artifact_id=evidence_artifact_id)
-    now = datetime.now(UTC)
-    existing = (
-        await db.execute(
-            select(GraphEdge)
-            .where(
-                GraphEdge.engagement_id == engagement_id,
-                GraphEdge.src_node_id == src_node_id,
-                GraphEdge.dst_node_id == dst_node_id,
-                GraphEdge.kind == normalized_kind,
+    if enforce_scope:
+        for entry in _edge_scope_targets(clean_properties):
+            await enforce_target_scope(
+                db,
+                engagement_id=engagement_id,
+                target=str(entry["target"]),
+                port=entry.get("port") if isinstance(entry.get("port"), int) else None,
+                protocol=(
+                    entry.get("protocol") if isinstance(entry.get("protocol"), str) else None
+                ),
+                tool="graph.upsert_edge",
+                settings=settings,
+                actor_type=actor_type or "system",
+                actor_id=actor_id,
             )
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
+    now = datetime.now(UTC)
+    edge_query = select(GraphEdge).where(
+        GraphEdge.engagement_id == engagement_id,
+        GraphEdge.src_node_id == src_node_id,
+        GraphEdge.dst_node_id == dst_node_id,
+        GraphEdge.kind == normalized_kind,
+    )
+    existing = (await db.execute(edge_query)).scalar_one_or_none()
     if existing is None:
-        edge = GraphEdge(
+        candidate = GraphEdge(
             id=uuid.uuid4(),
             engagement_id=engagement_id,
             src_node_id=src_node_id,
@@ -407,7 +602,27 @@ async def upsert_edge(
             first_seen=now,
             last_seen=now,
         )
-        db.add(edge)
+        try:
+            async with db.begin_nested():
+                db.add(candidate)
+                await db.flush()
+            edge = candidate
+        except IntegrityError:
+            if candidate in db:
+                db.expunge(candidate)
+            existing = (
+                await db.execute(
+                    edge_query.with_for_update().execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            if existing is None:
+                raise
+            edge = existing
+            edge.properties = clean_properties
+            edge.confidence = normalized_confidence
+            edge.source = normalized_source
+            edge.evidence_artifact_id = evidence_artifact_id
+            edge.last_seen = now
     else:
         edge = existing
         edge.properties = clean_properties
@@ -451,8 +666,8 @@ async def list_graph(
     stage: str | None = None,
     technique: str | None = None,
     company_id: uuid.UUID | None = None,
-) -> tuple[list[GraphNode], list[GraphEdge]]:
-    """Return the current graph, applying node filters before edge inclusion."""
+) -> tuple[list[GraphNode], list[GraphEdge], int, bool]:
+    """Return nodes, edges, total filtered nodes, and the truncation flag."""
 
     query = select(GraphNode).where(GraphNode.engagement_id == engagement_id)
     if kind is not None:
@@ -473,18 +688,26 @@ async def list_graph(
         query = query.where(GraphNode.properties["attack_technique"].astext == technique.strip())
     if company_id is not None:
         query = query.where(GraphNode.company_id == company_id)
+    total_nodes = int(
+        (
+            await db.execute(select(func.count()).select_from(query.order_by(None).subquery()))
+        ).scalar_one()
+    )
     nodes = list(
         (
             await db.execute(
                 query.order_by(GraphNode.first_seen.asc(), GraphNode.id.asc()).limit(
-                    MAX_GRAPH_NODES
+                    MAX_GRAPH_NODES + 1
                 )
             )
         ).scalars()
     )
+    truncated = len(nodes) > MAX_GRAPH_NODES
+    if truncated:
+        nodes = nodes[:MAX_GRAPH_NODES]
     node_ids = {node.id for node in nodes}
     if not node_ids:
-        return [], []
+        return [], [], total_nodes, truncated
     edges = list(
         (
             await db.execute(
@@ -498,7 +721,7 @@ async def list_graph(
             )
         ).scalars()
     )
-    return nodes, edges
+    return nodes, edges, total_nodes, truncated
 
 
 def _serialize_node(node: GraphNode) -> dict[str, Any]:
@@ -536,6 +759,32 @@ def _serialize_edge(edge: GraphEdge) -> dict[str, Any]:
 
 
 async def _current_graph_data(db: AsyncSession, engagement_id: uuid.UUID) -> dict[str, Any]:
+    node_count = int(
+        (
+            await db.execute(
+                select(func.count(GraphNode.id)).where(GraphNode.engagement_id == engagement_id)
+            )
+        ).scalar_one()
+    )
+    edge_count = int(
+        (
+            await db.execute(
+                select(func.count(GraphEdge.id)).where(GraphEdge.engagement_id == engagement_id)
+            )
+        ).scalar_one()
+    )
+    if node_count > MAX_SNAPSHOT_NODES or edge_count > MAX_SNAPSHOT_EDGES:
+        raise AppError(
+            "conflict",
+            "graph is too large to snapshot within configured bounds",
+            status_code=409,
+            details={
+                "nodes": node_count,
+                "edges": edge_count,
+                "max_nodes": MAX_SNAPSHOT_NODES,
+                "max_edges": MAX_SNAPSHOT_EDGES,
+            },
+        )
     nodes = list(
         (
             await db.execute(
@@ -587,11 +836,14 @@ async def create_snapshot(
     return snapshot
 
 
-async def list_snapshots(db: AsyncSession, engagement_id: uuid.UUID) -> list[GraphSnapshot]:
+async def list_snapshots(
+    db: AsyncSession, engagement_id: uuid.UUID, *, limit: int = 50
+) -> list[GraphSnapshot]:
     rows = await db.execute(
         select(GraphSnapshot)
         .where(GraphSnapshot.engagement_id == engagement_id)
         .order_by(GraphSnapshot.created_at.desc(), GraphSnapshot.id.desc())
+        .limit(max(1, min(limit, 200)))
     )
     return list(rows.scalars())
 
@@ -612,20 +864,46 @@ async def load_snapshot(
     return snapshot
 
 
-def _changed_nodes(base: list[dict[str, Any]], target: list[dict[str, Any]]) -> list[str]:
+_NODE_DIFF_FIELDS = (
+    "kind",
+    "label",
+    "properties",
+    "confidence",
+    "source",
+    "company_id",
+    "evidence_artifact_id",
+    "first_seen",
+    "last_seen",
+)
+_EDGE_DIFF_FIELDS = (
+    "src_node_id",
+    "dst_node_id",
+    "kind",
+    "properties",
+    "confidence",
+    "source",
+    "evidence_artifact_id",
+    "first_seen",
+    "last_seen",
+)
+
+
+def _changed_items(
+    base: list[dict[str, Any]], target: list[dict[str, Any]], fields: tuple[str, ...]
+) -> list[str]:
     base_by_id = {item["id"]: item for item in base if isinstance(item.get("id"), str)}
     changed: list[str] = []
     for item in target:
-        node_id = item.get("id")
-        if not isinstance(node_id, str) or node_id not in base_by_id:
+        item_id = item.get("id")
+        if not isinstance(item_id, str) or item_id not in base_by_id:
             continue
-        previous = base_by_id[node_id]
+        previous = base_by_id[item_id]
         if any(
             json.dumps(previous.get(field), sort_keys=True, default=str)
             != json.dumps(item.get(field), sort_keys=True, default=str)
-            for field in ("kind", "label", "properties", "confidence", "source")
+            for field in fields
         ):
-            changed.append(node_id)
+            changed.append(item_id)
     return changed
 
 
@@ -677,7 +955,7 @@ async def diff_snapshot(
                 for item in base_nodes
                 if isinstance(item, dict) and item.get("id") not in target_node_ids
             ],
-            "changed": _changed_nodes(base_nodes, target_nodes),
+            "changed": _changed_items(base_nodes, target_nodes, _NODE_DIFF_FIELDS),
         },
         "edges": {
             "added": [
@@ -690,7 +968,7 @@ async def diff_snapshot(
                 for item in base_edges
                 if isinstance(item, dict) and item.get("id") not in target_edge_ids
             ],
-            "changed": [],
+            "changed": _changed_items(base_edges, target_edges, _EDGE_DIFF_FIELDS),
         },
         "stats": {
             "nodes": {"base": len(base_nodes), "target": len(target_nodes)},
@@ -705,19 +983,23 @@ async def find_paths(
     engagement_id: uuid.UUID,
     start_node_id: uuid.UUID | None = None,
     objective_node_id: uuid.UUID | None = None,
+    company_id: uuid.UUID | None = None,
     max_depth: int = 10,
     limit: int = MAX_PATHS,
+    settings: Settings | None = None,
 ) -> list[dict[str, Any]]:
     """Return simple entry-point-to-objective paths with confidence scores.
 
-    Paths start from ``start_node_id`` when provided, otherwise from every
-    ``entry_point`` node. Only paths that end at an ``objective`` node are
-    returned, are cycle-free, and respect the depth/limit bounds.
+    Traversal is bounded by depth, result count, and a hard exploration cap so
+    dense graphs cannot exhaust CPU/memory. Out-of-scope nodes and nodes outside
+    the requested company are excluded before traversal.
     """
 
     if max_depth < 1 or max_depth > MAX_PATH_DEPTH:
         raise AppError(
-            "validation_error", f"max_depth must be between 1 and {MAX_PATH_DEPTH}", status_code=422
+            "validation_error",
+            f"max_depth must be between 1 and {MAX_PATH_DEPTH}",
+            status_code=422,
         )
     if limit < 1:
         raise AppError("validation_error", "limit must be positive", status_code=422)
@@ -726,93 +1008,156 @@ async def find_paths(
     if objective_node_id is not None:
         await load_node(db, objective_node_id, engagement_id=engagement_id)
 
-    query = text(
-        """
-        WITH RECURSIVE paths AS (
-            SELECT e.src_node_id AS start_id,
-                   e.dst_node_id AS node_id,
-                   ARRAY[e.src_node_id, e.dst_node_id] AS path,
-                   ARRAY[e.id] AS edge_ids,
-                   0 AS depth,
-                   e.confidence AS min_conf
-            FROM graph_edges e
-            WHERE e.engagement_id = :engagement_id
-              AND (
-                    (CAST(:start_id AS uuid) IS NOT NULL
-                     AND e.src_node_id = CAST(:start_id AS uuid))
-                 OR (CAST(:start_id AS uuid) IS NULL
-                     AND e.src_node_id IN (
-                         SELECT id FROM graph_nodes
-                         WHERE engagement_id = :engagement_id AND kind = 'entry_point'
-                     ))
-              )
-            UNION ALL
-            SELECT p.start_id,
-                   e.dst_node_id,
-                   p.path || e.dst_node_id,
-                   p.edge_ids || e.id,
-                   p.depth + 1,
-                   LEAST(p.min_conf, e.confidence)
-            FROM paths p
-            JOIN graph_edges e
-              ON e.engagement_id = :engagement_id
-             AND e.src_node_id = p.node_id
-            WHERE NOT e.dst_node_id = ANY(p.path)
-              AND p.depth + 1 <= :max_depth
-        )
-        SELECT p.node_id, p.path, p.edge_ids, p.depth, p.min_conf
-        FROM paths p
-        JOIN graph_nodes n ON n.id = p.node_id
-        WHERE n.engagement_id = :engagement_id
-          AND n.kind = 'objective'
-          AND (
-                CAST(:objective_id AS uuid) IS NULL
-             OR p.node_id = CAST(:objective_id AS uuid)
-          )
-        ORDER BY p.min_conf DESC, p.depth ASC
-        LIMIT :limit
-        """
+    nodes = list(
+        (
+            await db.execute(select(GraphNode).where(GraphNode.engagement_id == engagement_id))
+        ).scalars()
     )
-    rows = (
-        await db.execute(
-            query,
-            {
-                "engagement_id": engagement_id,
-                "start_id": start_node_id,
-                "objective_id": objective_node_id,
-                "max_depth": max_depth,
-                "limit": min(limit, MAX_PATHS),
-            },
-        )
-    ).all()
-    if not rows:
-        return []
-    all_node_ids: set[uuid.UUID] = set()
-    all_edge_ids: set[uuid.UUID] = set()
-    for row in rows:
-        all_node_ids.update(row.path)
-        all_edge_ids.update(row.edge_ids)
-    nodes = {
-        node.id: node
-        for node in (
-            await db.execute(select(GraphNode).where(GraphNode.id.in_(all_node_ids)))
+    edges = list(
+        (
+            await db.execute(select(GraphEdge).where(GraphEdge.engagement_id == engagement_id))
         ).scalars()
-    }
-    edges = {
-        edge.id: edge
-        for edge in (
-            await db.execute(select(GraphEdge).where(GraphEdge.id.in_(all_edge_ids)))
-        ).scalars()
-    }
-
-    results: list[dict[str, Any]] = []
-    for row in rows:
-        path_nodes = [nodes.get(node_id) for node_id in row.path]
-        path_edges = [edges.get(edge_id) for edge_id in row.edge_ids]
-        if any(node is None for node in path_nodes) or any(edge is None for edge in path_edges):
+    )
+    asset_ids: set[uuid.UUID] = set()
+    for node in nodes:
+        if node.kind not in _SCOPE_NODE_KINDS:
             continue
-        typed_nodes = [node for node in path_nodes if node is not None]
-        typed_edges = [edge for edge in path_edges if edge is not None]
+        raw_asset_id = (node.properties or {}).get("asset_id")
+        if isinstance(raw_asset_id, str):
+            try:
+                asset_ids.add(uuid.UUID(raw_asset_id))
+            except ValueError:
+                continue
+    asset_values: dict[uuid.UUID, str] = {}
+    if asset_ids:
+        asset_rows = (
+            await db.execute(
+                select(TargetAsset.id, TargetAsset.value).where(
+                    TargetAsset.id.in_(asset_ids),
+                    TargetAsset.engagement_id == engagement_id,
+                )
+            )
+        ).all()
+        asset_values = {asset_id: value for asset_id, value in asset_rows}
+
+    rules = await load_scope_rules(db, engagement_id)
+    allowed_nodes: dict[uuid.UUID, GraphNode] = {}
+    for node in nodes:
+        if company_id is not None and node.company_id != company_id:
+            continue
+        properties = node.properties or {}
+        if node.kind in _SCOPE_NODE_KINDS:
+            entries = _scope_entries_for_properties(node.kind, properties)
+            if not entries:
+                raw_asset_id = properties.get("asset_id")
+                if isinstance(raw_asset_id, str):
+                    try:
+                        value = asset_values.get(uuid.UUID(raw_asset_id))
+                    except ValueError:
+                        value = None
+                    if value:
+                        entries = [{"target": value}]
+            if (
+                node.kind
+                in {
+                    GraphNodeKind.TARGET.value,
+                    GraphNodeKind.HOST.value,
+                    GraphNodeKind.ENTRY_POINT.value,
+                }
+                and not entries
+            ):
+                continue
+            denied = False
+            for entry in entries:
+                decision = evaluate_scope(
+                    rules,
+                    str(entry["target"]),
+                    port=entry.get("port") if isinstance(entry.get("port"), int) else None,
+                    protocol=(
+                        entry.get("protocol") if isinstance(entry.get("protocol"), str) else None
+                    ),
+                    settings=settings,
+                )
+                if not decision.allowed:
+                    denied = True
+                    break
+            if denied:
+                continue
+        allowed_nodes[node.id] = node
+
+    if not allowed_nodes:
+        return []
+    allowed_ids = set(allowed_nodes)
+    edges = [
+        edge
+        for edge in edges
+        if edge.src_node_id in allowed_ids and edge.dst_node_id in allowed_ids
+    ]
+    edge_by_id = {edge.id: edge for edge in edges}
+    adjacency: dict[uuid.UUID, list[GraphEdge]] = {}
+    for edge in edges:
+        adjacency.setdefault(edge.src_node_id, []).append(edge)
+    for outgoing in adjacency.values():
+        # Ascending confidence lets the stack pop the highest-confidence edge first.
+        outgoing.sort(key=lambda item: (item.confidence, str(item.id)))
+
+    if start_node_id is not None:
+        if start_node_id not in allowed_nodes:
+            return []
+        start_ids = [start_node_id]
+    else:
+        start_ids = [
+            node.id
+            for node in nodes
+            if node.id in allowed_nodes and node.kind == GraphNodeKind.ENTRY_POINT.value
+        ]
+    if objective_node_id is not None:
+        if objective_node_id not in allowed_nodes:
+            return []
+        objective_ids = {objective_node_id}
+    else:
+        objective_ids = {
+            node.id
+            for node in nodes
+            if node.id in allowed_nodes and node.kind == GraphNodeKind.OBJECTIVE.value
+        }
+    if not start_ids or not objective_ids:
+        return []
+
+    explored = 0
+    candidates: list[tuple[tuple[uuid.UUID, ...], tuple[uuid.UUID, ...], float, int]] = []
+    for start_id in start_ids:
+        if explored >= MAX_PATH_EXPLORATIONS or len(candidates) >= MAX_PATH_CANDIDATES:
+            break
+        stack: list[tuple[uuid.UUID, tuple[uuid.UUID, ...], tuple[uuid.UUID, ...], float, int]] = [
+            (start_id, (start_id,), (), 1.0, 0)
+        ]
+        while stack and explored < MAX_PATH_EXPLORATIONS and len(candidates) < MAX_PATH_CANDIDATES:
+            current, path_nodes, path_edges, min_conf, depth = stack.pop()
+            explored += 1
+            if current in objective_ids and depth > 0:
+                candidates.append((path_nodes, path_edges, min_conf, depth))
+                continue
+            if depth >= max_depth:
+                continue
+            visited = set(path_nodes)
+            for edge in adjacency.get(current, ()):
+                if edge.dst_node_id in visited:
+                    continue
+                stack.append(
+                    (
+                        edge.dst_node_id,
+                        (*path_nodes, edge.dst_node_id),
+                        (*path_edges, edge.id),
+                        min(min_conf, edge.confidence),
+                        depth + 1,
+                    )
+                )
+
+    paths: list[dict[str, Any]] = []
+    for path_nodes, path_edges, min_conf, depth in candidates:
+        typed_nodes = [allowed_nodes[node_id] for node_id in path_nodes]
+        typed_edges = [edge_by_id[edge_id] for edge_id in path_edges]
         weights: list[float] = []
         for node in typed_nodes:
             raw_weight = (node.properties or {}).get("weight", 1.0)
@@ -820,7 +1165,7 @@ async def find_paths(
             weights.append(min(max(weight, 0.0), 1.0))
         objective_weight = weights[-1] if weights else 1.0
         product = math.prod(weights[:-1]) if len(weights) > 1 else 1.0
-        score = float(row.min_conf) * product * objective_weight
+        score = min_conf * product * objective_weight
         stages = [
             str((node.properties or {}).get("killchain_stage"))
             for node in typed_nodes
@@ -834,21 +1179,29 @@ async def find_paths(
         hypothesis = any(
             (edge.properties or {}).get("status") == "hypothesis" for edge in typed_edges
         )
-        results.append(
+        paths.append(
             {
                 "start_node_id": str(typed_nodes[0].id),
                 "objective_node_id": str(typed_nodes[-1].id),
                 "node_ids": [str(node.id) for node in typed_nodes],
                 "edge_ids": [str(edge.id) for edge in typed_edges],
-                "depth": int(row.depth),
-                "confidence": round(float(row.min_conf), 6),
+                "depth": depth,
+                "confidence": round(min_conf, 6),
                 "score": round(score, 6),
                 "stages": list(dict.fromkeys(stages)),
                 "techniques": list(dict.fromkeys(techniques)),
                 "hypothesis": hypothesis,
             }
         )
-    return results
+    paths.sort(
+        key=lambda item: (
+            -float(item["score"]),
+            int(item["depth"]),
+            str(item["start_node_id"]),
+            str(item["objective_node_id"]),
+        )
+    )
+    return paths[: min(limit, MAX_PATHS)]
 
 
 async def sync_objective_node(
@@ -1005,10 +1358,12 @@ async def sync_finding_node(
         source=source,
         company_id=finding.company_id,
     )
+    target_objective_node_id: uuid.UUID | None = None
     if finding.objective_id is not None:
         objective = await db.get(Objective, finding.objective_id)
         if objective is not None and objective.engagement_id == finding.engagement_id:
             objective_node = await sync_objective_node(db, objective, source=source)
+            target_objective_node_id = objective_node.id
             await upsert_edge(
                 db,
                 engagement_id=finding.engagement_id,
@@ -1019,14 +1374,116 @@ async def sync_finding_node(
                 confidence=node.confidence,
                 source=source,
             )
+    stale_edge_query = delete(GraphEdge).where(
+        GraphEdge.src_node_id == node.id,
+        GraphEdge.kind == GraphEdgeKind.SUPPORTS_OBJECTIVE.value,
+    )
+    if target_objective_node_id is not None:
+        stale_edge_query = stale_edge_query.where(GraphEdge.dst_node_id != target_objective_node_id)
+    removed_edges = list((await db.execute(stale_edge_query.returning(GraphEdge.id))).scalars())
+    if removed_edges:
+        await publish_event(
+            db,
+            EventType.GRAPH_UPDATED,
+            {
+                "node_ids": [str(node.id)],
+                "edge_ids": [str(edge_id) for edge_id in removed_edges],
+                "stage": properties.get("killchain_stage"),
+                "technique": properties.get("attack_technique"),
+            },
+            engagement_id=finding.engagement_id,
+        )
     return node
+
+
+async def delete_natural_node(
+    db: AsyncSession,
+    *,
+    engagement_id: uuid.UUID,
+    kind: str,
+    key: str,
+) -> uuid.UUID | None:
+    """Delete one graph node by natural key and publish ``graph.updated``."""
+
+    node = (
+        await db.execute(
+            select(GraphNode).where(
+                GraphNode.engagement_id == engagement_id,
+                GraphNode.kind == kind,
+                GraphNode.properties["key"].astext == key,
+            )
+        )
+    ).scalar_one_or_none()
+    if node is None:
+        return None
+    node_id = node.id
+    edge_ids = list(
+        (
+            await db.execute(
+                select(GraphEdge.id).where(
+                    (GraphEdge.src_node_id == node_id) | (GraphEdge.dst_node_id == node_id)
+                )
+            )
+        ).scalars()
+    )
+    await db.delete(node)
+    await db.flush()
+    await publish_event(
+        db,
+        EventType.GRAPH_UPDATED,
+        {
+            "node_ids": [str(node_id)],
+            "edge_ids": [str(edge_id) for edge_id in edge_ids],
+            "stage": None,
+            "technique": None,
+        },
+        engagement_id=engagement_id,
+    )
+    return node_id
+
+
+async def delete_objective_node(db: AsyncSession, objective: Objective) -> uuid.UUID | None:
+    """Remove the graph node representing a deleted objective."""
+
+    return await delete_natural_node(
+        db,
+        engagement_id=objective.engagement_id,
+        kind=GraphNodeKind.OBJECTIVE.value,
+        key=f"objective:{objective.id}",
+    )
+
+
+async def delete_finding_node(db: AsyncSession, finding: Finding) -> uuid.UUID | None:
+    """Remove an auto-created finding node (manual node links are preserved)."""
+
+    if finding.node_id is None:
+        return None
+    node = await db.get(GraphNode, finding.node_id)
+    if node is None:
+        return None
+    properties = node.properties or {}
+    if node.kind != GraphNodeKind.VULNERABILITY.value or properties.get("finding_id") != str(
+        finding.id
+    ):
+        return None
+    return await delete_natural_node(
+        db,
+        engagement_id=finding.engagement_id,
+        kind=node.kind,
+        key=str(properties.get("key", "")),
+    )
 
 
 __all__ = [
     "MAX_GRAPH_NODES",
     "MAX_PATHS",
     "MAX_PATH_DEPTH",
+    "MAX_SNAPSHOT_EDGES",
+    "MAX_SNAPSHOT_NODES",
     "create_snapshot",
+    "delete_finding_node",
+    "delete_natural_node",
+    "delete_objective_node",
     "diff_snapshot",
     "find_paths",
     "list_graph",

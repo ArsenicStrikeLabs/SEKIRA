@@ -6,7 +6,7 @@ PostgreSQL 16 is the only source of truth. Redis 7 is only the ARQ queue and
 cache. The S3-compatible object store stores artifacts. OpenBao stores secrets.
 
 This document covers the target v1 schema. Sections marked **(Current)** exist
-in migrations `0001`–`0009`; sections marked **(Planned)** describe tables that
+in migrations `0001`–`0010`; sections marked **(Planned)** describe tables that
 arrive in Phase 5. Columns shown for planned tables are design targets, not yet
 in the database.
 
@@ -24,7 +24,8 @@ feature exists:
   `artifact_id`.
 - `audit_logs` uses a hash chain with `prev_hash` and `hash`. Triggers reject
   UPDATE and DELETE.
-- The graph is stored in relational tables. Path queries use recursive CTEs.
+- The graph is stored in relational tables. Path queries use bounded cycle-free
+  traversal in `sekira.graph` (see the Audit Follow-up notes below).
 - Search uses `tsvector` and `pg_trgm`. PostgreSQL acts as the search store.
 
 ## Identity & Access (Current)
@@ -78,7 +79,9 @@ killchain_events(id UUID, engagement_id, run_id, objective_id, stage,
 ```
 
 `status` uses the values `planned`, `running`, `succeeded`, `failed`,
-`skipped`, `blocked`.
+`skipped`, `blocked`. Database checks enforce `stage = to_stage`, tactic and
+technique formats, and a 16,000-byte evidence bound; append-only triggers reject
+UPDATE/DELETE/TRUNCATE while `sekira_app` receives only `SELECT, INSERT`.
 
 ## LLM, Agent, and Chat (Current)
 
@@ -196,8 +199,12 @@ graph_snapshots(id UUID, engagement_id, reason, stats JSONB, data JSONB,
 index on `(engagement_id, kind, (properties->>'key'))` makes node upserts
 idempotent; edges are unique on `(engagement_id, src_node_id, dst_node_id,
 kind)`. `graph_snapshots.data` stores the serialized nodes/edges payload so
-diffs remain stable after later graph mutations. `graph_nodes` and `graph_edges`
-are mutable for `sekira_app`; `graph_snapshots` is `SELECT, INSERT` only.
+diffs remain stable after later graph mutations; snapshots are capped at 1,000
+nodes / 5,000 edges. Database checks enforce minimal per-kind identity
+properties on `graph_nodes`. `graph_nodes` and `graph_edges` grant
+`SELECT, INSERT, UPDATE, DELETE` to `sekira_app` for runtime cleanup;
+`graph_snapshots` and `killchain_events` are `SELECT, INSERT` only with
+append-only triggers preventing UPDATE/DELETE/TRUNCATE.
 
 Required indexes:
 
@@ -283,37 +290,18 @@ metrics_daily(id, day, engagement_id, company_id, profile_id, model,
 
 ### Attack Path (Current — Phase 4)
 
-```sql
-WITH RECURSIVE paths AS (
-  SELECT e.src_node_id AS start_id,
-         e.dst_node_id AS node_id,
-         ARRAY[e.src_node_id, e.dst_node_id] AS path,
-         0 AS depth,
-         e.confidence AS min_conf
-  FROM graph_edges e
-  WHERE e.engagement_id = :engagement_id
-    AND e.src_node_id = :start_node
+The audit follow-up replaced the unbounded recursive CTE with bounded
+cycle-free traversal in `sekira.graph.find_paths`:
 
-  UNION ALL
-
-  SELECT p.start_id,
-         e.dst_node_id,
-         p.path || e.dst_node_id,
-         p.depth + 1,
-         LEAST(p.min_conf, e.confidence)
-  FROM paths p
-  JOIN graph_edges e
-    ON e.engagement_id = :engagement_id
-   AND e.src_node_id = p.node_id
-  WHERE NOT e.dst_node_id = ANY(p.path)
-    AND p.depth < :max_depth
-)
-SELECT path, min_conf, depth
-FROM paths
-WHERE node_id = :objective_node
-ORDER BY min_conf DESC, depth ASC
-LIMIT 100;
-```
+1. Load engagement nodes/edges and filter out nodes outside the requested
+   `company_id` or failing current scope evaluation (all target-like properties
+   are checked).
+2. Traverse from an explicit start node or all `entry_point` nodes to
+   `objective` nodes with cycle prevention, `depth <= max_depth` (edge count,
+   default/hard maximum 10), at most 20,000 explorations, and at most 500
+   candidate paths.
+3. Score `min(edge.confidence) * product(node.weight) * objective_weight`, sort
+   by score/depth, and return at most 100 paths.
 
 ### Company Coverage (Current)
 

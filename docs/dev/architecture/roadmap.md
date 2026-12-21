@@ -84,8 +84,9 @@ Deviations: [ADR 0004](../adr/0004-phase-4-graph-killchain-deviations.md).
 
 - Relational node/edge graph with stage/technique metadata, confidence,
   provenance, evidence links, idempotent upserts, and `graph.updated` SSE.
-- Recursive CTE attack paths with cycle-free traversal, confidence/weight
-  scoring, depth/path limits, graph snapshots, and snapshot diffs.
+- Bounded cycle-free attack-path traversal with scope/company filtering,
+  confidence/weight scoring, depth/path/exploration limits, graph snapshots,
+  and snapshot diffs.
 - React Flow 12 + dagre viewer with kind/source/confidence/stage/technique
   filters, path highlighting, node detail, and snapshot diffs.
 - Adaptive kill-chain board with persisted `killchain_events`, critical-stage

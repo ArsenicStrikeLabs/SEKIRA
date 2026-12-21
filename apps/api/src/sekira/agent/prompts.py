@@ -139,12 +139,10 @@ def extract_json_object(content: str) -> dict[str, Any]:
 
 
 def validate_plan(plan: Plan, *, target_stage: str | None = None) -> Plan:
-    """Reject invalid plans and enforce target, ordering, and approval gates.
+    """Validate stages/tactics/techniques and require the target final stage.
 
-    A plan must finish at the objective's target stage. Because approval
-    records are not available in Phase 1, steps requiring critical approval
-    and high/critical risk steps are rejected up front rather than silently
-    auto-approved.
+    Critical-stage and high/critical-risk steps are allowed here; execution is
+    still fail-closed through the Phase 3/4 approval-gated tools.
     """
 
     catalog = load_attack_catalog()
@@ -166,16 +164,6 @@ def validate_plan(plan: Plan, *, target_stage: str | None = None) -> Plan:
         ):
             raise ValueError(
                 f"plan technique {step.technique!r} is not in the catalog for {definition.tactic}"
-            )
-        if definition.requires_critical_approval:
-            raise ValueError(
-                f"plan stage {step.stage!r} requires critical operator approval "
-                "which is not available in Phase 1"
-            )
-        if step.risk_level in {RiskLevel.HIGH, RiskLevel.CRITICAL}:
-            raise ValueError(
-                f"plan step with risk_level {step.risk_level.value!r} requires "
-                "operator approval which is not available in Phase 1"
             )
     if target_stage is not None and plan.steps[-1].stage != target_stage:
         raise ValueError(
