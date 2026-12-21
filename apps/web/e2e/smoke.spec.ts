@@ -33,12 +33,31 @@ test("protected dashboard redirects anonymous visitors to login", async ({ page 
   await expect(page.getByRole("heading", { name: "Operator sign in" })).toBeVisible();
 });
 
-test("real login, SSE status, logout, and admin RBAC", async ({ page }) => {
+test("real login, SSE status, workspace pages, logout, and admin RBAC", async ({
+  page,
+}) => {
   await login(page, ADMIN_EMAIL, ADMIN_SECRET);
   await expect(page.getByText("admin", { exact: true })).toBeVisible();
   await expect(page.getByText("Live", { exact: true })).toBeVisible();
   const users = await page.request.get("/api/v1/users");
   expect(users.status()).toBe(200);
+
+  const graphEngagementId = "33333333-3333-4333-8333-000000000404";
+  await page.goto(`/engagements/${graphEngagementId}/graph`);
+  await expect(page.getByRole("heading", { name: "Attack Graph" })).toBeVisible();
+  await expect(page.getByText(/No graph nodes yet/)).toBeVisible();
+  await page.goto(`/engagements/${graphEngagementId}/killchain`);
+  await expect(
+    page.getByRole("heading", { name: "Adaptive Kill Chain & ATT&CK Coverage" }),
+  ).toBeVisible();
+  await expect(page.getByText("Adaptive board")).toBeVisible();
+  await expect(page.getByText(/No kill-chain events yet/)).toBeVisible();
+
+  const reportsEngagementId = "33333333-3333-4333-8333-000000000505";
+  await page.goto(`/engagements/${reportsEngagementId}/reports`);
+  await expect(page.getByRole("heading", { name: "Engagement Reports" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Generate report" })).toBeVisible();
+  await expect(page.getByLabel("Format")).toBeVisible();
 
   await page.getByRole("button", { name: /sign out/i }).click();
   await expect(page).toHaveURL(/\/login$/);
@@ -54,28 +73,4 @@ test("viewer role is denied admin API access", async ({ page }) => {
   expect(users.status()).toBe(403);
 });
 
-test("Phase 4 graph and kill-chain pages render for an engagement", async ({ page }) => {
-  await login(page, ADMIN_EMAIL, ADMIN_SECRET);
-  const engagementId = "33333333-3333-4333-8333-000000000404";
 
-  await page.goto(`/engagements/${engagementId}/graph`);
-  await expect(page.getByRole("heading", { name: "Attack Graph" })).toBeVisible();
-  await expect(page.getByText(/No graph nodes yet/)).toBeVisible();
-
-  await page.goto(`/engagements/${engagementId}/killchain`);
-  await expect(
-    page.getByRole("heading", { name: "Adaptive Kill Chain & ATT&CK Coverage" }),
-  ).toBeVisible();
-  await expect(page.getByText("Adaptive board")).toBeVisible();
-  await expect(page.getByText(/No kill-chain events yet/)).toBeVisible();
-});
-
-test("Phase 5 reports page renders stored reports and generator", async ({ page }) => {
-  await login(page, ADMIN_EMAIL, ADMIN_SECRET);
-  const engagementId = "33333333-3333-4333-8333-000000000505";
-
-  await page.goto(`/engagements/${engagementId}/reports`);
-  await expect(page.getByRole("heading", { name: "Engagement Reports" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Generate report" })).toBeVisible();
-  await expect(page.getByLabel("Format")).toBeVisible();
-});

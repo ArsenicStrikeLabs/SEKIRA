@@ -62,7 +62,7 @@ uv run pip-audit                                    # no known vulnerabilities
 npm --prefix apps/web run typecheck                 # pass
 npm --prefix apps/web test                          # 36 passed
 npm --prefix apps/web run build                     # pass
-PLAYWRIGHT_BASE_URL=... npm --prefix apps/web run test:e2e  # 6 passed
+PLAYWRIGHT_BASE_URL=... npm --prefix apps/web run test:e2e  # 4 passed
 make docs-check                                     # pass
 make validate-deploy                                # pass
 ```

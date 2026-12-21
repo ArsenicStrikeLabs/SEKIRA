@@ -8,7 +8,9 @@ const systemChromium =
 
 export default defineConfig({
   testDir: "./e2e",
-  fullyParallel: true,
+  // Auth tests share seeded accounts; TOTP replay protection rejects parallel
+  // logins at the same time-step, so keep tests in one file sequential.
+  fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 2 : 0,
   reporter: "list",
