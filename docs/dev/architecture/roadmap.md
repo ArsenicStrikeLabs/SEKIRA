@@ -1,6 +1,6 @@
 # Implementation Roadmap
 
-> **Status:** Current · **Audience:** Developer · **Phase:** 0–5 · **Last verified:** 2026-12-20
+> **Status:** Current · **Audience:** Developer · **Phase:** 0–5 · **Last verified:** 2026-12-21
 
 The order is arranged so the security, data, and kill-chain foundations are
 completed before risky automated execution. The stack follows
@@ -52,6 +52,9 @@ Implementation and audit evidence:
 - C2 listener and implant simulator on the sandbox network, `c2_sessions`,
   `c2_events`, and shell spawning.
 - Kill switch for sessions, C2 sessions, and engagements.
+- Compose adds the one-shot `sandbox-image` builder for
+  `sekira-sandbox:local`, host Podman socket/profile/WireGuard volume mounts,
+  and `deploy/sandbox/install-host-profiles.sh` for host-side runtime setup.
 
 ## Phase 3 — Chat, Skill, Playbook & Traffic (2–3 weeks) — planned
 

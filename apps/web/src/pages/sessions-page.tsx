@@ -190,11 +190,14 @@ export function SessionsPage() {
     mutate();
   }
 
+  // Mirror backend access.can_write: admins bypass membership; operators also
+  // need a non-viewer engagement membership role.
   const canWrite =
     engagement.data !== undefined &&
-    user.roles.some((role) => role === "admin" || role === "operator") &&
-    engagement.data.membership_role !== "viewer";
-  const canKill = canWrite && user.roles.some((role) => role === "admin" || role === "operator");
+    (user.roles.includes("admin") ||
+      (user.roles.includes("operator") && engagement.data.membership_role !== "viewer"));
+  const canKill =
+    canWrite && (user.roles.includes("admin") || user.roles.includes("operator"));
   const c2List = c2Sessions.data ?? [];
   const shellList = shellSessions.data ?? [];
   const targetList = targets.data ?? [];
@@ -317,6 +320,7 @@ export function SessionsPage() {
                             <Button
                               size="sm"
                               variant="outline"
+                              disabled={killSwitchActive}
                               onClick={() => killShellMutation.mutate(shell.id)}
                             >
                               <Square className="size-3.5" aria-hidden="true" />
@@ -327,6 +331,7 @@ export function SessionsPage() {
                             <Button
                               size="sm"
                               variant="outline"
+                              disabled={killSwitchActive}
                               onClick={() => closeShellMutation.mutate(shell.id)}
                             >
                               Close
@@ -424,7 +429,11 @@ export function SessionsPage() {
                         <Button
                           size="sm"
                           variant="secondary"
-                          disabled={session.status === "stopped" || session.status === "killed"}
+                          disabled={
+                            session.status === "stopped" ||
+                            session.status === "killed" ||
+                            killSwitchActive
+                          }
                           onClick={() => spawnMutation.mutate(session.id)}
                         >
                           <Activity className="size-3.5" aria-hidden="true" />
@@ -433,7 +442,11 @@ export function SessionsPage() {
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={session.status === "stopped" || session.status === "killed"}
+                          disabled={
+                            session.status === "stopped" ||
+                            session.status === "killed" ||
+                            killSwitchActive
+                          }
                           onClick={() => checkinMutation.mutate(session.id)}
                         >
                           Simulate check-in
@@ -441,7 +454,11 @@ export function SessionsPage() {
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={session.status === "stopped" || session.status === "killed"}
+                          disabled={
+                            session.status === "stopped" ||
+                            session.status === "killed" ||
+                            killSwitchActive
+                          }
                           onClick={() => stopMutation.mutate(session.id)}
                         >
                           Stop
@@ -450,7 +467,11 @@ export function SessionsPage() {
                           <Button
                             size="sm"
                             variant="destructive"
-                            disabled={session.status === "stopped" || session.status === "killed"}
+                            disabled={
+                              session.status === "stopped" ||
+                              session.status === "killed" ||
+                              killSwitchActive
+                            }
                             onClick={() => killC2Mutation.mutate(session.id)}
                           >
                             Kill

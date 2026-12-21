@@ -51,6 +51,7 @@ export function McpSettingsPage() {
     ),
   );
   const [formError, setFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [healthResults, setHealthResults] = useState<Record<string, McpHealth>>({});
   const [toolsByServer, setToolsByServer] = useState<Record<string, string[]>>({});
 
@@ -82,19 +83,23 @@ export function McpSettingsPage() {
   const healthMutation = useMutation({
     mutationFn: (serverId: string) => checkMcpServerHealth(serverId),
     onSuccess: (result, serverId) => {
+      setActionError(null);
       setHealthResults((current) => ({ ...current, [serverId]: result }));
       void queryClient.invalidateQueries({ queryKey: ["mcp-servers"] });
     },
+    onError: (error) => setActionError(errorMessage(error)),
   });
 
   const toolsMutation = useMutation({
     mutationFn: (serverId: string) => listMcpServerTools(serverId),
     onSuccess: (tools, serverId) => {
+      setActionError(null);
       setToolsByServer((current) => ({
         ...current,
         [serverId]: tools.map((tool) => String(tool.name ?? "unknown")),
       }));
     },
+    onError: (error) => setActionError(errorMessage(error)),
   });
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -231,6 +236,14 @@ export function McpSettingsPage() {
             <CardDescription>Global and engagement-scoped MCP registry entries.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
+            {actionError ? (
+              <p
+                role="alert"
+                className="rounded-md border border-red-500/40 bg-red-950/30 px-3 py-2 text-sm text-red-200"
+              >
+                {actionError}
+              </p>
+            ) : null}
             {serverList.map((server) => {
               const health = healthResults[server.id];
               return (

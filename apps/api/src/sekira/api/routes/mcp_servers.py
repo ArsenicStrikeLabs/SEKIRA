@@ -31,7 +31,7 @@ from sekira.mcp_servers import (
     list_mcp_tools,
     update_mcp_server,
 )
-from sekira.models import EngagementMember, McpServer
+from sekira.models import Engagement, EngagementMember, McpServer
 
 router = APIRouter(prefix="/mcp-servers", tags=["mcp-servers"])
 
@@ -57,9 +57,34 @@ async def _visible_engagement_ids(
 
 
 async def _ensure_visible(db: AsyncSession, server: McpServer, context: AuthContext) -> None:
-    if server.engagement_id is None or Role.ADMIN in context.roles:
+    if Role.ADMIN in context.roles:
         return
+    if server.engagement_id is None:
+        # Global server configs (commands/URLs/credential refs) are admin-only.
+        raise AppError("forbidden", "global MCP servers require admin access", status_code=403)
     await require_engagement_read(db, server.engagement_id, context)
+
+
+async def _ensure_execution_allowed(db: AsyncSession, server: McpServer) -> None:
+    """Block health/tools RPC while an applicable engagement kill switch is active."""
+
+    if server.engagement_id is not None:
+        engagement = await db.get(Engagement, server.engagement_id)
+        kill_switched = engagement is not None and engagement.kill_switched_at is not None
+    else:
+        # Global MCP servers have no single engagement; fail closed while any
+        # engagement kill switch is latched so emergency stops hold all RPCs.
+        kill_switched = (
+            await db.execute(
+                select(Engagement.id).where(Engagement.kill_switched_at.is_not(None)).limit(1)
+            )
+        ).first() is not None
+    if kill_switched:
+        raise AppError(
+            "killswitch_active",
+            "engagement kill switch is active",
+            status_code=409,
+        )
 
 
 @router.get("", response_model=list[McpServerOut])
@@ -68,12 +93,15 @@ async def get_mcp_servers(
     context: AuthContext = Depends(get_current_auth),
     db: AsyncSession = Depends(get_db),
 ) -> list[McpServerOut]:
+    is_admin = Role.ADMIN in context.roles
     if engagement_id is not None:
         await require_engagement_read(db, engagement_id, context)
-        servers = await list_mcp_servers(db, engagement_ids=frozenset({engagement_id}))
+        servers = await list_mcp_servers(
+            db, engagement_ids=frozenset({engagement_id}), include_global=is_admin
+        )
     else:
         visible = await _visible_engagement_ids(db, context)
-        servers = await list_mcp_servers(db, engagement_ids=visible)
+        servers = await list_mcp_servers(db, engagement_ids=visible, include_global=is_admin)
     output: list[McpServerOut] = []
     for server in servers:
         permissions = await get_tool_permissions(db, server.id)
@@ -210,6 +238,7 @@ async def check_mcp_server_health_route(
 ) -> McpHealthOut:
     _require_admin(context)
     server = await get_mcp_server(db, server_id)
+    await _ensure_execution_allowed(db, server)
     runtime = request.app.state.sandbox_runtime
     if runtime is None:
         raise AppError("service_unavailable", "sandbox runtime is not initialized", status_code=503)
@@ -233,8 +262,9 @@ async def get_mcp_server_tools(
     context: AuthContext = Depends(get_current_auth),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, object]]:
+    _require_admin(context)
     server = await get_mcp_server(db, server_id)
-    await _ensure_visible(db, server, context)
+    await _ensure_execution_allowed(db, server)
     runtime = request.app.state.sandbox_runtime
     if runtime is None:
         raise AppError("service_unavailable", "sandbox runtime is not initialized", status_code=503)
@@ -244,4 +274,16 @@ async def get_mcp_server_tools(
         secret_store=request.app.state.secret_store,
         settings=request.app.state.settings,
     )
+    await write_audit_log(
+        db,
+        action="mcp.tools_list",
+        actor_type="user",
+        actor_id=context.user.id,
+        engagement_id=server.engagement_id,
+        subject_type="mcp_server",
+        subject_id=str(server.id),
+        attrs={"tool_count": len(tools)},
+        ip=client_ip(request),
+    )
+    await db.commit()
     return [dict(item) for item in tools]

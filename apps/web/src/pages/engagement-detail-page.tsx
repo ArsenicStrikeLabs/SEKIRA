@@ -20,6 +20,7 @@ import {
   getEngagementLogs,
   getEngagementStats,
   killEngagement,
+  listC2Sessions,
   listCompanies,
   listObjectives,
   listScopeRules,
@@ -81,6 +82,10 @@ export function EngagementDetailPage() {
   const objectives = useQuery({
     queryKey: ["engagement", engagementId, "objectives"],
     queryFn: () => listObjectives(engagementId),
+  });
+  const c2Sessions = useQuery({
+    queryKey: ["engagement", engagementId, "c2-sessions"],
+    queryFn: () => listC2Sessions(engagementId),
   });
   const stats = useQuery({
     queryKey: ["engagement", engagementId, "stats"],
@@ -169,6 +174,7 @@ export function EngagementDetailPage() {
   const [objectiveStage, setObjectiveStage] = useState<string>("reconnaissance");
   const [objectiveTechnique, setObjectiveTechnique] = useState("");
   const [objectiveRisk, setObjectiveRisk] = useState("medium");
+  const [objectiveC2Session, setObjectiveC2Session] = useState("");
 
   useEffect(() => {
     const firstCompany = companies.data?.[0];
@@ -230,10 +236,12 @@ export function EngagementDetailPage() {
         ...(objectiveTechnique.trim()
           ? { attack_technique: objectiveTechnique.trim() }
           : {}),
+        ...(objectiveC2Session ? { c2_session_id: objectiveC2Session } : {}),
       }),
     onSuccess: async () => {
       setObjectiveTitle("");
       setObjectiveTechnique("");
+      setObjectiveC2Session("");
       await refreshEngagement();
     },
   });
@@ -295,6 +303,9 @@ export function EngagementDetailPage() {
   const targetList = targets.data ?? [];
   const ruleList = scopeRules.data ?? [];
   const objectiveList = objectives.data ?? [];
+  const activeC2Sessions = (c2Sessions.data ?? []).filter(
+    (session) => session.status !== "stopped" && session.status !== "killed",
+  );
   const statsTotals = stats.data?.totals;
 
   return (
@@ -574,7 +585,7 @@ export function EngagementDetailPage() {
             {canWrite ? (
               <form
                 onSubmit={(event) => submit(event, () => objectiveMutation.mutate())}
-                className="grid gap-2 md:grid-cols-[1fr_180px_140px_140px_auto]"
+                className="grid gap-2 md:grid-cols-[1fr_180px_140px_140px_180px_auto]"
               >
                 <Input
                   aria-label="Objective title"
@@ -609,6 +620,19 @@ export function EngagementDetailPage() {
                   {["low", "medium", "high", "critical"].map((level) => (
                     <option key={level} value={level}>
                       {level}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Objective C2 session"
+                  className={selectClass}
+                  value={objectiveC2Session}
+                  onChange={(event) => setObjectiveC2Session(event.target.value)}
+                >
+                  <option value="">No C2 session</option>
+                  {activeC2Sessions.map((session) => (
+                    <option key={session.id} value={session.id}>
+                      {session.protocol} · {session.status} · {session.id.slice(0, 8)}
                     </option>
                   ))}
                 </select>

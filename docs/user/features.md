@@ -1,6 +1,6 @@
 # Features Available Today
 
-> **Status:** Current · **Audience:** Client · **Phase:** 0–2 · **Last verified:** 2026-12-20
+> **Status:** Current · **Audience:** Client · **Phase:** 0–2 · **Last verified:** 2026-12-21
 
 This page lists only capabilities that are implemented in the current codebase.
 For the target v1 design of later phases, see the developer design documents
@@ -26,7 +26,8 @@ linked from [`../README.md`](../README.md).
   containers, OpenBao credential references, per-tool permissions/target
   allowlists, health checks, and untrusted redacted output.
 - **C2 simulator:** lab-only synthetic C2 listener/implant sessions on the
-  sandbox network with check-ins, shell spawning, events, and objective intake.
+  sandbox network with check-ins, shell spawning, events, and objective intake
+  (including the C2 session selector in the SPA objective form).
 - **Runtime scope guard & WireGuard egress:** default-deny target verification
   in tool middleware and execution services, always-blocked metadata/loopback/
   control-plane destinations, and per-engagement WireGuard policy rendering.

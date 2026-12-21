@@ -1,6 +1,6 @@
 # Architecture Overview
 
-> **Status:** Current · **Audience:** Developer · **Phase:** 0–2 · **Last verified:** 2026-12-20
+> **Status:** Current · **Audience:** Developer · **Phase:** 0–2 · **Last verified:** 2026-12-21
 
 SEKIRA is an agentic adversary-simulation framework for authorized red-team and
 lab engagements. The operator sets an **objective** as the final step of the
@@ -42,7 +42,9 @@ Caddy 2 (TLS, reverse proxy, SSE without buffering, SPA route auth gate)
           ├── Planner–executor loop with read-only Phase 1 tools
           └── ARQ job `run_agent_run`
 
+   sandbox-image (one-shot build helper → sekira-sandbox:local)
    sandbox-runner (internal sandbox network, execution disabled by default)
+   install-host-profiles.sh (host seccomp/AppArmor/runsc/containers.conf)
 ```
 
 Implemented capabilities:

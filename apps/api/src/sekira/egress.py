@@ -9,7 +9,6 @@ only written when ``SEKIRA_WIREGUARD_CONFIG_DIR`` is configured.
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import uuid
 from dataclasses import dataclass
@@ -18,9 +17,30 @@ from typing import Any
 
 from sekira.config import Settings
 from sekira.models import ScopeRule
-from sekira.scope import ALWAYS_BLOCKED_NETWORKS, IPNetwork
+from sekira.scope import (
+    ALWAYS_BLOCKED_NETWORKS,
+    IPNetwork,
+    blocked_host_set,
+    parse_ip_network,
+)
 
 CONTROL_PLANE_NETWORKS = ("10.89.20.0/24",)
+
+
+@dataclass(frozen=True, slots=True)
+class EgressTarget:
+    """One destination (CIDR or domain) with its own allowed port set.
+
+    An empty ``ports`` tuple means any port for that destination. Keeping the
+    port scope per destination prevents ports from one allow rule leaking to
+    another destination.
+    """
+
+    destination: str
+    ports: tuple[int, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"destination": self.destination, "ports": list(self.ports)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,13 +52,17 @@ class EgressPolicy:
     allowed_domains: tuple[str, ...]
     allowed_ports: tuple[int, ...]
     dns: str
+    allowed_targets: tuple[EgressTarget, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "engagement_id": self.engagement_id,
             "allowed_cidrs": list(self.allowed_cidrs),
             "allowed_domains": list(self.allowed_domains),
+            # Aggregate ports remain for legacy consumers; gateway enforcement
+            # should use the per-destination entries in ``allowed_targets``.
             "allowed_ports": list(self.allowed_ports),
+            "allowed_targets": [target.to_dict() for target in self.allowed_targets],
             "dns": self.dns,
         }
 
@@ -46,14 +70,14 @@ class EgressPolicy:
 def _blocked_networks(settings: Settings | None) -> list[IPNetwork]:
     networks: list[Any] = list(ALWAYS_BLOCKED_NETWORKS)
     for value in CONTROL_PLANE_NETWORKS:
-        network = ipaddress.ip_network(value, strict=False)
-        networks.append(network)
+        network = parse_ip_network(value)
+        if network is not None:
+            networks.append(network)
     if settings is not None:
         for value in settings.scope_blocked_network_set:
-            try:
-                networks.append(ipaddress.ip_network(value, strict=False))
-            except ValueError:
-                continue
+            network = parse_ip_network(value)
+            if network is not None:
+                networks.append(network)
     return networks
 
 
@@ -76,48 +100,77 @@ def _subtract_networks(network: IPNetwork, exclusions: list[IPNetwork]) -> list[
     return remaining
 
 
+def _normalize_domain(value: str) -> str:
+    return value.strip().rstrip(".").lower()
+
+
+def _domain_conflicts(allow: str, deny: str) -> bool:
+    """Return whether a deny hostname must remove an allow hostname."""
+
+    return allow == deny or allow.endswith(f".{deny}") or deny.endswith(f".{allow}")
+
+
+def _domain_is_blocked(host: str, blocked_hosts: frozenset[str]) -> bool:
+    return not host or host in blocked_hosts or host == "localhost" or host.endswith(".localhost")
+
+
 def build_egress_policy(
     engagement_id: uuid.UUID, rules: list[ScopeRule], settings: Settings
 ) -> EgressPolicy:
     """Derive an allowlist from allow rules, excluding denied and blocked ranges."""
 
     blocked = _blocked_networks(settings)
+    blocked_hosts = blocked_host_set(settings)
     deny_networks: list[IPNetwork] = []
     deny_hosts: set[str] = set()
     for rule in rules:
         if rule.action != "deny":
             continue
-        try:
-            deny_networks.append(ipaddress.ip_network(rule.target_pattern, strict=False))
-        except ValueError:
-            deny_hosts.add(rule.target_pattern.strip().rstrip(".").lower())
+        deny_network = parse_ip_network(rule.target_pattern)
+        if deny_network is not None:
+            deny_networks.append(deny_network)
+        else:
+            # A deny hostname does not parse as a network; keep host denies
+            # separate so they can subtract matching allow domains.
+            deny_hosts.add(_normalize_domain(rule.target_pattern))
 
     cidrs: list[str] = []
     domains: list[str] = []
     ports: set[int] = set()
+    targets: list[EgressTarget] = []
     for rule in rules:
         if rule.action != "allow":
             continue
         pattern = rule.target_pattern.strip()
-        try:
-            network = ipaddress.ip_network(pattern, strict=False)
-        except ValueError:
-            host = pattern.rstrip(".").lower()
-            if host and host not in deny_hosts:
-                domains.append(host)
-            ports.update(rule.ports or [])
+        rule_ports = tuple(sorted({int(port) for port in (rule.ports or [])}))
+        network = parse_ip_network(pattern)
+        if network is None:
+            host = _normalize_domain(pattern)
+            if _domain_is_blocked(host, blocked_hosts):
+                continue
+            if any(_domain_conflicts(host, deny) for deny in deny_hosts):
+                # Conservative removal: a broader allow domain would otherwise
+                # re-permit a denied hostname (or a denied child host).
+                continue
+            domains.append(host)
+            ports.update(rule_ports)
+            targets.append(EgressTarget(destination=host, ports=rule_ports))
             continue
         # Subtract deny rules and always-blocked metadata/control-plane ranges
         # so a broad allow rule cannot punch through them.
         allowed_networks = _subtract_networks(network, deny_networks + blocked)
-        cidrs.extend(str(item) for item in allowed_networks)
-        ports.update(rule.ports or [])
+        for item in allowed_networks:
+            destination = str(item)
+            cidrs.append(destination)
+            targets.append(EgressTarget(destination=destination, ports=rule_ports))
+        ports.update(rule_ports)
     return EgressPolicy(
         engagement_id=str(engagement_id),
         allowed_cidrs=tuple(dict.fromkeys(cidrs)),
         allowed_domains=tuple(dict.fromkeys(domains)),
         allowed_ports=tuple(sorted(ports)),
         dns=settings.wireguard_dns,
+        allowed_targets=tuple(targets),
     )
 
 
@@ -186,6 +239,7 @@ def sync_egress_policy(
 
 __all__ = [
     "EgressPolicy",
+    "EgressTarget",
     "build_egress_policy",
     "render_wireguard_peer_config",
     "sync_egress_policy",

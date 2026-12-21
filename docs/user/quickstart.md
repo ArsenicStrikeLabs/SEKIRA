@@ -1,12 +1,18 @@
 # Quick Start (Podman)
 
-> **Status:** Current · **Audience:** Client · **Phase:** 0–2 · **Last verified:** 2026-12-20
+> **Status:** Current · **Audience:** Client · **Phase:** 0–2 · **Last verified:** 2026-12-21
 
 Requirements: rootless Podman 5 with `podman-compose`. Phase 2 sandbox
-execution additionally requires a host rootless Podman socket/CLI and the gVisor
-`runsc` runtime available to the API/worker, plus the profiles in
-[`deploy/sandbox/`](../../deploy/sandbox/README.md); otherwise execution fails
-closed with `sandbox_unavailable`.
+execution additionally requires a host rootless Podman service/socket and the
+gVisor `runsc` runtime registered on the host, plus the profiles in
+[`deploy/sandbox/`](../../deploy/sandbox/README.md). The compose stack builds
+`sekira-sandbox:local`, mounts the socket/profiles/WireGuard config volume, and
+defaults `SEKIRA_PODMAN_SOCKET` to `/run/user/1000/podman/podman.sock` (adjust
+`SEKIRA_PODMAN_SOCKET`/`SEKIRA_PODMAN_GID` for your host user). Install and verify the
+host-side seccomp/AppArmor profiles, `runsc`, and `containers.conf` runtime
+registration with `sudo ./deploy/sandbox/install-host-profiles.sh` (requires
+Python >= 3.11 and `apparmor_parser`); otherwise execution fails closed with
+`sandbox_unavailable`.
 
 ## 1. Configure
 

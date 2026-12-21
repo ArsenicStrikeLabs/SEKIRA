@@ -1,9 +1,10 @@
 # ADR 0002: Phase 2 execution-plane implementation notes
 
-> **Status:** Accepted · **Audience:** Developer · **Phase:** 2 · **Last verified:** 2026-12-20
+> **Status:** Accepted · **Audience:** Developer · **Phase:** 2 · **Last verified:** 2026-12-21
 
 - **Status:** Accepted
 - **Date:** 2026-12-20
+- **Revised:** 2026-12-21
 - **Scope:** Phase 2 — Sandbox, Shell, MCP & C2
 
 ## Context
@@ -29,7 +30,17 @@ fallback exists.
 
 `SimulatedSandboxRuntime` is a deterministic, non-executing backend used only
 by tests and local UI development (`SEKIRA_SANDBOX_BACKEND=simulated`).
-`Settings` rejects it in production.
+`Settings` and `WorkerConfig` reject it in production.
+
+The api/worker images ship the pinned Podman 5 remote CLI (`HOME=/tmp`), the
+pinned `runsc` binary, and a real user home directory, while compose mounts the
+host rootless Podman socket and both isolation profiles. The host daemon reads
+seccomp/AppArmor/runsc paths on the host filesystem, so
+`deploy/sandbox/install-host-profiles.sh` installs/verifies the host profiles,
+`runsc`, and `containers.conf` registration and fails when AppArmor tooling is
+unavailable. The sandbox image is built from
+`deploy/containers/sandbox.Containerfile` and includes the allowlisted network
+utilities.
 
 ### MCP JSON-RPC transport instead of the Python SDK host transports
 
@@ -38,10 +49,14 @@ Python SDK's stdio transport manages host subprocesses, which conflicts with
 running every stdio exchange inside an ephemeral `podman run --runtime runsc`
 container. Phase 2 therefore implements a small internal JSON-RPC 2.0 client
 (`sekira.mcp_servers`) for `initialize`, `tools/list`, and `tools/call` over
-sandboxed stdio (`run_ephemeral`) and streamable HTTP (`httpx`). All other MCP
-requirements remain: registry, transports, per-tool permissions, OpenBao
-credential injection, target allowlists, untrusted output handling, and
-auditing.
+sandboxed stdio (`run_ephemeral`) and sandboxed streamable HTTP (a minimal
+`urllib` client executed inside `run_ephemeral`, with no direct API-process
+`httpx` transport and no automatic redirects). URL validation rejects blocked
+hosts/IP literals/DNS results, and all other MCP requirements remain: registry,
+transports, per-tool permissions, OpenBao credential injection (including
+`credential_refs`), target allowlists with key-variant/embedded-URL/bare-host
+extraction, untrusted output handling, admin-gated health/tools, kill-switch
+enforcement, and auditing.
 
 ### PTY WebSocket is a line-oriented policy-guarded bridge
 
@@ -56,12 +71,14 @@ and an API-tracked `cwd` is intentionally not retained.
 ### WireGuard gateway is operator-provisioned
 
 `sekira.egress` derives per-engagement allowlists from scope rules (excluding
-deny rules, metadata/link-local/loopback, and the control-plane subnet) and
-renders WireGuard peer configuration when `SEKIRA_WIREGUARD_CONFIG_DIR` is
-configured. Templates live in `deploy/sandbox/wireguard/`. The gateway itself
-is an operator-provisioned host-side component on the internal sandbox
-network; the compose service set is unchanged so the default stack stays
-fail-closed without host networking privileges.
+deny rules, blocked/control-plane hostnames, blocked and IPv4-mapped ranges,
+and binding ports per destination via `allowed_targets`) and renders WireGuard
+peer configuration when `SEKIRA_WIREGUARD_CONFIG_DIR` is configured. Templates
+live in `deploy/sandbox/wireguard/`. The gateway itself is an
+operator-provisioned host-side component on the internal sandbox network; the
+compose stack adds only the one-shot `sandbox-image` build helper and mounts a
+shared `wireguard_config` volume, keeping the default stack fail-closed without
+host networking privileges.
 
 ## Consequences
 
@@ -69,6 +86,9 @@ fail-closed without host networking privileges.
   production path remains strictly isolated and fail-closed.
 - The fixed stack documents and roadmap mark Phase 2 implemented and link this
   ADR and the Phase 2 implementation record for the deviations above.
-- No new fixed-stack components were introduced. Rollback to Phase 1 is a code
-  and migration downgrade (`0005_phase2_sandbox_shell_mcp_c2`) plus removing
-  the Phase 2 SPA routes.
+- Compose adds the one-shot `sandbox-image` service (no new long-running
+  service component) to build `sekira-sandbox:local`. Rollback to Phase 1 is a
+  code and migration downgrade through `0006_phase2_audit_chain_anchor` and
+  `0005_phase2_sandbox_shell_mcp_c2` (dropping `audit_chain_state` and the
+  Phase 2 tables) plus removing the Phase 2 SPA routes and compose
+  `sandbox-image` helper.

@@ -66,12 +66,16 @@ async def verify_engagement_audit_logs(
 ) -> AuditVerificationOut:
     require_roles(context, Role.ADMIN, Role.AUDITOR)
     await _require_engagement(db, engagement_id)
+    # The hash chain links every row globally; the engagement route exists for
+    # scoped navigation but explicitly reports that it verified the global
+    # chain. Access is restricted to global admin/auditor roles.
     result = await verify_audit_chain(db, engagement_id=engagement_id)
     return AuditVerificationOut(
         valid=result.valid,
         rows_checked=result.rows_checked,
         first_invalid_id=result.first_invalid_id,
         reason=result.reason,
+        chain_scope="global",
     )
 
 
@@ -87,4 +91,5 @@ async def verify_global_audit_logs(
         rows_checked=result.rows_checked,
         first_invalid_id=result.first_invalid_id,
         reason=result.reason,
+        chain_scope="global",
     )

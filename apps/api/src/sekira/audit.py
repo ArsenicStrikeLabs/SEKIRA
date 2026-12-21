@@ -100,37 +100,60 @@ async def write_audit_log(
         ip=ip,
         engagement_id=engagement_id,
     )
-    row = (
+    row_id = int(
+        (
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO audit_logs (
+                        engagement_id, actor_type, actor_id, action, subject_type, subject_id,
+                        attrs, ip, created_at, prev_hash, hash
+                    )
+                    VALUES (
+                        :engagement_id, :actor_type, :actor_id, :action, :subject_type,
+                        :subject_id, CAST(:attrs AS jsonb), :ip, :created_at, :prev_hash, :hash
+                    )
+                    RETURNING id
+                    """
+                ),
+                {
+                    "engagement_id": engagement_id,
+                    "actor_type": actor_type,
+                    "actor_id": actor_id_text,
+                    "action": action,
+                    "subject_type": subject_type,
+                    "subject_id": subject_id,
+                    "attrs": json.dumps(attrs_value, allow_nan=False),
+                    "ip": ip,
+                    "created_at": created_at,
+                    "prev_hash": prev_hash,
+                    "hash": entry_hash,
+                },
+            )
+        ).scalar_one()
+    )
+    # Advance the external anchor in the same transaction/lock. Incrementing
+    # from the existing anchor (instead of recounting audit_logs) preserves
+    # tamper evidence if rows or the anchor were wiped before this append.
+    anchor_id = (
         await db.execute(
             text(
                 """
-                INSERT INTO audit_logs (
-                    engagement_id, actor_type, actor_id, action, subject_type, subject_id,
-                    attrs, ip, created_at, prev_hash, hash
-                )
-                VALUES (
-                    :engagement_id, :actor_type, :actor_id, :action, :subject_type, :subject_id,
-                    CAST(:attrs AS jsonb), :ip, :created_at, :prev_hash, :hash
-                )
+                UPDATE audit_chain_state
+                SET last_id = :row_id,
+                    row_count = row_count + 1,
+                    head_hash = :hash,
+                    updated_at = now()
+                WHERE id = 1
                 RETURNING id
                 """
             ),
-            {
-                "engagement_id": engagement_id,
-                "actor_type": actor_type,
-                "actor_id": actor_id_text,
-                "action": action,
-                "subject_type": subject_type,
-                "subject_id": subject_id,
-                "attrs": json.dumps(attrs_value, allow_nan=False),
-                "ip": ip,
-                "created_at": created_at,
-                "prev_hash": prev_hash,
-                "hash": entry_hash,
-            },
+            {"row_id": row_id, "hash": entry_hash},
         )
-    ).scalar_one()
-    return int(row)
+    ).scalar_one_or_none()
+    if anchor_id != 1:
+        raise RuntimeError("audit chain anchor is missing")
+    return row_id
 
 
 def _row_hash(row: AuditLog) -> str:
@@ -169,9 +192,11 @@ async def verify_audit_chain(
     del engagement_id  # The chain is global; kept for a stable call signature.
     checked = 0
     expected_prev = ""
+    last_id = 0
     result = await db.execute(select(AuditLog).order_by(AuditLog.id.asc()))
     for row in result.scalars():
         checked += 1
+        last_id = row.id
         if row.prev_hash != expected_prev:
             return AuditVerification(
                 valid=False,
@@ -188,6 +213,41 @@ async def verify_audit_chain(
                 reason="row hash mismatch",
             )
         expected_prev = row.hash
+    anchor = (
+        (
+            await db.execute(
+                text("SELECT last_id, row_count, head_hash FROM audit_chain_state WHERE id = 1")
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if anchor is None:
+        # Migration 0006 always creates the singleton anchor row; its absence
+        # means both audit_logs and audit_chain_state were wiped or tampered.
+        return AuditVerification(
+            valid=False,
+            rows_checked=checked,
+            first_invalid_id=last_id or None,
+            reason="audit chain anchor missing",
+        )
+    anchored_count = int(anchor["row_count"])
+    anchored_last_id = int(anchor["last_id"])
+    anchored_hash = str(anchor["head_hash"])
+    if checked < anchored_count or (checked == 0 and anchored_count > 0):
+        return AuditVerification(
+            valid=False,
+            rows_checked=checked,
+            first_invalid_id=last_id or None,
+            reason="audit chain truncated",
+        )
+    if checked != anchored_count or last_id != anchored_last_id or expected_prev != anchored_hash:
+        return AuditVerification(
+            valid=False,
+            rows_checked=checked,
+            first_invalid_id=last_id or None,
+            reason="audit chain head mismatch",
+        )
     return AuditVerification(valid=True, rows_checked=checked)
 
 

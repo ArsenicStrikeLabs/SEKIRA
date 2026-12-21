@@ -46,7 +46,7 @@ from sekira.sandbox import ExecResult, SandboxError, SandboxRuntime
 from sekira.scope import (
     check_target_scope,
     enforce_target_scope,
-    extract_network_target_from_command,
+    extract_network_targets_from_command,
     load_scope_rules,
 )
 
@@ -93,6 +93,12 @@ HIGH_IMPACT_EXECUTABLES = frozenset(
     }
 )
 SHELL_OPERATOR_TOKENS = frozenset({";", "&&", "||", "|", "&", ">", ">>", "<", "<<", "2>", "2>>"})
+# Config/input files can inject unscoped URLs into network utilities; the
+# shell policy rejects these flags because file contents cannot be scope-checked.
+_NETWORK_TOOL_CONFIG_FLAGS: dict[str, frozenset[str]] = {
+    "curl": frozenset({"-K", "--config"}),
+    "wget": frozenset({"-i", "--input-file", "--config"}),
+}
 MAX_ARGS = 64
 MAX_ARG_LENGTH = 4_096
 
@@ -197,13 +203,39 @@ def _normalize_cwd(cwd: str | None, settings: Settings) -> str:
 
 
 def _validate_path_argument(arg: str, workspace_root: str) -> bool:
-    """Return whether a path-like argument stays inside the workspace/tmp."""
+    """Return whether every path-like form in an argument stays in workspace/tmp.
+
+    Checks cover regular operands, ``--option=value`` / ``--option=@file``
+    forms, ``@file`` response/upload prefixes, and short options with attached
+    values such as ``-o/etc/passwd`` or ``-d@/etc/passwd``.
+    """
 
     if "\x00" in arg:
         return False
-    candidates = [arg]
-    if "=" in arg:
-        candidates.append(arg.split("=", 1)[1])
+    candidates: list[str] = []
+
+    def add_candidate(value: str) -> None:
+        if value and value not in candidates:
+            candidates.append(value)
+
+    add_candidate(arg)
+    index = 0
+    while index < len(candidates):
+        candidate = candidates[index]
+        index += 1
+        if "=" in candidate:
+            add_candidate(candidate.split("=", 1)[1])
+        stripped_at = candidate.lstrip("@")
+        add_candidate(stripped_at)
+        # Short option with an attached value: ``-o/path``, ``-d@/path``.
+        if (
+            stripped_at.startswith("-")
+            and not stripped_at.startswith("--")
+            and len(stripped_at) > 2
+        ):
+            tail = stripped_at[2:]
+            add_candidate(tail)
+            add_candidate(tail.lstrip("@"))
     for candidate in candidates:
         if ".." in candidate.split("/"):
             return False
@@ -215,6 +247,19 @@ def _validate_path_argument(arg: str, workspace_root: str) -> bool:
         ):
             return False
     return True
+
+
+def _has_network_tool_config_flag(executable: str, args: list[str]) -> bool:
+    flags = _NETWORK_TOOL_CONFIG_FLAGS.get(executable)
+    if not flags:
+        return False
+    for token in args:
+        for flag in flags:
+            if token == flag or token.startswith(f"{flag}="):
+                return True
+            if not flag.startswith("--") and token.startswith(flag) and len(token) > len(flag):
+                return True
+    return False
 
 
 def _validate_command_list(
@@ -261,6 +306,8 @@ def _validate_command_list(
         # Execute the nested command directly rather than spawning a wrapper
         # shell; this keeps execution non-interactive and easy to audit.
         return validated, "ok", "ok"
+    if _has_network_tool_config_flag(executable, tokens[1:]):
+        return None, "network_tool_config_not_allowed", "command_denied"
     for arg in tokens[1:]:
         if not _validate_path_argument(arg, root):
             return None, "path_not_allowed", "command_denied"
@@ -691,13 +738,15 @@ async def execute_shell_command(
             status_code=(403 if decision.code in {"command_denied", "approval_required"} else 422),
         )
     tokens = list(decision.command)
-    # Scope middleware: network utilities must target an in-scope destination.
-    target = extract_network_target_from_command(tokens)
-    if target is not None:
+    # Scope middleware: every target of a network utility must be in scope,
+    # including inline flag forms such as ``curl --url=http://host``.
+    targets = extract_network_targets_from_command(tokens)
+    target = targets[0] if targets else None
+    for scope_target in targets:
         await enforce_target_scope(
             db,
             engagement_id=session.engagement_id,
-            target=target,
+            target=scope_target,
             tool=tool,
             settings=settings,
             actor_type=actor_type,
@@ -731,6 +780,60 @@ async def execute_shell_command(
             timeout_seconds=decision.timeout_seconds,
         )
     except SandboxError as exc:
+        # Runtime failures are still command attempts: persist a redacted
+        # command log, operational log, and audit row before failing closed.
+        failure_reason = redact_text(str(exc))[:300]
+        redacted_command = redact_text(shlex.join(tokens))
+        failed_log = CommandLog(
+            engagement_id=session.engagement_id,
+            shell_session_id=session.id,
+            run_id=session.run_id,
+            actor_type=actor_type,
+            actor_id=str(actor_id) if actor_id is not None else None,
+            command=redacted_command,
+            cwd=decision.cwd,
+            exit_code=None,
+            duration_ms=0,
+            stdout="",
+            stderr=failure_reason,
+            redacted=(redacted_command != shlex.join(tokens)),
+            created_at=datetime.now(UTC),
+        )
+        db.add(failed_log)
+        await db.flush()
+        await write_log(
+            db,
+            engagement_id=session.engagement_id,
+            run_id=session.run_id,
+            source="shell",
+            level="error",
+            message="shell command execution failed",
+            attrs={
+                "shell_session_id": str(session.id),
+                "command_log_id": failed_log.id,
+                "command": redacted_command[:500],
+                "reason": failure_reason,
+            },
+        )
+        await write_audit_log(
+            db,
+            action="shell.command",
+            actor_type=actor_type,
+            actor_id=actor_id,
+            engagement_id=session.engagement_id,
+            subject_type="shell_session",
+            subject_id=str(session.id),
+            attrs={
+                "decision": "error",
+                "reason": "sandbox_error",
+                "tool": tool,
+                "command": redacted_command[:1_000],
+                "cwd": decision.cwd,
+                "command_log_id": failed_log.id,
+                "target": target,
+            },
+        )
+        await db.commit()
         raise AppError(
             "sandbox_error",
             "sandbox command execution failed",

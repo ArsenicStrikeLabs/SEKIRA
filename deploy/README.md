@@ -1,6 +1,6 @@
 # Deployment & Operations
 
-> **Status:** Current · **Audience:** Operator · **Phase:** 0–2 · **Last verified:** 2026-12-20
+> **Status:** Current · **Audience:** Operator · **Phase:** 0–2 · **Last verified:** 2026-12-21
 
 SEKIRA runs as a single-node, self-hosted stack on **rootless Podman 5** with
 `podman-compose`. Caddy 2 is the only public entrypoint. The `web` service is
@@ -22,6 +22,7 @@ for development setup see [`../CONTRIBUTING.md`](../CONTRIBUTING.md).
 | `redis` | ARQ queue/cache; runs as UID 999 | `control` |
 | `objectstore` | S3-compatible artifact/evidence store (SeaweedFS mini) | `control` |
 | `openbao` | Raft-backed KV v2 secret store with generated init/unseal material | `control` |
+| `sandbox-image` | One-shot build helper producing `sekira-sandbox:local` | none |
 | `sandbox-runner` | Hardened execution boundary (internal sandbox network) | `sandbox` (internal) |
 | `otel-collector` | OTLP collector; Phase 5 adds exporters/dashboards | `control` |
 
@@ -110,19 +111,33 @@ that need no key can omit the token.
 
 Phase 2 shell and MCP execution uses rootless Podman 5 with the gVisor `runsc`
 runtime (`SEKIRA_SANDBOX_BACKEND=podman`, the production default). Both `api`
-(interactive shell/C2) and `worker` (agent runs) need access to the host's
-rootless Podman CLI/socket and `runsc` runtime registered in `containers.conf`.
-The repo ships `deploy/sandbox/seccomp.json` (mounted read-only at
-`/etc/sekira/seccomp.json` in both services) and
-`deploy/sandbox/apparmor-profile`; load the AppArmor profile on the host.
-Without the runtime, session creation fails closed with `sandbox_unavailable`
-and no host-process fallback is used. Set `SEKIRA_SANDBOX_BACKEND=simulated`
-only in tests/local development; production settings reject it.
+(interactive shell/C2) and `worker` (agent runs) include the pinned Podman 5
+remote CLI and `runsc` binary (with `HOME=/tmp` and a real home entry), mount
+the host rootless Podman socket at `/run/podman/podman.sock`
+(`SEKIRA_PODMAN_SOCKET` / `SEKIRA_PODMAN_GID`), and use
+`CONTAINER_HOST=unix:///run/podman/podman.sock`; register `runsc` in the host's
+`containers.conf`. The `sandbox-image` build helper produces
+`sekira-sandbox:local` from `deploy/containers/sandbox.Containerfile` including
+the allowlisted `curl`, `wget`, `ip`, `ping`, `dig`/`nslookup`, `nc`, and `nmap`
+tools. The host rootless Podman daemon resolves the seccomp/AppArmor/runsc paths on
+the host filesystem, so run `sudo ./deploy/sandbox/install-host-profiles.sh`
+once: it installs `deploy/sandbox/seccomp.json` at
+`SEKIRA_SANDBOX_SECCOMP_PROFILE` (default `/etc/sekira/seccomp.json`), requires
+Python >= 3.11 and loads `deploy/sandbox/apparmor-profile` (fails if
+`apparmor_parser` is missing), installs/verifies the pinned host `runsc`
+binary, and registers the `runsc` runtime in `containers.conf`. Both profile files are also mounted
+read-only in api/worker at `/etc/sekira/`. Without the host runtime, session
+creation fails closed with `sandbox_unavailable` and no host-process fallback
+is used. Set
+`SEKIRA_SANDBOX_BACKEND=simulated` only in tests/local development; both
+production settings and worker config reject it.
 
 WireGuard egress: `sekira.egress` renders per-engagement peer configs and
-allowlists from scope rules into `SEKIRA_WIREGUARD_CONFIG_DIR`; mount that
-directory read-only into an operator-provisioned WireGuard gateway on the
-internal sandbox network. See `deploy/sandbox/README.md` and
+per-destination allowlists from scope rules into
+`SEKIRA_WIREGUARD_CONFIG_DIR`. Compose defaults that directory to the shared
+`wireguard_config` volume mounted into api/worker; mount the same volume
+read-only into an operator-provisioned WireGuard gateway on the internal
+sandbox network. See `deploy/sandbox/README.md` and
 `deploy/sandbox/wireguard/wg0.conf.example`. `sandbox-runner` remains on the
 `internal: true` network and fails closed unless explicitly opted in.
 
@@ -138,8 +153,11 @@ internal sandbox network. See `deploy/sandbox/README.md` and
 - Phase 2 shell/MCP containers use the internal-only `sandbox` network,
   read-only root, dropped capabilities, `no-new-privileges`, non-root UID,
   seccomp/AppArmor profiles, resource limits, and no control-plane secrets.
-  The engagement kill switch stops runs, shells, PTYs, and C2 sessions.
-  OpenBao tokens for MCP credentials should be scoped to `kv/data/sekira/mcp/*`.
+  Sandbox containers never mount the Podman socket or host filesystem; only
+  the api/worker orchestrators mount the host rootless socket. The engagement
+  kill switch stops runs, shells, PTYs, C2 sessions, and blocks MCP
+  health/tools/tool-call RPCs for scoped servers. OpenBao tokens for MCP
+  credentials should be scoped to `kv/data/sekira/mcp/*`.
 - PostgreSQL, Redis, SeaweedFS, OpenBao, worker, API, web, and OTel collector
   publish no host ports.
 - Caddy adds CSP/security headers, limits request bodies to 1 MB, omits HSTS on

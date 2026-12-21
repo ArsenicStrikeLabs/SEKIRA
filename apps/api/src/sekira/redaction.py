@@ -7,22 +7,86 @@ can run in the API process, the ARQ worker, and tests without configuration.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
+from collections.abc import Callable
 from typing import Any
 
 REDACTED = "[REDACTED]"
+Replacement = str | Callable[[re.Match[str]], str]
 
 # Key-based redaction uses exact names or suffix segments so ordinary numeric
 # fields such as ``token_count`` are preserved while real credentials are not.
 _SENSITIVE_KEY = re.compile(
     r"(?i)(^|[_-])("
-    r"password|passwd|passphrase|secret|token|api[_-]?key|authorization|cookie|"
-    r"set[_-]cookie|credential|credentials|private[_-]key|access[_-]key|"
-    r"secret[_-]key|client[_-]secret"
+    r"password|passwd|passphrase|secret|token|api[_-]?key|authorization|auth|"
+    r"cookie|set[_-]cookie|credential|credentials|private[_-]key|access[_-]key|"
+    r"secret[_-]?key|client[_-]secret"
     r")$"
 )
 
-_TEXT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+_KEY_VALUE_NAMES = (
+    r"password|passwd|passphrase|secret|secret[_-]?key|token|api[_-]?key|"
+    r"access[_-]?key|private[_-]?key|client[_-]?secret|authorization|auth|cookie|"
+    r"set[_-]?cookie|credential|credentials"
+)
+_KEY_VALUE_PATTERN = re.compile(
+    r"(?i)"
+    r"(?P<prefix>"
+    r"(?P<keyquote>[\"']?)"
+    r"(?P<key>"
+    r"(?<![A-Za-z0-9_-])"
+    r"(?:[A-Za-z0-9]+[_-])*"
+    r"(?:" + _KEY_VALUE_NAMES + r")"
+    r"(?![A-Za-z0-9_-])"
+    r")"
+    r"(?P=keyquote)"
+    r"(?P<sep>\s*[:=]\s*)"
+    r")"
+    r"(?P<value>\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[^\s,;}\"']+)"
+)
+_BASIC_TOKEN_PATTERN = re.compile(r"(?i)\bBasic\s+([A-Za-z0-9+/]{8,}={0,2})\b")
+
+
+def _is_basic_credential_token(token: str) -> bool:
+    """Return whether a ``Basic`` token decodes to ``user:password`` data."""
+
+    padded = token + "=" * (-len(token) % 4)
+    try:
+        decoded = base64.b64decode(padded, validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    return b":" in decoded
+
+
+def _redact_key_value(match: re.Match[str]) -> str:
+    value = match.group("value")
+    key = match.group("key").lower()
+    # Avoid double-redacting the scheme token in ``Authorization: Bearer ...``
+    # after the dedicated header pattern has already scrubbed the credential.
+    if key in {"authorization", "cookie", "set-cookie"} and value.strip("\"'").lower() in {
+        "bearer",
+        "basic",
+        "token",
+    }:
+        return match.group(0)
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        if value[1:-1] == REDACTED:
+            return match.group(0)
+        return f"{match.group('prefix')}{value[0]}{REDACTED}{value[0]}"
+    if value == REDACTED:
+        return match.group(0)
+    return f"{match.group('prefix')}{REDACTED}"
+
+
+def _redact_basic_token(match: re.Match[str]) -> str:
+    if _is_basic_credential_token(match.group(1)):
+        return f"Basic {REDACTED}"
+    return match.group(0)
+
+
+_TEXT_PATTERNS: tuple[tuple[re.Pattern[str], Replacement], ...] = (
     # Authorization headers and bearer/basic tokens.
     (
         re.compile(r"(?i)\b(authorization\s*[:=]\s*)(bearer|basic|token)\s+[^\s,;\"']+"),
@@ -31,15 +95,11 @@ _TEXT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}"), f"Bearer {REDACTED}"),
     # Cookie/header values through end of line.
     (re.compile(r"(?im)^(\s*(?:set-)?cookie\s*:\s*).+$"), rf"\1{REDACTED}"),
-    # Key/value pairs in env dumps, URLs, JSON-ish text, and headers.
-    (
-        re.compile(
-            r"(?i)\b(password|passwd|passphrase|secret|token|api[_-]?key|"
-            r"access[_-]?key|private[_-]?key|client[_-]?secret)"
-            r"(\s*[:=]\s*)(?!\[REDACTED\])(\"[^\"]*\"|'[^']*'|[^\s,;\"'}]+)"
-        ),
-        rf"\1\2{REDACTED}",
-    ),
+    # Key/value pairs in env dumps, URLs, JSON-ish text, and headers. Quoted
+    # JSON keys and values are supported while preserving key/quote syntax.
+    (_KEY_VALUE_PATTERN, _redact_key_value),
+    # Standalone HTTP Basic credentials (base64 user:password payload).
+    (_BASIC_TOKEN_PATTERN, _redact_basic_token),
     # URL userinfo (scheme://user:password@host).
     (re.compile(r"(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)([^@\s/]+)(@)"), rf"\1{REDACTED}\3"),
     # Common provider/cloud token prefixes.
@@ -74,6 +134,12 @@ def redact_text(value: str) -> str:
     return redacted
 
 
+def contains_plaintext_secret(value: str) -> bool:
+    """Return whether free-form text contains a recognized plaintext secret."""
+
+    return redact_text(value) != value
+
+
 def redact_data(value: Any) -> Any:
     """Recursively redact secret-like values from JSON-compatible data."""
 
@@ -103,6 +169,7 @@ def redact_headers(headers: dict[str, Any]) -> dict[str, Any]:
 
 __all__ = [
     "REDACTED",
+    "contains_plaintext_secret",
     "is_sensitive_key",
     "redact_data",
     "redact_headers",

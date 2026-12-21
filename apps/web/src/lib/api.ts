@@ -378,6 +378,7 @@ export async function createObjective(
     constraints?: string[];
     risk_level?: string;
     company_id?: string;
+    c2_session_id?: string;
   },
 ): Promise<Objective> {
   return apiFetch<Objective>(`/api/v1/engagements/${engagementId}/objectives`, {

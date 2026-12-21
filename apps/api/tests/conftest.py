@@ -116,6 +116,14 @@ async def clean_database(database: Database) -> AsyncIterator[None]:
                 "RESTART IDENTITY CASCADE"
             )
         )
+        # Keep the singleton audit anchor row (tamper detection requires it) but
+        # reset it to match the cleaned audit_logs table.
+        await session.execute(
+            text(
+                "UPDATE audit_chain_state SET last_id = 0, row_count = 0, "
+                "head_hash = '', updated_at = now() WHERE id = 1"
+            )
+        )
         await session.execute(text("ALTER TABLE events ENABLE TRIGGER ALL"))
         await session.execute(text("ALTER TABLE audit_logs ENABLE TRIGGER ALL"))
         await session.execute(text("ALTER TABLE logs ENABLE TRIGGER ALL"))

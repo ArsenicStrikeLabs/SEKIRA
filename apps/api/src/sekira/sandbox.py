@@ -266,13 +266,38 @@ class SimulatedSandboxRuntime:
     ) -> ExecResult:
         """Emulate a one-shot MCP JSON-RPC stdio server deterministically."""
 
-        del engagement_id, image, env, timeout_seconds
+        del env
         del command
         started = time.monotonic()
         raw = stdin.strip()
         responses: list[dict[str, object]] = []
         if not raw:
             return ExecResult("", "empty MCP request", 2, 0)
+        # Streamable HTTP requests are tunneled through run_ephemeral in the
+        # production runtime. Emulate the same JSON-RPC result envelope here
+        # without making any host network connection.
+        try:
+            maybe_http = json.loads(raw)
+        except ValueError:
+            maybe_http = None
+        if isinstance(maybe_http, dict) and maybe_http.get("__sekira_http_post") is True:
+            payload = maybe_http.get("payload")
+            if not isinstance(payload, dict):
+                return ExecResult("", "invalid MCP HTTP payload", 2, 0)
+            inner = await self.run_ephemeral(
+                engagement_id=engagement_id,
+                image=image,
+                command=[],
+                stdin=json.dumps(payload),
+                timeout_seconds=timeout_seconds,
+            )
+            if inner.exit_code != 0:
+                return inner
+            duration_ms = max(0, int((time.monotonic() - started) * 1000))
+            envelope = json.dumps({"status": 200, "body": inner.stdout.strip()})
+            return ExecResult(
+                stdout=envelope + "\n", stderr="", exit_code=0, duration_ms=duration_ms
+            )
         # Accept either JSONL (one request per line) or a single JSON object.
         lines = [line for line in raw.splitlines() if line.strip()]
         parsed_lines: list[object] = []

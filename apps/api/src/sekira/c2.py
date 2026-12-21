@@ -26,8 +26,8 @@ from sekira.engagement_gates import (
 from sekira.errors import AppError
 from sekira.events.service import publish_event
 from sekira.logs import write_log
-from sekira.models import C2Event, C2Session, ShellSession, TargetAsset
-from sekira.redaction import is_sensitive_key
+from sekira.models import C2Event, C2Session, Engagement, ShellSession, TargetAsset
+from sekira.redaction import contains_plaintext_secret, is_sensitive_key
 from sekira.sandbox import SandboxError, SandboxRuntime
 from sekira.scope import enforce_target_scope
 from sekira.validation import ensure_json_safe
@@ -59,6 +59,12 @@ def _validate_metadata(value: dict[str, Any] | None) -> dict[str, Any]:
         elif isinstance(item, list):
             for child in item:
                 reject_secrets(child)
+        elif isinstance(item, str) and contains_plaintext_secret(item):
+            raise AppError(
+                "validation_error",
+                "C2 metadata must not contain plaintext secrets",
+                status_code=422,
+            )
 
     reject_secrets(value)
     try:
@@ -304,6 +310,9 @@ async def record_c2_checkin(
 ) -> C2Session:
     """Record one simulated beacon check-in for an active C2 session."""
 
+    engagement = await db.get(Engagement, session.engagement_id)
+    if engagement is not None and engagement.kill_switched_at is not None:
+        raise AppError("killswitch_active", "engagement kill switch is active", status_code=409)
     if session.status in {"stopped", "killed"}:
         raise AppError("conflict", "C2 session is not active", status_code=409)
     now = datetime.now(UTC)
