@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import re
+import shlex
 import socket
 from dataclasses import dataclass
 from typing import Any
@@ -36,6 +38,9 @@ ALWAYS_BLOCKED_NETWORKS: tuple[IPNetwork, ...] = (
     ipaddress.ip_network("fe80::/10"),
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("::1/128"),
+    # IPv4-mapped IPv6 space is never allowed as raw IPv6; IPv4 allow rules
+    # are represented as IPv4 CIDRs after normalization.
+    ipaddress.ip_network("::ffff:0:0/96"),
 )
 _RESERVED_UNRESOLVABLE_SUFFIXES = (".test", ".invalid", ".example", ".localhost")
 _DEFAULT_BLOCKED_CONTROL_NETWORKS = ("10.89.20.0/24",)
@@ -96,16 +101,76 @@ class ParsedTarget:
     protocol: str | None
 
 
+def _normalize_ip(ip: IPAddress) -> IPAddress:
+    """Normalize IPv4-mapped IPv6 addresses to their IPv4 form.
+
+    ``::ffff:127.0.0.1`` and ``127.0.0.1`` refer to the same destination, so
+    blocking decisions must use one canonical representation.
+    """
+
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
+def parse_ip_address(value: str) -> IPAddress | None:
+    """Parse an IP literal, including IPv4 shorthand/decimal/hex forms.
+
+    Python's ``ipaddress`` rejects POSIX numeric forms such as ``127.1`` and
+    ``2130706433`` that HTTP clients still resolve to IPv4 addresses. We use
+    ``inet_aton`` only for numeric-looking tokens so hostnames are never
+    resolved here; DNS resolution stays explicit and bounded elsewhere.
+    """
+
+    raw = value.strip()
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    if not raw:
+        return None
+    try:
+        return _normalize_ip(ipaddress.ip_address(raw))
+    except ValueError:
+        pass
+    if any(character not in "0123456789abcdefABCDEFxX." for character in raw):
+        return None
+    try:
+        packed = socket.inet_aton(raw)
+    except OSError:
+        return None
+    try:
+        return ipaddress.IPv4Address(socket.inet_ntoa(packed))
+    except ValueError:
+        return None
+
+
 def _parse_ip(value: str) -> IPAddress | None:
-    with contextlib.suppress(ValueError):
-        return ipaddress.ip_address(value)
-    return None
+    return parse_ip_address(value)
+
+
+def _normalize_network(network: IPNetwork) -> IPNetwork:
+    """Normalize IPv4-mapped IPv6 CIDRs to their equivalent IPv4 network."""
+
+    if (
+        isinstance(network, ipaddress.IPv6Network)
+        and network.prefixlen >= 96
+        and network.network_address.ipv4_mapped is not None
+    ):
+        mapped = network.network_address.ipv4_mapped
+        return ipaddress.ip_network((mapped, network.prefixlen - 96), strict=False)
+    return network
+
+
+def parse_ip_network(value: str, *, strict: bool = False) -> IPNetwork | None:
+    """Parse an IP network/CIDR and normalize IPv4-mapped IPv6 forms."""
+
+    try:
+        return _normalize_network(ipaddress.ip_network(value, strict=strict))
+    except ValueError:
+        return None
 
 
 def _parse_network(value: str) -> IPNetwork | None:
-    with contextlib.suppress(ValueError):
-        return ipaddress.ip_network(value, strict=False)
-    return None
+    return parse_ip_network(value)
 
 
 def parse_target(
@@ -199,17 +264,26 @@ def _blocked_networks(settings: Settings | None) -> tuple[IPNetwork, ...]:
     return tuple(networks)
 
 
-def _blocked_hosts(settings: Settings | None) -> frozenset[str]:
+def blocked_host_set(settings: Settings | None = None) -> frozenset[str]:
+    """Return control-plane hostnames that are always blocked."""
+
     if settings is None:
         return _DEFAULT_BLOCKED_HOSTS
     return _DEFAULT_BLOCKED_HOSTS | settings.scope_blocked_host_set
+
+
+def _blocked_hosts(settings: Settings | None) -> frozenset[str]:
+    return blocked_host_set(settings)
 
 
 def _ip_is_blocked(
     ip: IPAddress,
     networks: tuple[IPNetwork, ...],
 ) -> bool:
-    return any(ip.version == network.version and ip in network for network in networks)
+    normalized = _normalize_ip(ip)
+    return any(
+        normalized.version == network.version and normalized in network for network in networks
+    )
 
 
 def _rule_matches_target(
@@ -263,10 +337,10 @@ async def resolve_host_ips(host: str, *, timeout_seconds: float = 1.0) -> tuple[
         return ()
     ips: list[str] = []
     for info in infos:
-        try:
-            value = str(ipaddress.ip_address(info[4][0]))
-        except ValueError:
+        parsed = parse_ip_address(str(info[4][0]))
+        if parsed is None:
             continue
+        value = str(parsed)
         if value not in ips:
             ips.append(value)
     return tuple(ips)
@@ -493,30 +567,321 @@ async def enforce_target_scope(
     return decision
 
 
+_TARGET_KEY_TOKENS = frozenset(
+    {
+        "target",
+        "targets",
+        "host",
+        "hosts",
+        "hostname",
+        "hostnames",
+        "ip",
+        "ips",
+        "address",
+        "addresses",
+        "addr",
+        "addrs",
+        "destination",
+        "destinations",
+        "dest",
+        "dests",
+        "url",
+        "urls",
+        "uri",
+        "uris",
+        "endpoint",
+        "endpoints",
+    }
+)
+_COMMAND_KEY_TOKENS = frozenset({"command", "commands", "cmd"})
+# URLs embedded under arbitrary keys/args strings still identify a network
+# destination; restrict schemes to avoid treating non-network scheme refs as
+# targets while covering common tool protocols.
+_URL_IN_TEXT_PATTERN = re.compile(
+    r"(?i)\b(?:https?|wss?|ftp|ssh|sftp|tcp|udp|ldaps?|smb)://[^\s\"'<>]+"
+)
+# Options whose following argument is not a positional URL. Keeping this list
+# explicit prevents values such as ``--data @/etc/passwd`` from being parsed
+# as network targets while still recognizing ``--url <value>``.
+_CURL_OPTIONS_WITH_VALUE = frozenset(
+    {
+        "-A",
+        "-b",
+        "-c",
+        "-d",
+        "-e",
+        "-F",
+        "-H",
+        "-K",
+        "-m",
+        "-o",
+        "-T",
+        "-u",
+        "-w",
+        "-x",
+        "-X",
+        "--cacert",
+        "--cert",
+        "--config",
+        "--connect-timeout",
+        "--connect-to",
+        "--cookie",
+        "--cookie-jar",
+        "--data",
+        "--data-ascii",
+        "--data-binary",
+        "--data-raw",
+        "--data-urlencode",
+        "--form",
+        "--header",
+        "--interface",
+        "--json",
+        "--key",
+        "--max-time",
+        "--output",
+        "--output-dir",
+        "--pass",
+        "--preproxy",
+        "--proxy",
+        "--proxy1.0",
+        "--referer",
+        "--request",
+        "--resolve",
+        "--retry",
+        "--retry-delay",
+        "--retry-max-time",
+        "--socks4",
+        "--socks4a",
+        "--socks5",
+        "--socks5-hostname",
+        "--upload-file",
+        "--user",
+        "--user-agent",
+        "--write-out",
+    }
+)
+_WGET_OPTIONS_WITH_VALUE = frozenset(
+    {
+        "-A",
+        "-O",
+        "-P",
+        "-T",
+        "-U",
+        "-e",
+        "-i",
+        "--body-data",
+        "--body-file",
+        "--config",
+        "--directory-prefix",
+        "--execute",
+        "--header",
+        "--input-file",
+        "--load-cookies",
+        "--method",
+        "--output-document",
+        "--post-data",
+        "--post-file",
+        "--save-cookies",
+        "--user-agent",
+    }
+)
+
+
+def _key_tokens(key: str) -> tuple[str, ...]:
+    """Split a JSON key into lowercase words across snake/camel case."""
+
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key.strip())
+    return tuple(token for token in re.split(r"[^a-zA-Z0-9]+", spaced.lower()) if token)
+
+
+def _is_target_key(key: str) -> bool:
+    return any(token in _TARGET_KEY_TOKENS for token in _key_tokens(key))
+
+
+def _is_command_key(key: str) -> bool:
+    return any(token in _COMMAND_KEY_TOKENS for token in _key_tokens(key))
+
+
+def _extract_command_targets(value: Any) -> list[str]:
+    """Extract network targets from a command string or argv list."""
+
+    if isinstance(value, str):
+        try:
+            tokens = shlex.split(value)
+        except ValueError:
+            tokens = value.split()
+    elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+        tokens = list(value)
+    else:
+        return []
+    return extract_network_targets_from_command(tokens)
+
+
+def _extract_urls_from_text(value: str) -> list[str]:
+    """Return URL-like substrings from arbitrary argument text."""
+
+    return [match.group(0).rstrip(".,;)]}") for match in _URL_IN_TEXT_PATTERN.finditer(value)]
+
+
+_HOSTNAME_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+# Bare values ending in common file extensions (e.g. ``report.json``) are
+# usually filenames, not hostnames, unless they carry an explicit URL scheme.
+_BARE_FILE_SUFFIXES = frozenset(
+    {
+        "bin",
+        "cfg",
+        "conf",
+        "csv",
+        "db",
+        "dll",
+        "doc",
+        "docx",
+        "env",
+        "exe",
+        "gif",
+        "gz",
+        "html",
+        "ini",
+        "jpeg",
+        "jpg",
+        "js",
+        "json",
+        "key",
+        "lock",
+        "log",
+        "md",
+        "pdf",
+        "pem",
+        "png",
+        "ppt",
+        "pptx",
+        "py",
+        "sh",
+        "so",
+        "sql",
+        "tar",
+        "toml",
+        "ts",
+        "txt",
+        "xml",
+        "yaml",
+        "yml",
+        "zip",
+    }
+)
+_BENIGN_PLACEHOLDER_DOMAINS = frozenset({"example.com", "example.net", "example.org"})
+
+
+def _strict_bare_ip(value: str) -> bool:
+    """Return whether a bare value is a strict IPv4/IPv6 literal.
+
+    POSIX shorthand forms such as ``1.2.3`` are rejected here so version-like
+    strings are not misclassified as hosts; URL/scope parsing still normalizes
+    those forms when they appear in an explicit URL or target field.
+    """
+
+    raw = value.strip()
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    if not raw:
+        return False
+    try:
+        ipaddress.ip_address(raw)
+    except ValueError:
+        return False
+    return True
+
+
+def _looks_like_bare_target(value: str, *, allow_single_label: bool = False) -> bool:
+    """Return whether a bare string is a likely network destination.
+
+    The heuristic rejects whitespace, file-like suffixes, non-strict numeric
+    version strings, and benign documentation placeholder domains, while still
+    detecting IP literals, dotted hostnames, and single-label service names
+    when the argument context allows them (e.g. ``args`` or hyphenated names).
+    """
+
+    raw = value.strip()
+    if not raw or any(character.isspace() for character in raw) or "://" in raw:
+        return False
+    if _strict_bare_ip(raw):
+        return True
+    parsed = parse_target(raw)
+    host = parsed.host
+    if host is None:
+        return False
+    lowered = host.rstrip(".").lower()
+    if lowered in _DEFAULT_BLOCKED_HOSTS:
+        return True
+    if lowered in _BENIGN_PLACEHOLDER_DOMAINS or any(
+        lowered.endswith(f".{domain}") for domain in _BENIGN_PLACEHOLDER_DOMAINS
+    ):
+        return False
+    if "." not in lowered:
+        if _HOSTNAME_LABEL.fullmatch(lowered) is None:
+            return False
+        # Single-label service names such as ``internal-svc`` are candidate
+        # targets; ordinary words/IDs are only treated as targets in explicit
+        # ``args``/target contexts. UUIDs are identifiers, not hostnames.
+        if allow_single_label:
+            return True
+        if "-" not in lowered:
+            return False
+        return (
+            re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", lowered)
+            is None
+        )
+    labels = lowered.split(".")
+    if not all(_HOSTNAME_LABEL.fullmatch(label) for label in labels):
+        return False
+    # Reject dotted numeric non-IP values like ``1.2.3`` (versions) while
+    # continuing to accept strict four-octet IPv4 literals above.
+    if all(label.isdigit() for label in labels):
+        return False
+    return labels[-1] not in _BARE_FILE_SUFFIXES
+
+
 def extract_targets_from_arguments(arguments: dict[str, Any]) -> list[dict[str, Any]]:
     """Extract target-like argument values for tool middleware verification.
 
     Returns dictionaries with ``target`` and optional ``port``/``protocol`` so
     nested JSON arguments from LLM/MCP calls are checked regardless of shape.
+    Keys are matched by word tokens so variants such as ``endpoint_url``,
+    ``urls``, and ``dest`` cannot bypass scope/permission checks, and shell-like
+    ``command`` values are parsed for network utility targets.
     """
 
     found: list[dict[str, Any]] = []
-    target_keys = {
-        "target",
-        "host",
-        "hostname",
-        "ip",
-        "address",
-        "destination",
-        "url",
-        "uri",
-        "endpoint",
-    }
+
+    def add(target: str, *, port: int | None = None, protocol: str | None = None) -> None:
+        normalized = target.strip()
+        if not normalized:
+            return
+        entry: dict[str, Any] = {"target": normalized}
+        if port is not None:
+            entry["port"] = port
+        if protocol is not None:
+            entry["protocol"] = protocol
+        found.append(entry)
 
     def visit(value: Any, key_hint: str | None = None) -> None:
         if isinstance(value, str):
-            if key_hint in target_keys and value.strip():
-                found.append({"target": value.strip()})
+            if key_hint is not None and _is_target_key(key_hint):
+                add(value)
+            elif key_hint is not None and _is_command_key(key_hint):
+                for target in _extract_command_targets(value):
+                    add(target)
+            # Any URL-shaped argument value is a network target regardless of
+            # the surrounding key name or nesting shape.
+            for url in _extract_urls_from_text(value):
+                add(url)
+            # Bare host/IP positional arguments (e.g. ``args: "evil.example"``
+            # or ``args: "evil"``) are targets without a URL scheme/standard key.
+            allow_single = key_hint is not None and (
+                _is_target_key(key_hint) or key_hint.lower() == "args"
+            )
+            if _looks_like_bare_target(value, allow_single_label=allow_single):
+                add(value)
             return
         if isinstance(value, dict):
             port = value.get("port") if isinstance(value.get("port"), int) else None
@@ -524,21 +889,42 @@ def extract_targets_from_arguments(arguments: dict[str, Any]) -> list[dict[str, 
             for key, item in value.items():
                 if not isinstance(key, str):
                     continue
-                lower = key.lower()
-                if lower in target_keys and isinstance(item, str) and item.strip():
-                    entry: dict[str, Any] = {"target": item.strip()}
-                    if port is not None:
-                        entry["port"] = port
-                    if protocol is not None:
-                        entry["protocol"] = protocol
-                    found.append(entry)
+                if _is_command_key(key) and isinstance(item, str | list):
+                    for target in _extract_command_targets(item):
+                        add(target, port=port, protocol=protocol)
+                    if isinstance(item, str):
+                        for url in _extract_urls_from_text(item):
+                            add(url, port=port, protocol=protocol)
                     continue
-                if lower == "args":
-                    visit(item, None)
+                if _is_target_key(key):
+                    if isinstance(item, str):
+                        add(item, port=port, protocol=protocol)
+                        for url in _extract_urls_from_text(item):
+                            add(url, port=port, protocol=protocol)
+                        if _looks_like_bare_target(item, allow_single_label=True):
+                            add(item, port=port, protocol=protocol)
+                        continue
+                    if isinstance(item, dict | list):
+                        visit(item, key)
+                        continue
+                if key.lower() == "args":
+                    # ``args`` may itself be a command/argv list or URL string.
+                    for target in _extract_command_targets(item):
+                        add(target, port=port, protocol=protocol)
+                    if isinstance(item, str):
+                        for url in _extract_urls_from_text(item):
+                            add(url, port=port, protocol=protocol)
+                        if _looks_like_bare_target(item, allow_single_label=True):
+                            add(item, port=port, protocol=protocol)
+                    elif isinstance(item, dict | list):
+                        visit(item, "args")
                 elif isinstance(item, dict | list):
-                    visit(item, lower)
-                elif isinstance(item, str) and key_hint in target_keys:
-                    found.append({"target": item.strip()})
+                    visit(item, key)
+                elif isinstance(item, str):
+                    for url in _extract_urls_from_text(item):
+                        add(url, port=port, protocol=protocol)
+                    if _looks_like_bare_target(item):
+                        add(item, port=port, protocol=protocol)
         elif isinstance(value, list):
             for item in value:
                 visit(item, key_hint)
@@ -555,15 +941,103 @@ def extract_targets_from_arguments(arguments: dict[str, Any]) -> list[dict[str, 
     return unique
 
 
-def extract_network_target_from_command(command: list[str]) -> str | None:
-    """Return a target for known network utilities in a shell command."""
+def _normalize_url_target(token: str) -> str | None:
+    raw = token.strip()
+    if not raw:
+        return None
+    return raw if "://" in raw else f"http://{raw}"
+
+
+def _split_curl_colons(value: str) -> list[str]:
+    """Split curl host:port:addr specs while respecting bracketed IPv6."""
+
+    fields: list[str] = []
+    current: list[str] = []
+    bracketed = False
+    for character in value:
+        if character == "[":
+            bracketed = True
+            current.append(character)
+        elif character == "]":
+            bracketed = False
+            current.append(character)
+        elif character == ":" and not bracketed:
+            fields.append("".join(current))
+            current = []
+        else:
+            current.append(character)
+    fields.append("".join(current))
+    return fields
+
+
+def _extract_curl_routing_targets(option: str, value: str) -> list[str]:
+    """Return proxy/socks/DNS-override/connect-to destinations in curl flags."""
+
+    if option in {
+        "-x",
+        "--proxy",
+        "--proxy1.0",
+        "--preproxy",
+        "--socks4",
+        "--socks4a",
+        "--socks5",
+        "--socks5-hostname",
+    }:
+        normalized = _normalize_url_target(value)
+        return [normalized] if normalized else []
+    if option == "--resolve":
+        spec = value.lstrip("+")
+        fields = _split_curl_colons(spec)
+        if len(fields) < 3:
+            return []
+        address = ":".join(fields[2:]).strip()
+        if address.startswith("[") and address.endswith("]"):
+            address = address[1:-1]
+        # curl allows comma-separated addresses in one --resolve entry.
+        return [item.strip() for item in address.split(",") if item.strip()]
+    if option == "--connect-to":
+        fields = _split_curl_colons(value)
+        if len(fields) < 4:
+            return []
+        target_host = fields[2].strip()
+        if target_host.startswith("[") and target_host.endswith("]"):
+            target_host = target_host[1:-1]
+        if target_host:
+            return [target_host]
+        # Empty HOST2 means "same host, different port"; use HOST1 so a
+        # port-only override is still scope-checked against the destination.
+        fallback = fields[0].strip()
+        if fallback.startswith("[") and fallback.endswith("]"):
+            fallback = fallback[1:-1]
+        return [fallback] if fallback else []
+    return []
+
+
+def _extract_wget_execute_targets(value: str) -> list[str]:
+    """Return proxy destinations from wget ``-e``/``--execute`` assignments."""
+
+    targets: list[str] = []
+    for statement in value.split(";"):
+        if "=" not in statement:
+            continue
+        key, raw_value = statement.split("=", 1)
+        key = key.strip().lower()
+        if key in {"http_proxy", "https_proxy", "ftp_proxy", "proxy"}:
+            normalized = _normalize_url_target(raw_value)
+            if normalized:
+                targets.append(normalized)
+    return targets
+
+
+def extract_network_targets_from_command(command: list[str]) -> list[str]:
+    """Return all targets for known network utilities in a shell command."""
 
     if not command:
-        return None
+        return []
     executable = command[0].rsplit("/", 1)[-1].lower()
     kind = _NETWORK_TOOL_TARGETS.get(executable)
     if kind is None:
-        return None
+        return []
     candidates = command[1:]
     if kind == "host":
         # Skip flags and pure numeric operands (ports) conservatively so
@@ -571,26 +1045,91 @@ def extract_network_target_from_command(command: list[str]) -> str | None:
         operands = [
             token for token in candidates if not token.startswith("-") and not token.isdigit()
         ]
-        return operands[-1] if operands else None
-    for token in candidates:
-        if token.startswith("-"):
+        return [operands[-1]] if operands else []
+    options_with_value = (
+        _CURL_OPTIONS_WITH_VALUE if executable == "curl" else _WGET_OPTIONS_WITH_VALUE
+    )
+    targets: list[str] = []
+    index = 0
+    while index < len(candidates):
+        token = candidates[index]
+        if token == "--url":
+            if index + 1 < len(candidates):
+                normalized = _normalize_url_target(candidates[index + 1])
+                if normalized is not None:
+                    targets.append(normalized)
+                index += 2
+                continue
+            index += 1
             continue
-        if "://" in token:
-            return token
-        return f"http://{token}"
-    return None
+        if token.startswith("--url="):
+            normalized = _normalize_url_target(token.split("=", 1)[1])
+            if normalized is not None:
+                targets.append(normalized)
+            index += 1
+            continue
+        if token.startswith("-") and token != "-":
+            option = token
+            inline_value: str | None = None
+            if (
+                executable == "curl"
+                and token not in options_with_value
+                and token.startswith("-x")
+                and not token.startswith("--")
+                and len(token) > 2
+            ):
+                option = "-x"
+                inline_value = token[2:]
+            elif (
+                executable == "wget"
+                and token not in options_with_value
+                and token.startswith("-e")
+                and not token.startswith("--")
+                and len(token) > 2
+            ):
+                option = "-e"
+                inline_value = token[2:]
+            elif "=" in token and token.startswith("--"):
+                option, inline_value = token.split("=", 1)
+            consume_next = token in options_with_value and inline_value is None
+            option_value = inline_value
+            if consume_next and index + 1 < len(candidates):
+                option_value = candidates[index + 1]
+            if option_value is not None:
+                if executable == "curl":
+                    targets.extend(_extract_curl_routing_targets(option, option_value))
+                elif executable == "wget" and option in {"-e", "--execute"}:
+                    targets.extend(_extract_wget_execute_targets(option_value))
+            index += 2 if consume_next else 1
+            continue
+        normalized = _normalize_url_target(token)
+        if normalized is not None:
+            targets.append(normalized)
+        index += 1
+    return list(dict.fromkeys(targets))
+
+
+def extract_network_target_from_command(command: list[str]) -> str | None:
+    """Return the first network target for known utilities in a shell command."""
+
+    targets = extract_network_targets_from_command(command)
+    return targets[0] if targets else None
 
 
 __all__ = [
     "ALWAYS_BLOCKED_NETWORKS",
     "ScopeDecision",
     "audit_scope_decision",
+    "blocked_host_set",
     "check_target_scope",
     "enforce_target_scope",
     "evaluate_scope",
     "extract_network_target_from_command",
+    "extract_network_targets_from_command",
     "extract_targets_from_arguments",
     "load_scope_rules",
+    "parse_ip_address",
+    "parse_ip_network",
     "parse_target",
     "resolve_host_ips",
 ]

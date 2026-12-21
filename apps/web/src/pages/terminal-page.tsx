@@ -14,6 +14,7 @@ import {
   createShellSession,
   deleteShellSession,
   errorMessage,
+  getEngagement,
   killShellSession,
   listShellSessions,
 } from "@/lib/api";
@@ -27,6 +28,10 @@ export function TerminalPage() {
   const search = useSearch({ from: "/engagements/$engagementId/terminal" });
   const { data: user } = useSuspenseQuery(meQueryOptions);
   const queryClient = useQueryClient();
+  const engagement = useQuery({
+    queryKey: ["engagement", engagementId],
+    queryFn: () => getEngagement(engagementId),
+  });
   const sessions = useQuery({
     queryKey: ["engagement", engagementId, "shell-sessions"],
     queryFn: () => listShellSessions(engagementId),
@@ -37,8 +42,14 @@ export function TerminalPage() {
   const terminalContainer = useRef<HTMLDivElement | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
 
+  // Mirror backend access.can_write: admins bypass membership; operators also
+  // need a non-viewer engagement membership role.
   const canWrite =
-    user.roles.some((role) => role === "admin" || role === "operator") && user.roles.length > 0;
+    user.roles.includes("admin") ||
+    (engagement.data !== undefined &&
+      user.roles.includes("operator") &&
+      engagement.data.membership_role !== "viewer");
+  const killSwitchActive = Boolean(engagement.data?.kill_switched_at);
   const sessionList = sessions.data ?? [];
   const activeSessions = sessionList.filter(
     (item) => item.status === "active" || item.status === "starting",
@@ -161,6 +172,9 @@ export function TerminalPage() {
   });
 
   const selectedSession = sessionList.find((item) => item.id === selectedId);
+  const selectedSessionActive =
+    selectedSession !== undefined &&
+    (selectedSession.status === "active" || selectedSession.status === "starting");
 
   return (
     <AppShell user={user}>
@@ -215,18 +229,19 @@ export function TerminalPage() {
               {canWrite ? (
                 <Button
                   size="sm"
-                  disabled={createMutation.isPending}
+                  disabled={createMutation.isPending || killSwitchActive}
                   onClick={() => createMutation.mutate()}
                 >
                   <Plus className="size-4" aria-hidden="true" />
                   New shell session
                 </Button>
               ) : null}
-              {canWrite && selectedSession ? (
+              {canWrite && selectedSession && selectedSessionActive ? (
                 <>
                   <Button
                     size="sm"
                     variant="outline"
+                    disabled={closeMutation.isPending || killSwitchActive}
                     onClick={() => closeMutation.mutate(selectedSession.id)}
                   >
                     Close session
@@ -234,6 +249,7 @@ export function TerminalPage() {
                   <Button
                     size="sm"
                     variant="destructive"
+                    disabled={killMutation.isPending || killSwitchActive}
                     onClick={() => killMutation.mutate(selectedSession.id)}
                   >
                     <Square className="size-3.5" aria-hidden="true" />

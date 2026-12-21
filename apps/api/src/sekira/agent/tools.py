@@ -25,7 +25,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sekira.c2 import load_c2_session
 from sekira.errors import AppError
 from sekira.mcp_servers import call_mcp_tool, list_mcp_tools
-from sekira.models import C2Session, Company, McpServer, Objective, ScopeRule, TargetAsset
+from sekira.models import (
+    C2Session,
+    Company,
+    Engagement,
+    McpServer,
+    Objective,
+    ScopeRule,
+    TargetAsset,
+)
 from sekira.shell import (
     close_shell_session,
     create_shell_session,
@@ -378,6 +386,9 @@ async def _mcp_list_tools(
 ) -> dict[str, Any]:
     if context.settings is None or context.sandbox_runtime is None:
         raise AppError("service_unavailable", "sandbox runtime is not available", status_code=503)
+    engagement = await db.get(Engagement, context.engagement_id)
+    if engagement is not None and engagement.kill_switched_at is not None:
+        raise AppError("killswitch_active", "engagement kill switch is active", status_code=409)
     server = (
         await db.execute(select(McpServer).where(McpServer.id == args.server_id))
     ).scalar_one_or_none()

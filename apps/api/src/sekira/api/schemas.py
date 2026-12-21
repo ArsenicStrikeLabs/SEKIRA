@@ -1148,3 +1148,4 @@ class AuditVerificationOut(BaseModel):
     rows_checked: int
     first_invalid_id: int | None = None
     reason: str | None = None
+    chain_scope: str = "global"

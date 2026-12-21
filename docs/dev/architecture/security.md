@@ -1,6 +1,6 @@
 # Security Architecture
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–2 current; 3–5 planned · **Last verified:** 2026-12-20
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–2 current; 3–5 planned · **Last verified:** 2026-12-21
 
 This document describes the target v1 security architecture. Each section
 labels whether the controls are implemented today or planned for a later phase.
@@ -28,26 +28,42 @@ Implemented in Phase 0–2:
   rate/worker/output/time limits, and structured audit logs.
 - Phase 2 execution plane: rootless Podman + gVisor `runsc` sandbox runtime
   (`sekira.sandbox`, fail-closed; test-only simulated backend rejected in
-  production), seccomp/AppArmor profiles in `deploy/sandbox/`, WireGuard egress
-  policy renderer/templates, shell command allowlist/path/timeout/output/rate
-  policy, per-line policy-guarded PTY WebSocket + xterm.js terminal.
+  production by both API and worker config), sandbox image and Podman socket
+  wiring in the compose stack, seccomp/AppArmor profiles in `deploy/sandbox/`,
+  WireGuard egress policy renderer/templates, shell command allowlist/path
+  (including attached short-option paths)/timeout/output/rate policy,
+  per-line policy-guarded PTY WebSocket + xterm.js terminal.
 - Runtime scope guard in agent tool middleware and shell/MCP/C2 services with
   audited allow/deny decisions; metadata/link-local/loopback/control-plane
-  destinations are always blocked and deny rules win.
-- MCP registry with sandboxed stdio/streamable HTTP containers, OpenBao-only
-  credential refs under `kv/sekira/mcp/`, default-deny per-tool permissions
-  (`read`, `execute`, `network`, `write_artifact`), target allowlists, and
-  untrusted redacted output.
+  destinations are always blocked (IPv4-mapped IPv6 and decimal/shorthand IPv4
+  literals/CIDRs normalized), deny rules win, network utility targets are
+  parsed for inline flag forms such as `--url=...`, curl routing flags
+  (`--proxy`/`-x`/`--proxy1.0`/`--socks*`, `--resolve`, `--connect-to`) and
+  wget `-e`/`--execute` proxy settings are scope-checked, and network tool
+  config file flags (`curl -K/--config`, `wget -i/--input-file`) are rejected
+  because their contents cannot be scope-checked.
+- MCP registry with sandboxed stdio/streamable HTTP execution (HTTP requests run
+  through `run_ephemeral`, not from the API control-plane network, and HTTP
+  redirects are not followed without re-validation), blocked host/IP/DNS
+  validation, OpenBao-only credential refs under `kv/sekira/mcp/` resolved for
+  `credentials`/`credential_refs`/`secret_refs`, default-deny per-tool
+  permissions (`read`, `execute`, `network`, `write_artifact`), target
+  allowlists with key-variant/embedded-URL/bare-host extraction (including
+  `args`), and untrusted redacted output.
 - Lab-only C2 listener/implant simulator on the sandbox network
-  (`c2_sessions`, `c2_events`) with synthetic check-ins, shell spawning, and
-  objective intake validation.
+  (`c2_sessions`, `c2_events`) with synthetic check-ins, shell spawning,
+  objective intake validation, and secret-free metadata values.
 - Engagement/session/C2 kill switch latch (`system.killswitch` SSE) cancelling
-  runs, killing shells/containers/PTYs/C2 sessions, and rejecting subsequent
-  tool calls until operator reset.
+  runs, killing shells/containers/PTYs/C2 sessions, blocking MCP health/tools
+  RPCs for scoped servers, and rejecting subsequent tool calls until operator
+  reset.
 - Secret redaction pipeline applied before logs, audit rows, command logs,
-  tool results, and MCP output; audit chain verification endpoints for
-  admin/auditor, hourly chain verification/retention report, and 90-day
-  `c2_events` retention.
+  tool results, and MCP output (quoted JSON keys/values, prefixed env/HTTP
+  key-value pairs such as `DB_PASSWORD`/`OPENAI_API_KEY`/`X-API-Key`,
+  `SECRET_KEY`, Basic/Bearer credentials, URLs, provider tokens); audit chain
+  verification endpoints for admin/auditor with a chain-head anchor table that
+  detects tail deletion/truncation and simultaneous wipe/missing anchor, hourly
+  chain verification/retention report, and 90-day `c2_events` retention.
 
 Planned for Phase 3–5:
 
@@ -93,8 +109,9 @@ traffic, and the C2 simulator as later phases are added. Main threats:
 Fixed isolation stack: **Podman 5 rootless**, **gVisor `runsc`**, **crun**,
 seccomp, AppArmor, and **WireGuard**.
 
-- **Ephemeral containers**: one container per shell session and agent run. No
-  Podman socket mounts and no host filesystem access.
+- **Ephemeral containers**: one container per shell session and agent run.
+  Sandbox containers never mount the Podman socket or host filesystem; only
+  the api/worker orchestrators mount the host rootless Podman socket.
 - **Rootless**: containers run as a non-root user, with `--cap-drop=ALL` and
   `--security-opt no-new-privileges`.
 - **gVisor**: the `runsc` OCI runtime is used for all execution containers.
@@ -105,10 +122,12 @@ seccomp, AppArmor, and **WireGuard**.
 - **Filesystem**: read-only root, separate writable workspace, tmpfs for temp.
   Artifacts are collected through controlled volumes.
 - **Network**: isolated network namespace. Egress only goes through the
-  WireGuard gateway that enforces destination and DNS allowlists. Access to
-  cloud metadata, link-local, databases, Redis, the object store, and OpenBao are blocked.
-- **MCP servers**: separate containers. Target output must not become execution
-  directives. Tool permissions are explicit.
+  WireGuard gateway that enforces destination, per-destination port, and DNS
+  allowlists; blocked/control-plane hosts and deny hostnames are excluded.
+  Access to cloud metadata, link-local, databases, Redis, the object store, and
+  OpenBao are blocked.
+- **MCP servers**: separate containers (stdio and streamable HTTP). Target
+  output must not become execution directives. Tool permissions are explicit.
 - **C2 simulator**: listener and implant simulator run on the engagement sandbox
   network. There is no public internet connection.
 
@@ -128,9 +147,10 @@ on every execution path.
    matching, and rejection of metadata/link-local/loopback/control-plane
    destinations.
 3. **Network layer**: the sandbox network is internal-only; `sekira.egress`
-   renders per-engagement WireGuard allowlists (excluding deny rules and
-   blocked ranges) for the operator-provisioned gateway, so only scoped
-   destinations pass.
+   renders per-engagement WireGuard allowlists (excluding deny rules,
+   blocked/control-plane hostnames, blocked ranges, and raw IPv4-mapped IPv6
+   space; ports stay bound to each destination) for the operator-provisioned
+   gateway, so only scoped destinations pass.
 4. **Sandbox layer**: containers have no access to the database, Redis, the
    object store, OpenBao, or control-plane secrets.
 
@@ -176,11 +196,11 @@ the controls below remain binding.
   environment/headers. PostgreSQL stores only references.
 - Secrets are not sent to the agent or prompt. MCP credentials are injected in
   the executor/sandbox boundary with output masking.
-- `sekira.redaction` automatically scrubs `Authorization`, `Bearer`, `Cookie`,
-  tokens, passwords, JWTs, provider keys, private keys, URL credentials, and
-  sensitive JSON keys before logs, audit rows, command logs, tool results, and
-  MCP output are stored or streamed. Traffic/report redaction completes in
-  Phase 3/5.
+- `sekira.redaction` automatically scrubs `Authorization`, `Bearer`/`Basic`,
+  `Cookie`, tokens, passwords, `SECRET_KEY`/env key-value pairs, quoted JSON
+  secrets, JWTs, provider keys, private keys, URL credentials, and sensitive
+  JSON keys before logs, audit rows, command logs, tool results, and MCP output
+  are stored or streamed. Traffic/report redaction completes in Phase 3/5.
 - Target data is treated as client confidential. Access uses RBAC; retention
   and post-engagement archiving are completed with the later phases.
 
@@ -208,8 +228,9 @@ objective/run cancellation endpoints remain available for narrower stops.
 - Stops containers, attached PTYs, the C2 listener/implant simulator, and
   cancels active worker runs; publishes `system.killswitch` over SSE.
 - Latches the engagement kill switch (`kill_switched_at/by`), rejects
-  subsequent shell/C2/MCP/tool calls with `killswitch_active`, and requires an
-  operator reset (`POST /engagements/{id}/killswitch/reset`).
+  subsequent shell/C2/MCP/tool calls, C2 check-ins, and scoped MCP
+  health/tools RPCs with `killswitch_active`, and requires an operator reset
+  (`POST /engagements/{id}/killswitch/reset`).
 - Only `operator` and `admin` roles can trigger the kill switch.
 - Every action is recorded in the audit log.
 
@@ -223,9 +244,13 @@ Current (Phase 0–2):
   shell commands/denials, scope guard decisions, MCP registry/health/calls,
   C2 lifecycle, and kill-switch actions.
 - Secret redaction is applied before hashing and insertion.
-- `verify_audit_chain` replays the full chain; endpoints
+- `verify_audit_chain` replays the full chain and compares the tail against
+  the singleton `audit_chain_state` anchor, detecting tail deletion/truncation
+  as well as modified rows; endpoints
   `GET /engagements/{id}/audit-logs/verify` and `GET /audit-logs/verify` plus
   `GET /engagements/{id}/audit-logs` are restricted to `admin` and `auditor`.
+  Because the hash chain is global, both verify endpoints return
+  `chain_scope: "global"` explicitly.
 - Hourly maintenance verifies the chain and reports retention metadata
   (`SEKIRA_AUDIT_RETENTION_DAYS`) without mutating the immutable chain;
   `c2_events` are pruned after 90 days.

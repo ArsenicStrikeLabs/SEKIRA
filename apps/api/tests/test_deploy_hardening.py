@@ -36,6 +36,7 @@ def test_every_service_has_runtime_hardening() -> None:
         "redis",
         "objectstore",
         "openbao",
+        "sandbox-image",
         "sandbox-runner",
         "otel-collector",
     }
@@ -109,6 +110,32 @@ def test_sandbox_execution_is_disabled_by_default() -> None:
         'SEKIRA_SANDBOX_EXEC_ENABLED", "1"'
         not in (ROOT / "apps" / "sandbox-runner" / "runner.py").read_text()
     )
+
+
+def test_sandbox_image_socket_apparmor_and_wireguard_mounts() -> None:
+    blocks = _service_blocks()
+    api = blocks["api"]
+    worker = blocks["worker"]
+    for block in (api, worker):
+        assert "CONTAINER_HOST: unix:///run/podman/podman.sock" in block
+        assert "podman.sock}:/run/podman/podman.sock" in block
+        assert "apparmor-profile:/etc/sekira/apparmor-profile:ro,Z" in block
+        assert "wireguard_config:/var/lib/sekira/wireguard" in block
+        assert "SEKIRA_WIREGUARD_CONFIG_DIR" in block
+    assert "sekira-sandbox:local" in blocks["sandbox-image"]
+    assert (ROOT / "deploy" / "containers" / "sandbox.Containerfile").exists()
+    for name in ("api", "worker"):
+        containerfile = (ROOT / "deploy" / "containers" / f"{name}.Containerfile").read_text()
+        assert "PODMAN_RELEASE=v5." in containerfile
+        assert "runsc" in containerfile
+        assert "HOME=/tmp" in containerfile
+        assert "--create-home" in containerfile
+        assert "SEKIRA_SANDBOX_SECCOMP_PROFILE" in blocks[name]
+    sandbox_containerfile = (ROOT / "deploy" / "containers" / "sandbox.Containerfile").read_text()
+    for package in ("iproute2", "wget", "nmap"):
+        assert package in sandbox_containerfile
+    assert (ROOT / "deploy" / "sandbox" / "install-host-profiles.sh").exists()
+    assert "wireguard_config:" in COMPOSE.split("\nvolumes:\n", 1)[1]
 
 
 def test_postgres_runtime_role_bootstrap() -> None:

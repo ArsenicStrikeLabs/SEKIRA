@@ -1,6 +1,6 @@
 # Final Tech Stack (Fixed)
 
-> **Status:** Fixed decision · **Audience:** Developer · **Phase:** v1 (0–5) · **Last verified:** 2026-12-20
+> **Status:** Fixed decision · **Audience:** Developer · **Phase:** v1 (0–5) · **Last verified:** 2026-12-21
 
 This document is the **fixed decision** for the SEKIRA v1 implementation. Each
 layer has exactly one technology choice. There are no alternative components, no
@@ -243,12 +243,12 @@ Kubernetes, Helm, Docker Swarm, and Nomad are not used.
 
 Required services in the target v1 compose stack (Phase 0–2 currently includes
 `caddy, web, api, worker, postgres, redis, objectstore, openbao,
-otel-collector, sandbox-runner`; Prometheus, Grafana, and Loki arrive in
-Phase 5):
+otel-collector, sandbox-image, sandbox-runner`; Prometheus, Grafana, and Loki
+arrive in Phase 5):
 
 ```text
 caddy, web, api, worker, postgres, redis, objectstore, openbao,
-otel-collector, prometheus, grafana, loki, sandbox-runner
+otel-collector, prometheus, grafana, loki, sandbox-image, sandbox-runner
 ```
 
 ## 9. Version Pinning and Upgrades

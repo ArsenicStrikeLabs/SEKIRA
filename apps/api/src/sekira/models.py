@@ -176,6 +176,27 @@ class AuditLog(Base):
     )
 
 
+class AuditChainState(Base):
+    """External singleton anchor for the global audit hash chain head.
+
+    Keeping the expected row count and head hash outside ``audit_logs`` lets
+    chain verification detect tail deletion and full-table truncation even
+    when database triggers are temporarily disabled.
+    """
+
+    __tablename__ = "audit_chain_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    last_id: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    row_count: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
+    head_hash: Mapped[str] = mapped_column(String(64), nullable=False, server_default=text("''"))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (CheckConstraint("id = 1", name="ck_audit_chain_state_singleton"),)
+
+
 class Engagement(Base):
     __tablename__ = "engagements"
 

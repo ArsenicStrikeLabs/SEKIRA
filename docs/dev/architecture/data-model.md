@@ -1,12 +1,12 @@
 # PostgreSQL Data Model
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–2 current; 3–5 planned · **Last verified:** 2026-12-20
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–2 current; 3–5 planned · **Last verified:** 2026-12-21
 
 PostgreSQL 16 is the only source of truth. Redis 7 is only the ARQ queue and
 cache. The S3-compatible object store stores artifacts. OpenBao stores secrets.
 
 This document covers the target v1 schema. Sections marked **(Current)** exist
-in migrations `0001`–`0005`; sections marked **(Planned)** describe tables that
+in migrations `0001`–`0006`; sections marked **(Planned)** describe tables that
 arrive in Phase 3–5. Columns shown for planned tables are design targets, not
 yet in the database.
 
@@ -218,7 +218,12 @@ traffic_records(id BIGSERIAL, engagement_id, run_id, tool_call_id,
 audit_logs(id BIGSERIAL, engagement_id, actor_type, actor_id, action,
            subject_type, subject_id, attrs JSONB, ip, created_at,
            prev_hash, hash)
+audit_chain_state(id=1, last_id, row_count, head_hash, updated_at)
 ```
+
+`audit_chain_state` is a singleton anchor updated in the same transaction as
+each audit append; verification compares the replayed tail against it so tail
+deletion or full-table truncation is detected.
 
 `events.id` is used as the `Last-Event-ID` for SSE replay.
 

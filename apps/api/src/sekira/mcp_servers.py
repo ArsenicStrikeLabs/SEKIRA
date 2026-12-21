@@ -9,14 +9,12 @@ redacted before it is persisted or returned to the agent.
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
-import httpx
 from sekira_core.domain import (
     MCP_PERMISSION_VALUES,
     MCP_TRANSPORT_VALUES,
@@ -32,12 +30,22 @@ from sekira.errors import AppError
 from sekira.events.service import publish_event
 from sekira.logs import write_log
 from sekira.models import Engagement, McpServer, McpToolPermission
-from sekira.redaction import is_sensitive_key, redact_data, redact_text
+from sekira.redaction import (
+    contains_plaintext_secret,
+    is_sensitive_key,
+    redact_data,
+    redact_text,
+)
 from sekira.sandbox import SandboxError, SandboxRuntime
 from sekira.scope import (
+    ALWAYS_BLOCKED_NETWORKS,
+    blocked_host_set,
     enforce_target_scope,
     evaluate_scope,
     extract_targets_from_arguments,
+    parse_ip_address,
+    parse_ip_network,
+    resolve_host_ips,
 )
 from sekira.secrets import SecretStore, SecretStoreError, parse_mcp_secret_ref
 from sekira.validation import (
@@ -53,26 +61,39 @@ MAX_TOOL_PERMISSIONS = 100
 MAX_TARGET_ALLOWLIST = 50
 _CREDENTIAL_CONTAINER_KEYS = frozenset({"credentials", "credential_refs", "secret_refs"})
 _CREDENTIAL_HEADER_KEYS = frozenset({"credential_headers", "secret_headers"})
-_BLOCKED_MCP_HOSTS = frozenset(
-    {
-        "api",
-        "worker",
-        "postgres",
-        "redis",
-        "openbao",
-        "objectstore",
-        "caddy",
-        "otel-collector",
-        "metadata",
-        "metadata.google.internal",
-        "localhost",
-        "localhost.localdomain",
-    }
+# Minimal HTTP client executed inside the sandbox for streamable HTTP MCP so
+# requests never originate from the API control-plane network.
+_MCP_HTTP_CLIENT_SCRIPT = """
+import json
+import sys
+import urllib.error
+import urllib.request
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+config = json.load(sys.stdin)
+request = urllib.request.Request(
+    config["url"],
+    data=json.dumps(config["payload"]).encode("utf-8"),
+    headers=config.get("headers", {}),
+    method="POST",
 )
-_BLOCKED_MCP_NETWORKS = tuple(
-    ipaddress.ip_network(value)
-    for value in ("169.254.0.0/16", "fe80::/10", "127.0.0.0/8", "::1/128")
-)
+opener = urllib.request.build_opener(NoRedirect)
+try:
+    with opener.open(request, timeout=config.get("timeout", 10.0)) as response:
+        body = response.read().decode("utf-8", "replace")
+        print(json.dumps({"status": response.status, "body": body}))
+except urllib.error.HTTPError as exc:
+    body = exc.read().decode("utf-8", "replace")
+    print(json.dumps({"status": exc.code, "body": body}))
+except Exception as exc:
+    print(str(exc), file=sys.stderr)
+    raise SystemExit(2)
+""".strip()
 
 
 def _clean_text(value: str, field: str, *, max_length: int) -> str:
@@ -156,10 +177,9 @@ def validate_mcp_config(config: dict[str, Any]) -> dict[str, Any]:
         elif isinstance(value, list):
             for index, item in enumerate(value):
                 walk(item, f"{path}[{index}]")
-        elif isinstance(value, str) and any(
-            marker in value for marker in ("Bearer ", "sk-", "ghp_")
-        ):
-            # Catch obvious inline tokens in config values even under benign keys.
+        elif isinstance(value, str) and contains_plaintext_secret(value):
+            # Catch inline tokens, Basic credentials, key/value secrets, and
+            # credential-bearing URLs even under otherwise benign keys.
             raise AppError(
                 "validation_error",
                 "config must not contain plaintext credentials",
@@ -177,6 +197,51 @@ def _validate_image(image: str | None) -> str | None:
     if any(character.isspace() for character in normalized):
         raise AppError("validation_error", "image must not contain whitespace", status_code=422)
     return normalized
+
+
+def _mcp_blocked_networks(settings: Settings) -> list[Any]:
+    networks: list[Any] = list(ALWAYS_BLOCKED_NETWORKS)
+    for value in settings.scope_blocked_network_set:
+        network = parse_ip_network(value)
+        if network is not None:
+            networks.append(network)
+    return networks
+
+
+def _mcp_ip_is_blocked(ip: Any, settings: Settings) -> bool:
+    return any(
+        ip.version == network.version and ip in network
+        for network in _mcp_blocked_networks(settings)
+    )
+
+
+def _parse_mcp_http_url(url: str, settings: Settings) -> tuple[str, Any]:
+    """Validate URL syntax/blocked literal targets and return (host, ip|None)."""
+
+    raw = ensure_no_nul(url.strip(), "config.url")
+    if any(character.isspace() for character in raw):
+        raise AppError("validation_error", "config.url is invalid", status_code=422)
+    try:
+        parsed = urlparse(raw)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError as exc:
+        raise AppError("validation_error", "config.url is invalid", status_code=422) from exc
+    if parsed.scheme not in {"http", "https"} or not host:
+        raise AppError("validation_error", "config.url must be an http(s) URL", status_code=422)
+    if port is not None and not 1 <= port <= 65535:
+        raise AppError("validation_error", "config.url port is invalid", status_code=422)
+    lowered = host.rstrip(".").lower()
+    if (
+        lowered in blocked_host_set(settings)
+        or lowered == "localhost"
+        or lowered.endswith(".localhost")
+    ):
+        raise AppError("validation_error", "config.url targets a blocked host", status_code=422)
+    ip = parse_ip_address(lowered)
+    if ip is not None and _mcp_ip_is_blocked(ip, settings):
+        raise AppError("validation_error", "config.url targets a blocked address", status_code=422)
+    return lowered, ip
 
 
 def validate_mcp_transport_config(
@@ -207,35 +272,26 @@ def validate_mcp_transport_config(
                 "streamable_http config requires a url",
                 status_code=422,
             )
-        raw = ensure_no_nul(url.strip(), "config.url")
-        if any(character.isspace() for character in raw):
-            raise AppError("validation_error", "config.url is invalid", status_code=422)
-        try:
-            parsed = urlparse(raw)
-            host = parsed.hostname
-            port = parsed.port
-        except ValueError as exc:
-            raise AppError("validation_error", "config.url is invalid", status_code=422) from exc
-        if parsed.scheme not in {"http", "https"} or not host:
-            raise AppError("validation_error", "config.url must be an http(s) URL", status_code=422)
-        if port is not None and not 1 <= port <= 65535:
-            raise AppError("validation_error", "config.url port is invalid", status_code=422)
-        lowered = host.rstrip(".").lower()
-        if lowered in _BLOCKED_MCP_HOSTS:
-            raise AppError("validation_error", "config.url targets a blocked host", status_code=422)
-        try:
-            ip = ipaddress.ip_address(lowered)
-        except ValueError:
-            ip = None
-        blocked_networks = list(_BLOCKED_MCP_NETWORKS)
-        for value in settings.scope_blocked_network_set:
-            try:
-                blocked_networks.append(ipaddress.ip_network(value, strict=False))
-            except ValueError:
-                continue
-        if ip is not None and any(
-            ip.version == network.version and ip in network for network in blocked_networks
-        ):
+        _parse_mcp_http_url(url, settings)
+
+
+async def _validate_mcp_transport_config_async(
+    transport: str, config: dict[str, Any], settings: Settings
+) -> None:
+    """Validate transport config including DNS resolution for HTTP targets."""
+
+    validate_mcp_transport_config(transport, config, settings)
+    if transport != "streamable_http":
+        return
+    url = config.get("url")
+    if not isinstance(url, str):
+        return
+    host, ip = _parse_mcp_http_url(url, settings)
+    if ip is not None:
+        return
+    for value in await resolve_host_ips(host):
+        resolved = parse_ip_address(value)
+        if resolved is not None and _mcp_ip_is_blocked(resolved, settings):
             raise AppError(
                 "validation_error", "config.url targets a blocked address", status_code=422
             )
@@ -300,13 +356,19 @@ def validate_tool_permissions(
 
 
 async def list_mcp_servers(
-    db: AsyncSession, *, engagement_ids: frozenset[uuid.UUID] | None = None
+    db: AsyncSession,
+    *,
+    engagement_ids: frozenset[uuid.UUID] | None = None,
+    include_global: bool = True,
 ) -> list[McpServer]:
     query = select(McpServer).order_by(McpServer.created_at.asc())
     if engagement_ids is not None:
-        query = query.where(
-            McpServer.engagement_id.is_(None) | McpServer.engagement_id.in_(engagement_ids)
-        )
+        if include_global:
+            query = query.where(
+                McpServer.engagement_id.is_(None) | McpServer.engagement_id.in_(engagement_ids)
+            )
+        else:
+            query = query.where(McpServer.engagement_id.in_(engagement_ids))
     result = await db.execute(query)
     return list(result.scalars())
 
@@ -364,6 +426,7 @@ async def create_mcp_server(
         raise AppError("validation_error", f"invalid transport: {transport!r}", status_code=422)
     normalized_config = validate_mcp_config(config)
     validate_mcp_transport_config(transport, normalized_config, settings)
+    await _validate_mcp_transport_config_async(transport, normalized_config, settings)
     normalized_image = _validate_image(image)
     normalized_permissions = validate_tool_permissions(tool_permissions or [])
     if engagement_id is not None:
@@ -426,6 +489,7 @@ async def update_mcp_server(
     if config is not None:
         server.config = validate_mcp_config(config)
     validate_mcp_transport_config(server.transport, server.config or {}, settings)
+    await _validate_mcp_transport_config_async(server.transport, server.config or {}, settings)
     if image_provided:
         server.image = _validate_image(image)
     if tool_permissions is not None:
@@ -460,6 +524,16 @@ def _parse_rpc_response(stdout: str) -> dict[str, Any]:
     raise AppError(
         "mcp_protocol_error", "MCP server returned invalid JSON-RPC output", status_code=502
     )
+
+
+def _credential_refs(config: dict[str, Any], keys: tuple[str, ...]) -> dict[str, str]:
+    """Return the first populated credential ref map for the given config keys."""
+
+    for key in keys:
+        value = config.get(key)
+        if isinstance(value, dict) and value:
+            return {str(ref_key): str(ref) for ref_key, ref in value.items()}
+    return {}
 
 
 async def _resolve_credentials(
@@ -511,10 +585,12 @@ async def _mcp_rpc(
         "params": params,
     }
     config = server.config or {}
+    response: dict[str, Any]
     if server.transport == "stdio":
-        env = await _resolve_credentials(
-            config.get("credentials") or config.get("secret_refs") or {}, secret_store
-        )
+        # All accepted credential-ref container names resolve the same way;
+        # operators may use either ``credential_refs`` or the legacy keys.
+        refs = _credential_refs(config, ("credentials", "credential_refs", "secret_refs"))
+        env = await _resolve_credentials(refs, secret_store)
         command = config.get("command")
         if not isinstance(command, list) or not command:
             raise AppError("mcp_config_error", "MCP stdio command is missing", status_code=422)
@@ -543,38 +619,75 @@ async def _mcp_rpc(
             )
         response = _parse_rpc_response(exec_result.stdout)
     else:
+        await _validate_mcp_transport_config_async("streamable_http", config, settings)
         url = str(config.get("url", ""))
-        header_refs = config.get("credential_headers") or config.get("secret_headers") or {}
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        header_refs = _credential_refs(config, ("credential_headers", "secret_headers"))
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
         if isinstance(config.get("headers"), dict):
             headers.update({str(key): str(value) for key, value in config["headers"].items()})
-        resolved_headers = await _resolve_credentials(
-            header_refs if isinstance(header_refs, dict) else {}, secret_store
-        )
+        resolved_headers = await _resolve_credentials(header_refs, secret_store)
         headers.update(resolved_headers)
+        http_input = json.dumps(
+            {
+                "__sekira_http_post": True,
+                "url": url,
+                "headers": headers,
+                "payload": request_payload,
+                "timeout": settings.mcp_health_timeout_seconds,
+            }
+        )
         try:
-            async with httpx.AsyncClient(timeout=settings.mcp_health_timeout_seconds) as client:
-                response_http = await client.post(url, json=request_payload, headers=headers)
-        except httpx.HTTPError as exc:
+            exec_result = await runtime.run_ephemeral(
+                engagement_id=server.engagement_id or uuid.UUID(int=0),
+                image=server.image,
+                command=["python3", "-c", _MCP_HTTP_CLIENT_SCRIPT],
+                stdin=http_input,
+                timeout_seconds=settings.mcp_health_timeout_seconds,
+            )
+        except SandboxError as exc:
             raise AppError(
-                "mcp_unavailable", "MCP HTTP server is unreachable", status_code=503
+                "mcp_unavailable",
+                "MCP HTTP server could not run in the sandbox",
+                status_code=503,
+                details={"reason": str(exc)[:300]},
             ) from exc
-        if response_http.status_code >= 400:
+        if exec_result.exit_code != 0:
+            raise AppError(
+                "mcp_unavailable",
+                "MCP HTTP server is unreachable",
+                status_code=503,
+                details={"reason": redact_text(exec_result.stderr)[:300]},
+            )
+        try:
+            envelope = json.loads(exec_result.stdout.strip())
+            status_code = int(envelope["status"])
+            body = envelope["body"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise AppError(
+                "mcp_protocol_error", "MCP HTTP response envelope is invalid", status_code=502
+            ) from exc
+        # Redirects are never followed inside the sandbox: a redirect target
+        # would need a fresh blocked-network/DNS validation.
+        if status_code < 200 or status_code >= 300:
             raise AppError(
                 "mcp_protocol_error",
-                f"MCP HTTP server returned HTTP {response_http.status_code}",
+                f"MCP HTTP server returned HTTP {status_code}",
                 status_code=502,
             )
         try:
-            response = response_http.json()
+            parsed_response = json.loads(body) if isinstance(body, str) else None
         except ValueError as exc:
             raise AppError(
                 "mcp_protocol_error", "MCP HTTP response is not JSON", status_code=502
             ) from exc
-        if not isinstance(response, dict):
+        if not isinstance(parsed_response, dict):
             raise AppError(
                 "mcp_protocol_error", "MCP HTTP response must be an object", status_code=502
             )
+        response = parsed_response
     if "error" in response:
         error = response["error"]
         message = error.get("message") if isinstance(error, dict) else str(error)

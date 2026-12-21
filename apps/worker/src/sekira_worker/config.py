@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,7 +22,7 @@ class WorkerConfig(BaseSettings):
         case_sensitive=False,
     )
 
-    env: str = "development"
+    env: Literal["development", "test", "production"] = "development"
     redis_url: str = "redis://redis:6379/0"
     database_url: str = "postgresql+asyncpg://sekira:sekira@postgres:5432/sekira"
     openbao_addr: str = "http://openbao:8200"
@@ -44,7 +45,7 @@ class WorkerConfig(BaseSettings):
     agent_default_max_duration_seconds: int = 300
     agent_max_observation_chars: int = 4_000
     # Phase 2 sandbox/shell/MCP execution settings used by worker tool calls.
-    sandbox_backend: str = "podman"
+    sandbox_backend: Literal["podman", "simulated"] = "podman"
     sandbox_podman_binary: str = "podman"
     sandbox_runtime: str = "runsc"
     sandbox_image: str = "sekira-sandbox:local"
@@ -119,6 +120,14 @@ class WorkerConfig(BaseSettings):
         if value <= 0:
             raise ValueError("value must be positive")
         return value
+
+    @model_validator(mode="after")
+    def _validate_production(self) -> WorkerConfig:
+        # Mirror API fail-closed behavior: production must never run the
+        # non-executing simulated sandbox backend.
+        if self.env == "production" and self.sandbox_backend == "simulated":
+            raise ValueError("SEKIRA_SANDBOX_BACKEND=simulated is not allowed in production")
+        return self
 
 
 @lru_cache(maxsize=1)

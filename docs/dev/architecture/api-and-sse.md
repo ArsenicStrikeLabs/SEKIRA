@@ -1,6 +1,6 @@
 # SPA, SSE & API Contract
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–2 current; 3–5 planned · **Last verified:** 2026-12-20
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–2 current; 3–5 planned · **Last verified:** 2026-12-21
 
 This document is the contract for the implemented API/SSE/SPA (Phase 0–2) and a
 separate list of endpoints reserved for future phases. Endpoints in the
@@ -189,13 +189,13 @@ membership role.
 
 #### Phase 2: MCP, Shell, C2, Kill Switch, Audit
 
-- `GET /mcp-servers?engagement_id=`
+- `GET /mcp-servers?engagement_id=` (global entries admin-only)
 - `POST /mcp-servers` (admin)
-- `GET /mcp-servers/{id}`
+- `GET /mcp-servers/{id}` (global entries admin-only)
 - `PATCH /mcp-servers/{id}` (admin)
 - `DELETE /mcp-servers/{id}` (admin)
-- `POST /mcp-servers/{id}/health` (admin)
-- `GET /mcp-servers/{id}/tools`
+- `POST /mcp-servers/{id}/health` (admin; blocked by engagement kill switch)
+- `GET /mcp-servers/{id}/tools` (admin; audited; blocked by engagement kill switch)
 - `GET /engagements/{id}/shell-sessions`
 - `POST /engagements/{id}/shell-sessions`
 - `GET /shell-sessions/{id}`
@@ -216,8 +216,9 @@ membership role.
 - `POST /engagements/{id}/killswitch/reset` (operator/admin)
 - `GET /engagements/{id}/audit-logs?action=&actor_type=&from=&to=&cursor=&limit=`
   (admin/auditor)
-- `GET /engagements/{id}/audit-logs/verify` (admin/auditor)
-- `GET /audit-logs/verify` (admin/auditor)
+- `GET /engagements/{id}/audit-logs/verify` (admin/auditor; verifies the global
+  chain and returns `chain_scope: "global"`)
+- `GET /audit-logs/verify` (admin/auditor; global chain)
 
 #### LLM Profiles
 

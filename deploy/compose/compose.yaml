@@ -101,7 +101,10 @@ services:
     pids_limit: 256
     mem_limit: 512m
     cpus: 1.0
+    group_add:
+      - "${SEKIRA_PODMAN_GID:-1000}"
     environment:
+      CONTAINER_HOST: unix:///run/podman/podman.sock
       SEKIRA_ENV: ${SEKIRA_ENV:-production}
       SEKIRA_SECRET_KEY: ${SEKIRA_SECRET_KEY:?SEKIRA_SECRET_KEY must be set}
       SEKIRA_TOTP_ENCRYPTION_KEY: ${SEKIRA_TOTP_ENCRYPTION_KEY:?SEKIRA_TOTP_ENCRYPTION_KEY must be set}
@@ -123,8 +126,21 @@ services:
       SEKIRA_SANDBOX_BACKEND: ${SEKIRA_SANDBOX_BACKEND:-podman}
       SEKIRA_SANDBOX_RUNTIME: ${SEKIRA_SANDBOX_RUNTIME:-runsc}
       SEKIRA_SANDBOX_IMAGE: ${SEKIRA_SANDBOX_IMAGE:-sekira-sandbox:local}
+      SEKIRA_SANDBOX_PODMAN_BINARY: ${SEKIRA_SANDBOX_PODMAN_BINARY:-podman}
+      SEKIRA_SANDBOX_APPARMOR_PROFILE: ${SEKIRA_SANDBOX_APPARMOR_PROFILE:-sekira-sandbox}
+      # Host rootless Podman daemon reads this path on the host filesystem;
+      # install deploy/sandbox/seccomp.json there (see deploy/sandbox/README.md).
+      SEKIRA_SANDBOX_SECCOMP_PROFILE: ${SEKIRA_SANDBOX_SECCOMP_PROFILE:-/etc/sekira/seccomp.json}
+      SEKIRA_SANDBOX_ENABLE_WIREGUARD: ${SEKIRA_SANDBOX_ENABLE_WIREGUARD:-true}
+      SEKIRA_WIREGUARD_CONFIG_DIR: ${SEKIRA_WIREGUARD_CONFIG_DIR:-/var/lib/sekira/wireguard}
+      SEKIRA_WIREGUARD_GATEWAY_ENDPOINT: ${SEKIRA_WIREGUARD_GATEWAY_ENDPOINT:-10.89.30.1:51820}
+      SEKIRA_WIREGUARD_GATEWAY_PUBLIC_KEY: ${SEKIRA_WIREGUARD_GATEWAY_PUBLIC_KEY:-}
+      SEKIRA_WIREGUARD_DNS: ${SEKIRA_WIREGUARD_DNS:-10.89.30.53}
     volumes:
       - ../sandbox/seccomp.json:/etc/sekira/seccomp.json:ro,Z
+      - ../sandbox/apparmor-profile:/etc/sekira/apparmor-profile:ro,Z
+      - ${SEKIRA_PODMAN_SOCKET:-/run/user/1000/podman/podman.sock}:/run/podman/podman.sock
+      - wireguard_config:/var/lib/sekira/wireguard
     depends_on:
       postgres:
         condition: service_healthy
@@ -134,6 +150,8 @@ services:
         condition: service_healthy
       openbao:
         condition: service_healthy
+      sandbox-image:
+        condition: service_completed_successfully
     expose:
       - "8000"
     networks:
@@ -168,7 +186,10 @@ services:
     pids_limit: 128
     mem_limit: 256m
     cpus: 0.5
+    group_add:
+      - "${SEKIRA_PODMAN_GID:-1000}"
     environment:
+      CONTAINER_HOST: unix:///run/podman/podman.sock
       SEKIRA_ENV: ${SEKIRA_ENV:-production}
       SEKIRA_REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379/0
       SEKIRA_DATABASE_URL: postgresql+asyncpg://sekira_app:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-sekira}
@@ -179,8 +200,21 @@ services:
       SEKIRA_SANDBOX_BACKEND: ${SEKIRA_SANDBOX_BACKEND:-podman}
       SEKIRA_SANDBOX_RUNTIME: ${SEKIRA_SANDBOX_RUNTIME:-runsc}
       SEKIRA_SANDBOX_IMAGE: ${SEKIRA_SANDBOX_IMAGE:-sekira-sandbox:local}
+      SEKIRA_SANDBOX_PODMAN_BINARY: ${SEKIRA_SANDBOX_PODMAN_BINARY:-podman}
+      SEKIRA_SANDBOX_APPARMOR_PROFILE: ${SEKIRA_SANDBOX_APPARMOR_PROFILE:-sekira-sandbox}
+      # Host rootless Podman daemon reads this path on the host filesystem;
+      # install deploy/sandbox/seccomp.json there (see deploy/sandbox/README.md).
+      SEKIRA_SANDBOX_SECCOMP_PROFILE: ${SEKIRA_SANDBOX_SECCOMP_PROFILE:-/etc/sekira/seccomp.json}
+      SEKIRA_SANDBOX_ENABLE_WIREGUARD: ${SEKIRA_SANDBOX_ENABLE_WIREGUARD:-true}
+      SEKIRA_WIREGUARD_CONFIG_DIR: ${SEKIRA_WIREGUARD_CONFIG_DIR:-/var/lib/sekira/wireguard}
+      SEKIRA_WIREGUARD_GATEWAY_ENDPOINT: ${SEKIRA_WIREGUARD_GATEWAY_ENDPOINT:-10.89.30.1:51820}
+      SEKIRA_WIREGUARD_GATEWAY_PUBLIC_KEY: ${SEKIRA_WIREGUARD_GATEWAY_PUBLIC_KEY:-}
+      SEKIRA_WIREGUARD_DNS: ${SEKIRA_WIREGUARD_DNS:-10.89.30.53}
     volumes:
       - ../sandbox/seccomp.json:/etc/sekira/seccomp.json:ro,Z
+      - ../sandbox/apparmor-profile:/etc/sekira/apparmor-profile:ro,Z
+      - ${SEKIRA_PODMAN_SOCKET:-/run/user/1000/podman/podman.sock}:/run/podman/podman.sock
+      - wireguard_config:/var/lib/sekira/wireguard
     depends_on:
       postgres:
         condition: service_healthy
@@ -188,6 +222,8 @@ services:
         condition: service_healthy
       api:
         condition: service_started
+      sandbox-image:
+        condition: service_completed_successfully
     networks:
       - control
     healthcheck:
@@ -336,6 +372,28 @@ services:
       retries: 10
       start_period: 15s
 
+  sandbox-image:
+    # One-shot build helper that produces the sekira-sandbox:local image used
+    # by shell/C2/MCP sandbox containers, then exits successfully.
+    build:
+      context: ../..
+      dockerfile: deploy/containers/sandbox.Containerfile
+    image: sekira-sandbox:local
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.25
+    command: ["true"]
+    network_mode: none
+
   sandbox-runner:
     build:
       context: ../..
@@ -416,3 +474,4 @@ volumes:
   redis_data:
   objectstore_data:
   openbao_data:
+  wireguard_config:
