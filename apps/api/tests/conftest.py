@@ -136,7 +136,7 @@ async def clean_database(database: Database) -> AsyncIterator[None]:
                 "mcp_servers, mcp_tool_permissions, shell_sessions, command_logs, "
                 "c2_sessions, c2_events, agent_threads, agent_chat_messages, approvals, "
                 "skills, skill_versions, playbooks, playbook_runs, playbook_steps, "
-                "findings, artifacts, traffic_records, graph_nodes, graph_edges, "
+                "findings, reports, artifacts, traffic_records, graph_nodes, graph_edges, "
                 "graph_snapshots, killchain_events "
                 "RESTART IDENTITY CASCADE"
             )

@@ -6,8 +6,8 @@ The order is arranged so the security, data, and kill-chain foundations are
 completed before risky automated execution. The stack follows
 [tech-stack.md](tech-stack.md) without alternatives.
 
-Phase 0, Phase 1, Phase 2, Phase 3, and Phase 4 are **implemented**. Phase 5
-is **planned** and not available in the current codebase.
+Phase 0 through Phase 5 are **implemented**. Post-v1 work remains future scope
+and is not part of the current contract.
 
 ## Phase 0 — Foundations (1–2 weeks) — implemented
 
@@ -95,14 +95,27 @@ Deviations: [ADR 0004](../adr/0004-phase-4-graph-killchain-deviations.md).
   planner–executor flow; objectives, findings, C2 sessions, and shells now
   populate graph nodes/edges automatically and agent tools can extend the graph.
 
-## Phase 5 — Report & Hardening (2 weeks) — planned
+## Phase 5 — Report & Hardening (2 weeks) — implemented
 
-- Markdown, WeasyPrint PDF, and JSON reports with redaction.
-- gVisor isolation tests, escape tests, scope guard tests, and prompt-injection
-  evaluation.
-- Budget guard, rate limit, OpenTelemetry, Prometheus, Grafana, and Loki.
-- Backup and restore for PostgreSQL, the object store, and OpenBao.
-- Security checklist in [security.md](security.md) is satisfied.
+Implementation and audit evidence:
+[../implementation/phase-5-report-hardening.md](../implementation/phase-5-report-hardening.md).
+Deviations: [ADR 0005](../adr/0005-phase-5-report-hardening-deviations.md).
+
+- Markdown, WeasyPrint PDF (70.x), and JSON reports built from one redacted
+  context, stored as SHA-256 verified artifacts with `reports` metadata,
+  audited generation/download, and `report.ready` SSE. Report SPA page includes
+  a Recharts 3 format summary.
+- Audit archive export as hash-verified JSONL object-store artifacts, with
+  fail-closed chain verification and admin/auditor RBAC.
+- gVisor isolation/escape regression tests, scope guard deny-wins/blocked-range
+  tests, prompt/plan output validation, budget-guard unit tests, and existing
+  API/shell rate-limit coverage.
+- OpenTelemetry SDK tracing (API/worker), authenticated Prometheus `/metrics`,
+  and a collector/Prometheus/Grafana/Loki compose pipeline with provisioned
+  data sources and a SEKIRA overview dashboard.
+- Backup/restore scripts for PostgreSQL, the object store, and OpenBao, with
+  checksum verification, service quiescing, and deployment validation.
+- The security checklist in [security.md](security.md) is satisfied.
 
 ## Post-v1
 

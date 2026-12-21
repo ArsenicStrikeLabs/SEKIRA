@@ -32,6 +32,7 @@ class WorkerConfig(BaseSettings):
     openbao_timeout_seconds: float = 5.0
     log_level: str = "INFO"
     otel_exporter_otlp_endpoint: str = ""
+    otel_service_name: str = "sekira-worker"
     worker_heartbeat_ttl_seconds: int = 90
     worker_heartbeat_key: str = "sekira:worker:heartbeat"
     worker_max_jobs: int = 10

@@ -9,10 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sekira.access import require_engagement_read, require_engagement_write
 from sekira.api.deps import get_current_auth, get_db, get_settings
-from sekira.api.routing_helpers import client_ip
+from sekira.api.routing_helpers import client_ip, require_object_store
 from sekira.api.schemas import ArtifactCreateRequest, ArtifactOut
 from sekira.artifacts import (
-    ObjectStore,
     content_disposition_header,
     create_artifact,
     decode_artifact_content,
@@ -23,18 +22,8 @@ from sekira.artifacts import (
 from sekira.audit import write_audit_log
 from sekira.auth import AuthContext
 from sekira.config import Settings
-from sekira.errors import AppError
 
 router = APIRouter(tags=["artifacts"])
-
-
-def _get_object_store(request: Request) -> ObjectStore:
-    store: ObjectStore | None = getattr(request.app.state, "object_store", None)
-    if store is None:
-        raise AppError(
-            "service_unavailable", "artifact object store is not initialized", status_code=503
-        )
-    return store
 
 
 @router.get("/engagements/{engagement_id}/artifacts", response_model=list[ArtifactOut])
@@ -64,7 +53,7 @@ async def post_artifact(
     settings: Settings = Depends(get_settings),
 ) -> ArtifactOut:
     await require_engagement_write(db, engagement_id, context)
-    store = _get_object_store(request)
+    store = require_object_store(request)
     data = decode_artifact_content(payload.content_base64, max_bytes=settings.artifact_max_bytes)
     artifact = await create_artifact(
         db,
@@ -115,7 +104,7 @@ async def download_artifact_route(
 ) -> Response:
     artifact = await load_artifact(db, artifact_id)
     await require_engagement_read(db, artifact.engagement_id, context)
-    store = _get_object_store(request)
+    store = require_object_store(request)
     data = await download_artifact(artifact, store=store)
     await write_audit_log(
         db,

@@ -12,6 +12,7 @@ from sekira.audit import run_audit_retention_check
 from sekira.config import Settings
 from sekira.db import Database
 from sekira.models import C2Event
+from sekira.observability import record_audit_chain
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,9 @@ async def run_event_maintenance(database: Database, settings: Settings) -> tuple
         await session.execute(delete(C2Event).where(C2Event.created_at < cutoff))
         retention = await run_audit_retention_check(
             session, retention_days=settings.audit_retention_days
+        )
+        record_audit_chain(
+            valid=bool(retention["valid"]), rows_checked=int(retention["rows_checked"])
         )
         if not retention["valid"]:
             logger.error(

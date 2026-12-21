@@ -1,6 +1,6 @@
 # Quick Start (Podman)
 
-> **Status:** Current · **Audience:** Client · **Phase:** 0–4 · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Client · **Phase:** 0–5 · **Last verified:** 2026-12-21
 
 Requirements: rootless Podman 5 with `podman-compose`. Phase 2 sandbox
 execution additionally requires a host rootless Podman service/socket and the
@@ -43,7 +43,13 @@ The `create-user` command prints the TOTP secret and provisioning URI once.
 ## 4. Open the SPA
 
 Open `https://localhost` and accept Caddy's local CA certificate for local
-development.
+development. Reports are available from each engagement workspace.
+
+## 5. Operations
+
+Grafana, Prometheus, and Loki run only on the internal `control` network. Use
+`deploy/backup/backup.sh` for backups and `deploy/backup/restore.sh <dir>` for
+restores; see [`../../deploy/README.md`](../../deploy/README.md).
 
 ## Next steps
 

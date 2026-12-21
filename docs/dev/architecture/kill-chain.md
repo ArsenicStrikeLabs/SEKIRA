@@ -1,13 +1,13 @@
 # Adaptive Kill Chain, ATT&CK, and Objective-Driven Execution
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–4 current; 5 planned · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Developer · **Phase:** 0–5 · **Last verified:** 2026-12-21
 
 SEKIRA = **Synthetic Entity for Kill-chain Reasoning & Attack**. SEKIRA's
 operating model is not a linear command list. The operator sets the end goal,
 then the agent composes an adaptive chain of steps with reference to the MITRE
 ATT&CK Matrix.
 
-**Implemented today (Phase 0–4):** the 14 canonical stages and their
+**Implemented (Phase 0–5):** the 14 canonical stages and their
 stage→tactic mapping, the bundled ATT&CK catalog, objective validation
 (stage/tactic/technique, risk, success criteria, constraints), a validated
 backward plan plus forward execution with read-only and policy-guarded
@@ -16,7 +16,7 @@ chat threads/messages with approvals, validated skills/playbooks with approval
 gates, findings with ATT&CK metadata, persisted `killchain_events`, critical
 stage approval gating, the attack graph with attack paths/snapshots/diffs, the
 catalog-wide ATT&CK coverage matrix, and the `killchain.transition` tool
-emitting `killchain.updated`. Report generation remains planned for Phase 5.
+emitting `killchain.updated`. Phase 5 reports consume the same event history.
 
 ## 1. Kill Chain Stages (Current)
 
@@ -111,8 +111,8 @@ risk_level: high
 > Phases 1–4 implement objective intake via the API/SPA and C2 sessions,
 > backward planning, forward execution with read-only and policy-guarded tools,
 > chat/approval/finding/playbook surfaces, graph nodes/paths, and
-> terminal-state closure. Report generation shown below remains planned for
-> Phase 5; replanning is driven by the planner/executor and recorded as
+> terminal-state closure. Phase 5 reports consume this same history;
+> replanning is driven by the planner/executor and recorded as
 > kill-chain events rather than a separate autonomous scheduler.
 
 1. **Intake** — the operator writes the objective via agent chat, terminal, the
@@ -264,7 +264,7 @@ remain fail-closed until a matching single-use approval is granted.
 - The kill switch stops the listener, implant simulator, shell sessions, and
   objective runs in sequence.
 
-## 8. Simulation Output (Findings/Graph Current — Phase 3–4; Reports Planned — Phase 5)
+## 8. Simulation Output (Findings/Graph — Phase 3–4; Reports — Phase 5)
 
 - **Findings** linked to objectives, target assets, graph nodes, and evidence
   artifacts with ATT&CK/kill-chain metadata.

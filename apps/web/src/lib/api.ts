@@ -1406,6 +1406,42 @@ export async function getAttackMatrix(engagementId: string): Promise<AttackMatri
 }
 
 
+export interface Report {
+  id: string;
+  engagement_id: string;
+  objective_id: string | null;
+  title: string;
+  format: string;
+  status: string;
+  artifact_id: string;
+  template_version: string;
+  generated_by: string | null;
+  created_at: string;
+}
+
+export async function listReports(
+  engagementId: string,
+  limit = 100,
+): Promise<Report[]> {
+  return apiFetch<Report[]>(
+    `/api/v1/engagements/${engagementId}/reports?limit=${limit}`,
+  );
+}
+
+export async function createReport(
+  engagementId: string,
+  input: { title: string; format: string; objective_id?: string },
+): Promise<Report> {
+  return apiFetch<Report>(`/api/v1/engagements/${engagementId}/reports`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function reportDownloadPath(reportId: string): string {
+  return `/api/v1/reports/${reportId}/download`;
+}
+
 export async function transitionKillchain(
   engagementId: string,
   input: {

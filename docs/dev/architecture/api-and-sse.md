@@ -1,10 +1,8 @@
 # SPA, SSE & API Contract
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–4 current; 5 planned · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Developer · **Phase:** 0–5 · **Last verified:** 2026-12-21
 
-This document is the contract for the implemented API/SSE/SPA (Phase 0–4) and a
-separate list of endpoints reserved for Phase 5. Endpoints in the **Planned**
-sections are not registered in the current API.
+This document is the contract for the implemented API/SSE/SPA (Phase 0–5).
 
 ## SPA Pattern (Current)
 
@@ -25,8 +23,8 @@ sections are not registered in the current API.
   `/engagements/$engagementId/terminal`, `/engagements/$engagementId/chat`,
   `/engagements/$engagementId/runs`, `/engagements/$engagementId/traffic`,
   `/engagements/$engagementId/killchain`, `/engagements/$engagementId/graph`,
-  `/skills`, `/playbooks`, `/settings/llm`, `/settings/mcp`, plus the not-found
-  page. The full target route map is in
+  `/engagements/$engagementId/reports`, `/skills`, `/playbooks`,
+  `/settings/llm`, `/settings/mcp`, plus the not-found page. The full target route map is in
   [`../design/features-and-modules.md`](../design/features-and-modules.md#9-spa-page-map).
 
 ## SSE (Current)
@@ -59,7 +57,7 @@ The heartbeat is a comment every 15 seconds: `: ping\n\n`.
 
 All event names below are defined in the shared `EventType` vocabulary and have
 Pydantic payload schemas. The **Emitted now** column shows which events the
-current Phase 0–4 code actually publishes; the others are reserved for the
+current Phase 0–5 code actually publishes; the others are reserved for the
 phase that introduces their feature.
 
 | Event | Summary data | Emitted now |
@@ -83,7 +81,7 @@ phase that introduces their feature.
 | `approval.decided` | `approval_id`, `status` | Yes (Phase 3) |
 | `playbook.run.updated` | `run_id`, `playbook_id`, `status` | Yes (Phase 3) |
 | `playbook.step.updated` | `run_id`, `step_key`, `status`, `attempt` | Yes (Phase 3) |
-| `report.ready` | `report_id`, `artifact_id` | Planned (Phase 5) |
+| `report.ready` | `report_id`, `artifact_id` | Yes (Phase 5) |
 | `system.killswitch` | `scope`, `target_id` | Yes (Phase 2) |
 | `resync` | `reason` (server-generated; never persisted) | Yes (Phase 0) |
 
@@ -124,7 +122,7 @@ Prefix `/api/v1`. Consistent error format:
 OpenAPI/Swagger is served at `/api/v1/docs` and `/api/v1/openapi.json` only when
 `SEKIRA_ENV` is not `production`.
 
-### Implemented endpoints (Phase 0–4)
+### Implemented endpoints (Phase 0–5)
 
 #### Health, Auth & Me
 
@@ -301,15 +299,25 @@ Graph node/edge writes require engagement write RBAC and write both graph action
 audit rows and attributed `scope.check` rows; reads require engagement read
 RBAC. Graph paths are cycle-free and end at `objective` nodes.
 
-### Planned endpoints (not implemented yet)
+#### Phase 5: Reports, Audit Archive & Metrics
 
-These endpoints are reserved by the target design; the phase is shown for each
-group.
-
-#### Reports (Phase 5)
-
-- `POST /engagements/{id}/reports`
+- `GET /engagements/{id}/reports?limit=&offset=`
+- `POST /engagements/{id}/reports` (engagement write; `title`, `format` =
+  `markdown`/`pdf`/`json`, optional `objective_id`)
 - `GET /reports/{id}`
+- `GET /reports/{id}/download` (RBAC-authorized, SHA-256 verified, audited)
+- `POST /engagements/{id}/audit-logs/archive` (admin/auditor; verifies the
+  global audit chain and stores an engagement JSONL archive artifact)
+- `GET /metrics` (outside `/api/v1`; requires `Authorization: Bearer
+  $SEKIRA_METRICS_TOKEN` or an authenticated admin/auditor session)
+
+Report generation builds one redacted context from engagement/scope/objective,
+finding, graph/path, kill-chain/ATT&CK, coverage, and artifact data, then renders
+the requested format. The report row is metadata only; bytes are immutable
+artifacts. Generation publishes `report.ready` and is audited as
+`report.generate`; downloads are audited as `report.download`. Audit archive
+exports are fail-closed on chain verification failure and are audited as
+`audit.archive`.
 
 ## Internal Tool Contract
 

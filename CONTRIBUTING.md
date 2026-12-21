@@ -27,6 +27,8 @@ deploy/
   containers/     Caddy, API, worker, web, and sandbox-runner Containerfiles
   caddy/          Caddyfile (TLS, SSE proxy, server-side SPA auth gate)
   otel/           OpenTelemetry Collector config
+  observability/  Prometheus, Grafana provisioning/dashboard, and Loki configs
+  backup/         PostgreSQL/object-store/OpenBao backup and restore scripts
   openbao/        Raft config + init/unseal bootstrap
   objectstore/    SeaweedFS mini S3 identity/bucket bootstrap
   postgres/       Runtime role bootstrap init script
@@ -35,7 +37,7 @@ docs/
   user/           Client-facing docs (overview, features, quickstart, authorized use)
   dev/
     architecture/ Current architecture, API/SSE, data model, security, roadmap
-    design/       Planned feature design (Phases 3–5; Phase 0–2 status inline)
+    design/       v1 feature design (implemented phases marked inline)
     implementation/ Historical phase implementation and audit records
     adr/          Architecture Decision Records
 scripts/

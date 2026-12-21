@@ -1,6 +1,6 @@
 # Final Tech Stack (Fixed)
 
-> **Status:** Fixed decision · **Audience:** Developer · **Phase:** v1 (0–5) · **Last verified:** 2026-12-21
+> **Status:** Fixed decision · **Audience:** Developer · **Phase:** v1 (0–5 implemented) · **Last verified:** 2026-12-21
 
 This document is the **fixed decision** for the SEKIRA v1 implementation. Each
 layer has exactly one technology choice. There are no alternative components, no
@@ -26,12 +26,15 @@ repository.
 | Phase 3 integration notes | Traffic capture adapters (mitmproxy 11/tcpdump 4.99) are deployment-side and native textareas replace Monaco Editor in Phase 3; see [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md) |
 | Phase 4 (available) | Graph/kill-chain tables and APIs, @xyflow/react 12, dagre 1, ATT&CK coverage matrix |
 | Phase 4 integration notes | Graph snapshots store serialized payloads, objectives/findings/C2/shells auto-sync into the graph, and critical kill-chain transitions require single-use approvals; see [ADR 0004](../adr/0004-phase-4-graph-killchain-deviations.md) |
-| Phase 5 (planned) | WeasyPrint, Jinja2 reports, Recharts 3, Prometheus 3, Grafana 12, Loki 3, OpenTelemetry SDK instrumentation |
+| Phase 5 (available) | WeasyPrint 70.0, Jinja2 3 sandbox templates, Recharts 3 report summary, Prometheus 3.1, Grafana 12, Loki 3.4, OpenTelemetry SDK/OTLP instrumentation, authenticated `/metrics` |
+| Phase 5 integration notes | Report generation is synchronous and uses one redacted context for Markdown/PDF/JSON; Grafana/Prometheus/Loki are internal-only on the `control` network; audit archives are hash-verified JSONL artifacts; see [ADR 0005](../adr/0005-phase-5-report-hardening-deviations.md) |
 
 Some tables list components introduced later in the same line; treat the phase
-table above, [`roadmap.md`](roadmap.md), [ADR 0002](../adr/0002-phase-2-execution-plane-deviations.md),
-[ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md), and
-[ADR 0004](../adr/0004-phase-4-graph-killchain-deviations.md) as the
+table above, [`roadmap.md`](roadmap.md),
+[ADR 0002](../adr/0002-phase-2-execution-plane-deviations.md),
+[ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md),
+[ADR 0004](../adr/0004-phase-4-graph-killchain-deviations.md), and
+[ADR 0005](../adr/0005-phase-5-report-hardening-deviations.md) as the
 implementation status reference.
 
 ## Fixed Principles
@@ -86,8 +89,9 @@ Design, and ELK layout.
 | PyJWT | 2.x | Session tokens |
 | argon2-cffi | 23.x | Argon2id password hashing |
 | pyotp | 2.x | TOTP two-factor authentication |
-| WeasyPrint | 63.x | Render PDF reports from HTML |
-| Jinja2 | 3.x | Report and prompt templates |
+| WeasyPrint | 70.x | Render PDF reports from HTML |
+| Jinja2 | 3.x | Sandboxed report and prompt templates |
+| prometheus-client | 0.27.x | Authenticated Prometheus metrics exposition |
 | pytest | 9.x | Unit and integration tests |
 | Ruff | 0.9.x | Python linting and formatting |
 | mypy | 1.x | Python type checking |
@@ -244,10 +248,7 @@ Vault. OpenBao is the only secret manager.
 The v1 deployment is **single-node self-hosted** with podman-compose.
 Kubernetes, Helm, Docker Swarm, and Nomad are not used.
 
-Required services in the target v1 compose stack (Phase 0–2 currently includes
-`caddy, web, api, worker, postgres, redis, objectstore, openbao,
-otel-collector, sandbox-image, sandbox-runner`; Prometheus, Grafana, and Loki
-arrive in Phase 5):
+Required services in the implemented v1 compose stack:
 
 ```text
 caddy, web, api, worker, postgres, redis, objectstore, openbao,

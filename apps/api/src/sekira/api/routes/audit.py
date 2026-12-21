@@ -5,14 +5,27 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request, status
 from sekira_core.roles import Role
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sekira.api.deps import get_current_auth, get_db
-from sekira.api.schemas import AuditLogOut, AuditLogsPageOut, AuditVerificationOut
-from sekira.audit import list_audit_logs, verify_audit_chain
+from sekira.api.deps import get_current_auth, get_db, get_settings
+from sekira.api.routing_helpers import client_ip, require_object_store
+from sekira.api.schemas import (
+    ArtifactOut,
+    AuditArchiveOut,
+    AuditLogOut,
+    AuditLogsPageOut,
+    AuditVerificationOut,
+)
+from sekira.audit import (
+    export_audit_archive,
+    list_audit_logs,
+    verify_audit_chain,
+    write_audit_log,
+)
 from sekira.auth import AuthContext, require_roles
+from sekira.config import Settings
 from sekira.errors import AppError
 from sekira.models import Engagement
 from sekira.validation import normalize_utc_datetime
@@ -76,6 +89,61 @@ async def verify_engagement_audit_logs(
         first_invalid_id=result.first_invalid_id,
         reason=result.reason,
         chain_scope="global",
+    )
+
+
+@router.post(
+    "/engagements/{engagement_id}/audit-logs/archive",
+    response_model=AuditArchiveOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def archive_engagement_audit_logs(
+    engagement_id: uuid.UUID,
+    request: Request,
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> AuditArchiveOut:
+    """Export a hash-verified engagement audit projection as an artifact."""
+
+    require_roles(context, Role.ADMIN, Role.AUDITOR)
+    await _require_engagement(db, engagement_id)
+    archive = await export_audit_archive(
+        db,
+        engagement_id=engagement_id,
+        store=require_object_store(request),
+        created_by=context.user.id,
+        max_bytes=settings.report_max_bytes,
+    )
+    await write_audit_log(
+        db,
+        action="audit.archive",
+        actor_type="user",
+        actor_id=context.user.id,
+        engagement_id=engagement_id,
+        subject_type="artifact",
+        subject_id=str(archive.artifact.id),
+        attrs={
+            "rows_exported": archive.rows_exported,
+            "sha256": archive.artifact.sha256,
+            "size_bytes": archive.artifact.size_bytes,
+            "chain_rows_checked": archive.verification.rows_checked,
+        },
+        ip=client_ip(request),
+    )
+    await db.commit()
+    return AuditArchiveOut(
+        engagement_id=engagement_id,
+        artifact=ArtifactOut.from_artifact(archive.artifact),
+        verification=AuditVerificationOut(
+            valid=archive.verification.valid,
+            rows_checked=archive.verification.rows_checked,
+            first_invalid_id=archive.verification.first_invalid_id,
+            reason=archive.verification.reason,
+            chain_scope="global",
+        ),
+        rows_exported=archive.rows_exported,
+        exported_at=archive.exported_at,
     )
 
 

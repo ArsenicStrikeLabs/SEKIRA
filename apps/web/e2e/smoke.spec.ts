@@ -69,3 +69,13 @@ test("Phase 4 graph and kill-chain pages render for an engagement", async ({ pag
   await expect(page.getByText("Adaptive board")).toBeVisible();
   await expect(page.getByText(/No kill-chain events yet/)).toBeVisible();
 });
+
+test("Phase 5 reports page renders stored reports and generator", async ({ page }) => {
+  await login(page, ADMIN_EMAIL, ADMIN_SECRET);
+  const engagementId = "33333333-3333-4333-8333-000000000505";
+
+  await page.goto(`/engagements/${engagementId}/reports`);
+  await expect(page.getByRole("heading", { name: "Engagement Reports" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Generate report" })).toBeVisible();
+  await expect(page.getByLabel("Format")).toBeVisible();
+});

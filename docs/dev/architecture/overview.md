@@ -1,6 +1,6 @@
 # Architecture Overview
 
-> **Status:** Current · **Audience:** Developer · **Phase:** 0–4 · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Developer · **Phase:** 0–5 · **Last verified:** 2026-12-21
 
 SEKIRA is an agentic adversary-simulation framework for authorized red-team and
 lab engagements. The operator sets an **objective** as the final step of the
@@ -8,11 +8,10 @@ kill chain; the agent performs backward planning to determine prerequisites,
 then executes steps forward within the engagement scope. Every action is mapped
 to a kill-chain stage and a MITRE ATT&CK tactic/technique.
 
-Phase 0, Phase 1, Phase 2, Phase 3, and Phase 4 are implemented. Phase 5 is
-planned; see [`roadmap.md`](roadmap.md) and the
+Phase 0 through Phase 5 are implemented; see [`roadmap.md`](roadmap.md) and the
 [documentation index](../../README.md).
 
-## Current architecture (Phase 0–4)
+## Current architecture (Phase 0–5)
 
 Two separate planes are used:
 
@@ -34,8 +33,9 @@ Caddy 2 (TLS, reverse proxy, SSE without buffering, SPA route auth gate)
    ├── FastAPI (control plane, auth, REST, SSE)
    ├── PostgreSQL 16 (source of truth, event log, audit, partitions)
    ├── Redis 7 + ARQ (worker queue and heartbeat)
-   ├── S3-compatible object store (SeaweedFS mini in compose; artifacts)
-   └── OpenBao (LLM API key references, KV v2)
+   ├── S3-compatible object store (SeaweedFS mini in compose; artifacts/reports)
+   ├── OpenBao (LLM API key references, KV v2)
+   └── Observability: OTel Collector → Prometheus/Grafana/Loki (control network)
           │
           ▼
    Worker / Agent Runtime (Python 3.12)
@@ -71,6 +71,11 @@ Implemented capabilities:
   traversal, snapshots/diffs, persisted kill-chain events, critical-stage
   approval gates, an adaptive kill-chain board, and a catalog-wide ATT&CK
   coverage matrix.
+- Phase 5 reports (Markdown/PDF/JSON) with shared redaction, SHA-256 artifact
+  storage, audited downloads, and `report.ready` SSE; hash-verified audit
+  archive exports; OpenTelemetry tracing plus authenticated Prometheus metrics,
+  Grafana dashboards, and Loki log aggregation; backup/restore scripts for
+  PostgreSQL, the object store, and OpenBao.
 - Statistics/coverage endpoints, append-only partitioned logs, hash-chained
   audit records, and SSE replay/resync with ACLs.
 - SPA pages for login, dashboard, engagements/scope/objectives/stats/logs,
@@ -80,14 +85,12 @@ Implemented capabilities:
 - Hardened single-node Podman/podman-compose stack with Caddy TLS and
   least-privilege database roles.
 
-## Target v1 architecture (remaining planned)
+## Post-v1 architecture
 
-The following components are part of the fixed v1 target but are **not
-implemented yet**:
-
-- Phase 5: reports (Markdown/PDF/JSON), Recharts dashboards, observability
-  exporters/dashboards (Prometheus/Grafana/Loki), backup/restore hardening,
-  audit archive export.
+The fixed v1 target is implemented through Phase 5. Remaining work is post-v1
+and requires new design/ADR approval: worker capacity and partition
+improvements, detection export to SIEM formats, and collaborative graph/Kill
+Chain editing.
 
 Execution-plane boundary (Phase 2–3 current; traffic capture adapters are
 deployment-side per [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md)):
@@ -109,7 +112,8 @@ secrets. Phase 2 integration notes are recorded in
 [ADR 0002](../adr/0002-phase-2-execution-plane-deviations.md) and Phase 3
 notes in [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md);
 Phase 4 notes are in
-[ADR 0004](../adr/0004-phase-4-graph-killchain-deviations.md).
+[ADR 0004](../adr/0004-phase-4-graph-killchain-deviations.md); Phase 5 notes are
+in [ADR 0005](../adr/0005-phase-5-report-hardening-deviations.md).
 
 ## Fixed technology stack
 

@@ -1,6 +1,6 @@
 # Authorized Use & Safety Boundaries
 
-> **Status:** Current · **Audience:** Client · **Phase:** 0–4 · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Client · **Phase:** 0–5 · **Last verified:** 2026-12-21
 
 SEKIRA is intended **only** for authorized adversary simulation and lab/red-team
 engagements with explicit permission and a signed Rules of Engagement (RoE).
@@ -20,7 +20,7 @@ engagements with explicit permission and a signed Rules of Engagement (RoE).
 - Using SEKIRA as malware, a public attack service, or an exploit framework.
 - Acting outside the engagement allow/deny scope rules.
 
-## Current safety boundaries (Phase 0–4)
+## Current safety boundaries (Phase 0–5)
 
 - **Default deny:** execution targets must match an allow rule and not match a
   deny rule; metadata/link-local/loopback and control-plane targets are always

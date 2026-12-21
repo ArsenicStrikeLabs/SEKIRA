@@ -12,7 +12,9 @@ from typing import Any
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sekira.models import AuditLog
+from sekira.artifacts import ObjectStore, create_artifact
+from sekira.errors import AppError
+from sekira.models import Artifact, AuditLog
 from sekira.redaction import redact_data
 
 AUDIT_LOCK_KEY = 72240101
@@ -26,6 +28,16 @@ class AuditVerification:
     rows_checked: int
     first_invalid_id: int | None = None
     reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AuditArchive:
+    """Hash-verified engagement audit archive stored as an artifact."""
+
+    artifact: Artifact
+    verification: AuditVerification
+    rows_exported: int
+    exported_at: datetime
 
 
 def _audit_hash(
@@ -249,6 +261,91 @@ async def verify_audit_chain(
             reason="audit chain head mismatch",
         )
     return AuditVerification(valid=True, rows_checked=checked)
+
+
+async def export_audit_archive(
+    db: AsyncSession,
+    *,
+    engagement_id: uuid.UUID,
+    store: ObjectStore,
+    created_by: uuid.UUID | None = None,
+    max_bytes: int = 5_242_880,
+) -> AuditArchive:
+    """Export engagement audit rows as verified JSONL artifact bytes.
+
+    The same advisory lock used by appends keeps the verified snapshot stable
+    while it is serialized. The archive contains the engagement projection of
+    the global hash chain with each row's stored ``prev_hash``/``hash`` so an
+    operator can independently recompute links. Verification covers the global
+    chain, and the export is fail-closed when the chain is invalid.
+    """
+
+    # Serialize against audit appends for a consistent verified snapshot.
+    await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": AUDIT_LOCK_KEY})
+    verification = await verify_audit_chain(db)
+    if not verification.valid:
+        raise AppError(
+            "audit_chain_invalid",
+            "audit chain verification failed; archive export aborted",
+            status_code=409,
+            details={
+                "rows_checked": verification.rows_checked,
+                "first_invalid_id": verification.first_invalid_id,
+                "reason": verification.reason,
+            },
+        )
+    rows = list(
+        (
+            await db.execute(
+                select(AuditLog)
+                .where(AuditLog.engagement_id == engagement_id)
+                .order_by(AuditLog.id.asc())
+            )
+        ).scalars()
+    )
+    lines = [
+        json.dumps(
+            {
+                "id": row.id,
+                "engagement_id": str(row.engagement_id) if row.engagement_id else None,
+                "actor_type": row.actor_type,
+                "actor_id": row.actor_id,
+                "action": row.action,
+                "subject_type": row.subject_type,
+                "subject_id": row.subject_id,
+                "attrs": row.attrs or {},
+                "ip": row.ip,
+                "created_at": (
+                    row.created_at.replace(tzinfo=UTC)
+                    if row.created_at.tzinfo is None
+                    else row.created_at.astimezone(UTC)
+                ).isoformat(),
+                "prev_hash": row.prev_hash,
+                "hash": row.hash,
+            },
+            sort_keys=True,
+            allow_nan=False,
+        )
+        for row in rows
+    ]
+    data = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
+    exported_at = datetime.now(UTC)
+    artifact = await create_artifact(
+        db,
+        engagement_id=engagement_id,
+        filename=f"sekira-audit-{engagement_id}-{exported_at:%Y%m%dT%H%M%SZ}.jsonl",
+        content_type="application/x-ndjson",
+        data=data,
+        store=store,
+        created_by=created_by,
+        max_bytes=max_bytes,
+    )
+    return AuditArchive(
+        artifact=artifact,
+        verification=verification,
+        rows_exported=len(rows),
+        exported_at=exported_at,
+    )
 
 
 async def list_audit_logs(

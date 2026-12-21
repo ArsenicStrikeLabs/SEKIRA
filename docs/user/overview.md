@@ -1,6 +1,6 @@
 # SEKIRA Overview
 
-> **Status:** Current · **Audience:** Client · **Phase:** 0–4 · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Client · **Phase:** 0–5 · **Last verified:** 2026-12-21
 
 SEKIRA (**Synthetic Entity for Kill-chain Reasoning & Attack**) is a self-hosted,
 model-agnostic control plane for **authorized** adversary simulation. You give it
@@ -17,17 +17,17 @@ then executes forward within an engagement scope with ATT&CK-mapped actions.
 
 **Phase 0 — Foundations**, **Phase 1 — Engagement, Objective & LLM**,
 **Phase 2 — Sandbox, Shell, MCP & C2**, **Phase 3 — Chat, Skill, Playbook &
-Traffic**, and **Phase 4 — Graph, Kill Chain & ATT&CK** are implemented. Phase
-5 (reports and hardening) is **planned and not available yet**. See
+Traffic**, **Phase 4 — Graph, Kill Chain & ATT&CK**, and **Phase 5 — Report &
+Hardening** are implemented. See
 [`features.md`](features.md) for what is available today and
 [`../dev/architecture/roadmap.md`](../dev/architecture/roadmap.md) for the full
 roadmap.
 
-Phase 4 adds an attack graph with attack paths, snapshots, and diffs; an
-adaptive kill-chain board backed by persisted transition events; a full ATT&CK
-coverage matrix; and graph-aware agent tools. High-impact actions and critical
-kill-chain transitions require a matching single-use operator approval and
-remain blocked otherwise.
+Phase 5 adds redacted Markdown/PDF/JSON engagement reports, hash-verified audit
+archive exports, Prometheus/Grafana/Loki observability with OpenTelemetry
+tracing, and PostgreSQL/object-store/OpenBao backup and restore scripts.
+High-impact actions and critical kill-chain transitions require a matching
+single-use operator approval and remain blocked otherwise.
 
 ## What SEKIRA is — and is not
 
