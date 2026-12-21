@@ -20,7 +20,10 @@ from sekira.approvals import load_approval
 from sekira.audit import write_audit_log
 from sekira.auth import AuthContext
 from sekira.config import Settings
-from sekira.engagement_gates import engagement_for_activity
+from sekira.engagement_gates import (
+    engagement_for_activity,
+    ensure_engagement_ready_for_execution,
+)
 from sekira.errors import AppError
 from sekira.models import Objective, PlaybookRun
 from sekira.playbooks import (
@@ -113,6 +116,7 @@ async def post_playbook_run(
 ) -> PlaybookRunOut:
     await require_engagement_write(db, engagement_id, context)
     engagement = await engagement_for_activity(db, engagement_id)
+    await ensure_engagement_ready_for_execution(db, engagement)
     playbook = await load_playbook_by_slug(db, slug)
     objective_id = payload.objective_id if payload is not None else None
     if objective_id is not None:

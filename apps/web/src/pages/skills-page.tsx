@@ -38,15 +38,15 @@ export function SkillsPage() {
 
   const canManage = user.roles.includes("admin") || user.roles.includes("operator");
   const skills = useQuery({ queryKey: ["skills"], queryFn: listSkills });
-  const versions = useQuery({
-    queryKey: ["skills", selectedId, "versions"],
-    queryFn: () => listSkillVersions(selectedId ?? ""),
-    enabled: Boolean(selectedId),
-  });
-
   const skillList = skills.data ?? [];
   const selected: Skill | undefined =
     skillList.find((item) => item.id === selectedId) ?? skillList[0];
+  const activeSkillId = selected?.id ?? null;
+  const versions = useQuery({
+    queryKey: ["skills", activeSkillId, "versions"],
+    queryFn: () => listSkillVersions(activeSkillId ?? ""),
+    enabled: Boolean(activeSkillId),
+  });
 
   const createMutation = useMutation({
     mutationFn: () =>

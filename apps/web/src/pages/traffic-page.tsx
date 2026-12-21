@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { Download, Globe, Upload } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
@@ -13,11 +13,13 @@ import {
   artifactDownloadPath,
   errorMessage,
   getEngagement,
+  getTrafficRecord,
   listArtifacts,
   listTraffic,
   uploadArtifact,
 } from "@/lib/api";
 import { meQueryOptions } from "@/lib/queries";
+import { useEventStream } from "@/lib/use-event-stream";
 
 const selectClass =
   "flex h-10 w-full rounded-md border border-input bg-background/60 px-3 py-2 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -35,7 +37,9 @@ export function TrafficPage() {
   const { engagementId } = useParams({ from: "/engagements/$engagementId/traffic" });
   const { data: user } = useSuspenseQuery(meQueryOptions);
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [notice, setNotice] = useState<string | null>(null);
+  const [selectedTrafficId, setSelectedTrafficId] = useState<number | null>(null);
   const [hostFilter, setHostFilter] = useState("");
   const [methodFilter, setMethodFilter] = useState("");
   const [kindFilter, setKindFilter] = useState("");
@@ -67,6 +71,23 @@ export function TrafficPage() {
     queryKey: ["engagement", engagementId, "artifacts"],
     queryFn: () => listArtifacts(engagementId),
   });
+  const trafficDetail = useQuery({
+    queryKey: ["engagement", engagementId, "traffic-record", selectedTrafficId],
+    queryFn: () => getTrafficRecord(selectedTrafficId ?? 0),
+    enabled: Boolean(selectedTrafficId),
+  });
+  const refreshStream = () => {
+    void queryClient.invalidateQueries({ queryKey: ["engagement", engagementId] });
+  };
+  const streamStatus = useEventStream(
+    `/api/v1/engagements/${engagementId}/stream?types=traffic.record`,
+    {
+      onUnauthorized: () => {
+        void navigate({ to: "/login", replace: true });
+      },
+      events: { "traffic.record": refreshStream },
+    },
+  );
 
   const canWrite =
     engagement.data !== undefined &&
@@ -97,6 +118,7 @@ export function TrafficPage() {
 
   const trafficList = traffic.data ?? [];
   const artifactList = artifacts.data ?? [];
+  const detail = trafficDetail.data;
 
   return (
     <AppShell user={user}>
@@ -113,6 +135,7 @@ export function TrafficPage() {
               {engagement.data?.name ?? "Engagement"} · append-only redacted traffic metadata
               and SHA-256 verified evidence artifacts.
             </p>
+            <p className="text-xs text-muted-foreground">Live stream: {streamStatus}</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button asChild size="sm" variant="outline">
@@ -180,6 +203,59 @@ export function TrafficPage() {
                 ))}
               </select>
             </div>
+            {detail ? (
+              <div className="space-y-2 rounded-md border border-border bg-background/60 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-mono text-xs">
+                    #{detail.id} {detail.method ?? "—"} {detail.host ?? "—"}
+                    {detail.path ?? ""}
+                  </p>
+                  <Badge variant="outline">{detail.kind}</Badge>
+                </div>
+                <div className="grid gap-2 text-[11px] text-muted-foreground sm:grid-cols-2">
+                  <p>started: {new Date(detail.started_at).toLocaleString()}</p>
+                  <p>
+                    size: {detail.request_size}B req / {detail.response_size}B resp ·{" "}
+                    {detail.duration_ms}ms
+                  </p>
+                  <p>run: {detail.run_id ?? "—"}</p>
+                  <p>finding: {detail.finding_id ?? "—"}</p>
+                  <p>c2 session: {detail.c2_session_id ?? "—"}</p>
+                  <p>tool call: {detail.tool_call_id ?? "—"}</p>
+                  <p>request artifact: {detail.req_artifact_id ?? "—"}</p>
+                  <p>response artifact: {detail.resp_artifact_id ?? "—"}</p>
+                  <p>pcap artifact: {detail.pcap_artifact_id ?? "—"}</p>
+                </div>
+                <div className="grid gap-2 lg:grid-cols-2">
+                  <div>
+                    <p className="text-[11px] font-medium uppercase text-muted-foreground">
+                      Request headers
+                    </p>
+                    <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap text-[11px] text-muted-foreground">
+                      {JSON.stringify(detail.request_headers, null, 2)}
+                    </pre>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-medium uppercase text-muted-foreground">
+                      Response headers
+                    </p>
+                    <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap text-[11px] text-muted-foreground">
+                      {JSON.stringify(detail.response_headers, null, 2)}
+                    </pre>
+                  </div>
+                </div>
+                {typeof detail.metadata.request_preview === "string" ? (
+                  <pre className="whitespace-pre-wrap text-xs text-muted-foreground">
+                    request preview: {detail.metadata.request_preview}
+                  </pre>
+                ) : null}
+                {typeof detail.metadata.response_preview === "string" ? (
+                  <pre className="whitespace-pre-wrap text-xs text-muted-foreground">
+                    response preview: {detail.metadata.response_preview}
+                  </pre>
+                ) : null}
+              </div>
+            ) : null}
             <ul className="space-y-2">
               {trafficList.map((record) => (
                 <li
@@ -201,7 +277,18 @@ export function TrafficPage() {
                   <p className="mt-1 text-[11px] text-muted-foreground">
                     {new Date(record.started_at).toLocaleString()} · {record.request_size}B req /{" "}
                     {record.response_size}B resp · {record.duration_ms}ms
+                    {record.run_id ? ` · run ${record.run_id.slice(0, 8)}` : ""}
+                    {record.finding_id ? ` · finding ${record.finding_id.slice(0, 8)}` : ""}
+                    {record.c2_session_id ? ` · c2 ${record.c2_session_id.slice(0, 8)}` : ""}
                   </p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="mt-2"
+                    onClick={() => setSelectedTrafficId(record.id)}
+                  >
+                    Details
+                  </Button>
                   {typeof record.metadata.request_preview === "string" ? (
                     <pre className="mt-1 whitespace-pre-wrap text-xs text-muted-foreground">
                       {record.metadata.request_preview}

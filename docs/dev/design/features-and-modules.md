@@ -195,8 +195,10 @@ steps:
   level, and status.
 - Scope: engagement, finding, and access session (finding/access-session links
   are forward references until later phases).
-- Intake: objective page/API is current (Phase 1); agent chat, terminal, and C2
-  session intake are planned (Phase 2–3).
+- Intake: the objective page/API and C2 session intake are current (Phases
+  1–2); terminal objective intake is deferred, and natural-language objective
+  intake from chat is not implemented (see
+  [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md)).
 - The agent performs backward planning from the objective, creates a task graph,
   then executes forward adaptively.
 - Status: `draft`, `active`, `achieved`, `partially_achieved`, `not_achieved`,
@@ -237,8 +239,9 @@ steps:
   path, status, size, timing, redacted headers, and bounded redacted previews.
 - `traffic_records` is monthly range-partitioned and append-only (triggers
   reject UPDATE/DELETE/TRUNCATE) with 90-day partition retention maintenance.
-- The SPA viewer displays records with host/method/kind filters, previews, and
-  correlations to `run_id`, `finding_id`, `c2_session_id`, and artifacts.
+- The SPA viewer displays records with host/method/kind filters, request and
+  response previews, headers, and correlations to `run_id`, `finding_id`,
+  `c2_session_id`, and request/response/PCAP artifacts (via `GET /traffic/{id}`).
 - Live traffic is sent over SSE `traffic.record`.
 - `Authorization`, `Cookie`, tokens, and secret patterns are redacted before
   storage and display.

@@ -667,7 +667,9 @@ class AgentMessage(Base):
     )
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    tool_call_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    tool_call_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tool_calls.id", ondelete="SET NULL"), nullable=True
+    )
     token_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
@@ -1042,7 +1044,9 @@ class AgentChatMessage(Base):
     )
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    tool_call_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    tool_call_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tool_calls.id", ondelete="SET NULL"), nullable=True
+    )
     token_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
@@ -1118,6 +1122,13 @@ class Approval(Base):
         CheckConstraint("length(btrim(action)) > 0", name="ck_approvals_action"),
         Index("ix_approvals_engagement_status", "engagement_id", "status"),
         Index("ix_approvals_fingerprint", "engagement_id", "fingerprint", "status"),
+        Index(
+            "uq_approvals_pending_fingerprint",
+            "engagement_id",
+            "fingerprint",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
+        ),
         Index("ix_approvals_subject", "subject_type", "subject_id"),
     )
 
@@ -1246,6 +1257,9 @@ class PlaybookRun(Base):
     outputs: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
+    definition: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -1270,6 +1284,7 @@ class PlaybookRun(Base):
         ),
         CheckConstraint("jsonb_typeof(inputs) = 'object'", name="ck_playbook_runs_inputs"),
         CheckConstraint("jsonb_typeof(outputs) = 'object'", name="ck_playbook_runs_outputs"),
+        CheckConstraint("jsonb_typeof(definition) = 'object'", name="ck_playbook_runs_definition"),
         Index("ix_playbook_runs_engagement_status", "engagement_id", "status"),
         Index("ix_playbook_runs_playbook_id", "playbook_id"),
     )
@@ -1461,9 +1476,15 @@ class TrafficRecord(Base):
     response_headers: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
-    req_artifact_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
-    resp_artifact_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
-    pcap_artifact_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    req_artifact_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="SET NULL"), nullable=True
+    )
+    resp_artifact_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="SET NULL"), nullable=True
+    )
+    pcap_artifact_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="SET NULL"), nullable=True
+    )
     record_metadata: Mapped[dict[str, Any]] = mapped_column(
         "metadata", JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )

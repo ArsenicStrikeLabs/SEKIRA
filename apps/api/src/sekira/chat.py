@@ -12,16 +12,14 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any
 
 from sekira_core.events import EventType
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sekira.config import Settings
 from sekira.errors import AppError
 from sekira.events.service import publish_event
-from sekira.models import AgentChatMessage, AgentThread
+from sekira.models import AgentChatMessage, AgentThread, ToolCall
 from sekira.redaction import redact_text
 from sekira.validation import ensure_no_nul
 
@@ -31,7 +29,7 @@ CHAT_ROLES: frozenset[str] = frozenset({"system", "user", "assistant", "tool"})
 
 
 def _clean_title(value: str) -> str:
-    normalized = ensure_no_nul(value, "title").strip()
+    normalized = redact_text(ensure_no_nul(value, "title")).strip()
     if not normalized or len(normalized) > MAX_TITLE_LENGTH:
         raise AppError(
             "validation_error",
@@ -131,6 +129,25 @@ async def append_message(
     """
 
     normalized_role = validate_chat_role(role)
+    if normalized_role == "tool" and tool_call_id is None:
+        raise AppError("validation_error", "tool messages require tool_call_id", status_code=422)
+    if tool_call_id is not None:
+        if normalized_role != "tool":
+            raise AppError(
+                "validation_error",
+                "tool_call_id is only allowed for tool messages",
+                status_code=422,
+            )
+        exists = (
+            await db.execute(
+                select(ToolCall.id).where(
+                    ToolCall.id == tool_call_id,
+                    ToolCall.engagement_id == thread.engagement_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if exists is None:
+            raise AppError("not_found", "tool call not found in this engagement", status_code=404)
     normalized_content = redact_text(_clean_content(content))
     now = datetime.now(UTC)
     message = AgentChatMessage(
@@ -159,9 +176,17 @@ async def append_message(
 
 
 async def list_messages(
-    db: AsyncSession, *, thread_id: uuid.UUID, limit: int | None = None
+    db: AsyncSession,
+    *,
+    thread_id: uuid.UUID,
+    limit: int | None = None,
+    before_id: int | None = None,
 ) -> list[AgentChatMessage]:
+    """Return thread messages; with ``limit``/``before_id`` return the newest page."""
+
     query = select(AgentChatMessage).where(AgentChatMessage.thread_id == thread_id)
+    if before_id is not None:
+        query = query.where(AgentChatMessage.id < before_id)
     if limit is not None:
         # Newest N messages, returned oldest-first for prompt reconstruction.
         rows = await db.execute(query.order_by(AgentChatMessage.id.desc()).limit(limit))
@@ -170,40 +195,11 @@ async def list_messages(
     return list(rows.scalars())
 
 
-async def count_messages(db: AsyncSession, thread_id: uuid.UUID) -> int:
-    return int(
-        (
-            await db.execute(
-                select(func.count(AgentChatMessage.id)).where(
-                    AgentChatMessage.thread_id == thread_id
-                )
-            )
-        ).scalar_one()
-    )
-
-
-async def build_history(
-    db: AsyncSession, *, thread: AgentThread, settings: Settings
-) -> list[dict[str, Any]]:
-    """Return a bounded, role/content history for a chat completion prompt."""
-
-    messages = await list_messages(
-        db, thread_id=thread.id, limit=settings.chat_max_history_messages
-    )
-    return [
-        {"role": message.role, "content": message.content}
-        for message in messages
-        if message.role in {"system", "user", "assistant"}
-    ]
-
-
 __all__ = [
     "CHAT_ROLES",
     "MAX_MESSAGE_LENGTH",
     "MAX_TITLE_LENGTH",
     "append_message",
-    "build_history",
-    "count_messages",
     "create_thread",
     "delete_thread",
     "list_messages",

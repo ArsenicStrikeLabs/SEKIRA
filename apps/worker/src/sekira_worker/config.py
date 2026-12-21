@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sekira.config import looks_like_placeholder
 
 
 def _split_csv(value: str) -> tuple[str, ...]:
@@ -86,6 +87,7 @@ class WorkerConfig(BaseSettings):
     objectstore_region: str = "us-east-1"
     artifact_max_bytes: int = 524_288
     approval_ttl_seconds: int = 3600
+    traffic_retention_days: int = 90
     traffic_partition_months_ahead: int = 12
     traffic_max_preview_chars: int = 2048
     playbook_max_steps: int = 50
@@ -127,6 +129,13 @@ class WorkerConfig(BaseSettings):
         "agent_default_max_tool_calls",
         "agent_default_max_duration_seconds",
         "agent_max_observation_chars",
+        "artifact_max_bytes",
+        "approval_ttl_seconds",
+        "traffic_retention_days",
+        "traffic_partition_months_ahead",
+        "traffic_max_preview_chars",
+        "playbook_max_steps",
+        "chat_max_history_messages",
     )
     @classmethod
     def _positive(cls, value: int | float) -> int | float:
@@ -142,6 +151,18 @@ class WorkerConfig(BaseSettings):
             raise ValueError("SEKIRA_SANDBOX_BACKEND=simulated is not allowed in production")
         if self.env == "production" and self.artifact_store_backend == "memory":
             raise ValueError("SEKIRA_ARTIFACT_STORE_BACKEND=memory is not allowed in production")
+        if self.env == "production" and self.artifact_store_backend == "s3":
+            for field_name in (
+                "objectstore_access_key",
+                "objectstore_secret_key",
+                "objectstore_bucket",
+            ):
+                value = str(getattr(self, field_name)).strip()
+                if not value or looks_like_placeholder(value):
+                    raise ValueError(
+                        f"SEKIRA_{field_name.upper()} must be set to a non-placeholder value "
+                        "in production"
+                    )
         return self
 
 

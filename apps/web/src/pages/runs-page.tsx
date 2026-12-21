@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { Activity, BookOpen, Play, Square } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 
@@ -20,6 +20,7 @@ import {
   runPlaybook,
 } from "@/lib/api";
 import { meQueryOptions } from "@/lib/queries";
+import { useEventStream } from "@/lib/use-event-stream";
 
 const selectClass =
   "flex h-10 w-full rounded-md border border-input bg-background/60 px-3 py-2 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -28,6 +29,7 @@ export function RunsPage() {
   const { engagementId } = useParams({ from: "/engagements/$engagementId/runs" });
   const { data: user } = useSuspenseQuery(meQueryOptions);
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [notice, setNotice] = useState<string | null>(null);
   const [selectedSlug, setSelectedSlug] = useState("");
   const [inputsText, setInputsText] = useState("{}");
@@ -53,34 +55,23 @@ export function RunsPage() {
     }
   }, [playbookList, selectedSlug]);
 
-  useEffect(() => {
-    const source = new EventSource(
-      `/api/v1/engagements/${engagementId}/stream?types=run.started,run.finished,playbook.run.updated,playbook.step.updated`,
-      { withCredentials: true },
-    );
-    const refresh = () => {
-      void queryClient.invalidateQueries({ queryKey: ["engagement", engagementId] });
-    };
-    for (const type of [
-      "run.started",
-      "run.finished",
-      "playbook.run.updated",
-      "playbook.step.updated",
-    ]) {
-      source.addEventListener(type, refresh);
-    }
-    return () => {
-      for (const type of [
-        "run.started",
-        "run.finished",
-        "playbook.run.updated",
-        "playbook.step.updated",
-      ]) {
-        source.removeEventListener(type, refresh);
-      }
-      source.close();
-    };
-  }, [engagementId, queryClient]);
+  const refreshStream = () => {
+    void queryClient.invalidateQueries({ queryKey: ["engagement", engagementId] });
+  };
+  const streamStatus = useEventStream(
+    `/api/v1/engagements/${engagementId}/stream?types=run.started,run.finished,playbook.run.updated,playbook.step.updated`,
+    {
+      onUnauthorized: () => {
+        void navigate({ to: "/login", replace: true });
+      },
+      events: {
+        "run.started": refreshStream,
+        "run.finished": refreshStream,
+        "playbook.run.updated": refreshStream,
+        "playbook.step.updated": refreshStream,
+      },
+    },
+  );
 
   const canWrite =
     engagement.data !== undefined &&
@@ -151,6 +142,7 @@ export function RunsPage() {
               {engagement.data?.name ?? "Engagement"} · agent runs and playbook executions with
               step-level status and approval gates.
             </p>
+            <p className="text-xs text-muted-foreground">Live stream: {streamStatus}</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button asChild size="sm" variant="outline">

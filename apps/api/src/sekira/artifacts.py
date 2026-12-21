@@ -17,6 +17,7 @@ import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Protocol
+from urllib.parse import quote
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,7 +30,7 @@ from sekira.validation import ensure_json_safe, ensure_no_nul
 _CONTENT_TYPE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,63}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,127}$"
 )
-_FILENAME_ALLOWED = re.compile(r"^[^/\\\x00-\x1f\x7f]+$")
+_FILENAME_ALLOWED = re.compile(r'^[^/\\\x00-\x1f\x7f";]+$')
 
 
 class ObjectStoreError(RuntimeError):
@@ -190,6 +191,15 @@ def _validate_content_type(value: str | None) -> str:
     return normalized
 
 
+def content_disposition_header(filename: str) -> str:
+    """Build an injection-safe RFC 5987 Content-Disposition attachment header."""
+
+    fallback = filename.encode("ascii", "ignore").decode("ascii")
+    fallback = re.sub(r"[^A-Za-z0-9._-]+", "_", fallback).strip("._") or "artifact"
+    encoded = quote(filename, safe="")
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
+
+
 def decode_artifact_content(content_base64: str, *, max_bytes: int) -> bytes:
     """Decode bounded base64 upload content and reject malformed input."""
 
@@ -297,11 +307,19 @@ async def download_artifact(artifact: Artifact, *, store: ObjectStore) -> bytes:
     return data
 
 
-async def list_artifacts(db: AsyncSession, engagement_id: uuid.UUID) -> list[Artifact]:
+async def list_artifacts(
+    db: AsyncSession,
+    engagement_id: uuid.UUID,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+) -> list[Artifact]:
     rows = await db.execute(
         select(Artifact)
         .where(Artifact.engagement_id == engagement_id)
-        .order_by(Artifact.created_at.desc())
+        .order_by(Artifact.created_at.desc(), Artifact.id.desc())
+        .limit(max(1, min(limit, 500)))
+        .offset(max(0, offset))
     )
     return list(rows.scalars())
 
@@ -334,6 +352,7 @@ __all__ = [
     "S3ObjectStore",
     "artifact_summary",
     "build_object_store",
+    "content_disposition_header",
     "create_artifact",
     "decode_artifact_content",
     "download_artifact",

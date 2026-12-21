@@ -27,6 +27,7 @@ from sekira.agent.prompts import (
 from sekira.agent.tools import TOOLS, ToolContext, validate_tool_arguments
 from sekira.artifacts import build_object_store
 from sekira.audit import write_audit_log
+from sekira.chat import append_message
 from sekira.config import Settings
 from sekira.db import Database
 from sekira.errors import AppError
@@ -41,7 +42,14 @@ from sekira.llm_runtime import (
     complete_with_fallback,
 )
 from sekira.logs import write_log
-from sekira.models import AgentMessage, AgentRun, Engagement, Objective, ToolCall
+from sekira.models import (
+    AgentMessage,
+    AgentRun,
+    AgentThread,
+    Engagement,
+    Objective,
+    ToolCall,
+)
 from sekira.redaction import redact_text
 from sekira.sandbox import build_sandbox_runtime
 from sekira.scope import (
@@ -437,6 +445,29 @@ def _safe_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, default=str, allow_nan=False)
 
 
+async def _mirror_chat_message(
+    session: AsyncSession,
+    chat_thread: AgentThread | None,
+    *,
+    role: str,
+    content: str,
+    token_count: int = 0,
+    tool_call_id: uuid.UUID | None = None,
+) -> None:
+    """Mirror an agent transcript entry into the linked chat thread."""
+
+    if chat_thread is None or not content.strip():
+        return
+    await append_message(
+        session,
+        thread=chat_thread,
+        role=role,
+        content=content[:16_000],
+        token_count=token_count,
+        tool_call_id=tool_call_id,
+    )
+
+
 async def execute_agent_run(
     database: Database,
     *,
@@ -495,6 +526,7 @@ async def execute_agent_run(
             await session.commit()
             return
 
+        chat_thread = await session.get(AgentThread, run.thread_id) if run.thread_id else None
         defaults = default_run_budget(settings)
         budget = RunBudget.from_mapping(run.budget, defaults=defaults)
         run.budget = budget.to_dict()
@@ -627,13 +659,21 @@ async def execute_agent_run(
             except (ValueError, ValidationError) as exc:
                 raise RunFailed(f"planner returned an invalid plan: {exc}") from exc
 
+            plan_content = plan.model_dump_json()
             session.add(
                 AgentMessage(
                     run_id=run.id,
                     role="assistant",
-                    content=plan.model_dump_json(),
+                    content=plan_content,
                     token_count=plan_completion.response_tokens,
                 )
+            )
+            await _mirror_chat_message(
+                session,
+                chat_thread,
+                role="assistant",
+                content=plan_content,
+                token_count=plan_completion.response_tokens,
             )
             await write_log(
                 session,
@@ -705,6 +745,13 @@ async def execute_agent_run(
                         content=safe_content[:16_000],
                         token_count=completion.response_tokens,
                     )
+                )
+                await _mirror_chat_message(
+                    session,
+                    chat_thread,
+                    role="assistant",
+                    content=safe_content[:16_000],
+                    token_count=completion.response_tokens,
                 )
                 _sync_usage(run, guard)
                 await session.commit()
@@ -864,14 +911,22 @@ async def execute_agent_run(
                     status=status,
                     result_summary=result_json,
                 )
+                tool_content = redact_text(result_json)[:16_000]
                 session.add(
                     AgentMessage(
                         run_id=run.id,
                         role="tool",
-                        content=redact_text(result_json)[:16_000],
+                        content=tool_content,
                         tool_call_id=call.id,
                         token_count=0,
                     )
+                )
+                await _mirror_chat_message(
+                    session,
+                    chat_thread,
+                    role="tool",
+                    content=tool_content,
+                    tool_call_id=call.id,
                 )
                 guard.record_tool_call()
                 observation_body = redact_text(result_json)[: settings.agent_max_observation_chars]

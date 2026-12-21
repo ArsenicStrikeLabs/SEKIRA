@@ -58,7 +58,7 @@ The heartbeat is a comment every 15 seconds: `: ping\n\n`.
 
 All event names below are defined in the shared `EventType` vocabulary and have
 Pydantic payload schemas. The **Emitted now** column shows which events the
-current Phase 0–2 code actually publishes; the others are reserved for the
+current Phase 0–3 code actually publishes; the others are reserved for the
 phase that introduces their feature.
 
 | Event | Summary data | Emitted now |
@@ -241,10 +241,10 @@ membership role.
 - `GET /skills/{id}/versions`
 - `POST /skills/{id}/versions` (operator/admin)
 - `GET /engagements/{id}/threads`
-- `POST /engagements/{id}/threads`
+- `POST /engagements/{id}/threads` (title redacted)
 - `DELETE /threads/{id}`
-- `GET /threads/{id}/messages`
-- `POST /threads/{id}/messages`
+- `GET /threads/{id}/messages?limit=&before_id=` (bounded newest page)
+- `POST /threads/{id}/messages` (user messages only)
 - `GET /engagements/{id}/approvals?status=`
 - `GET /approvals/{id}`
 - `POST /approvals/{id}/decide` (decision `approved`/`denied`; denial requires a reason)
@@ -255,15 +255,16 @@ membership role.
 - `GET /playbook-runs/{id}`
 - `POST /playbook-runs/{id}/resume`
 - `POST /playbook-runs/{id}/cancel`
-- `GET /engagements/{id}/findings?severity=&status=&objective_id=&company_id=&target_asset_id=`
+- `GET /engagements/{id}/findings?severity=&status=&objective_id=&company_id=&target_asset_id=&limit=&offset=`
 - `POST /engagements/{id}/findings`
 - `GET /findings/{id}`
 - `PATCH /findings/{id}`
+- `DELETE /findings/{id}`
 - `GET /engagements/{id}/traffic?run_id=&host=&method=&kind=&c2_session_id=&limit=`
 - `POST /engagements/{id}/traffic`
 - `GET /traffic/{id}`
-- `GET /engagements/{id}/artifacts`
-- `POST /engagements/{id}/artifacts` (bounded base64 upload)
+- `GET /engagements/{id}/artifacts?limit=&offset=`
+- `POST /engagements/{id}/artifacts` (bounded base64 upload; RFC 5987-safe download names)
 - `GET /artifacts/{id}`
 - `GET /artifacts/{id}/download` (RBAC-authorized, SHA-256 verified, audited)
 

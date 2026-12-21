@@ -21,12 +21,13 @@ from sekira_core.domain import (
 )
 from sekira_core.events import EventType
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sekira.errors import AppError
 from sekira.events.service import publish_event
 from sekira.models import Approval
-from sekira.redaction import redact_data
+from sekira.redaction import redact_data, redact_text
 from sekira.validation import ensure_json_safe, ensure_no_nul
 
 # Fingerprint inputs that describe the exact action being approved.
@@ -48,7 +49,7 @@ def approval_fingerprint(
             "subject_type": subject_type,
             "subject_id": subject_id,
             "action": action,
-            "target": target or "",
+            "target": redact_text(target) if target else "",
             "arguments": redact_data(arguments or {}),
         },
         sort_keys=True,
@@ -90,7 +91,7 @@ def _normalize_arguments(value: dict[str, Any] | None) -> dict[str, Any]:
 def normalize_target(value: str | None) -> str | None:
     if value is None:
         return None
-    normalized = ensure_no_nul(value, "target").strip()
+    normalized = redact_text(ensure_no_nul(value, "target")).strip()
     return normalized or None
 
 
@@ -163,8 +164,25 @@ async def create_approval(
         created_at=now,
         updated_at=now,
     )
-    db.add(approval)
-    await db.flush()
+    try:
+        async with db.begin_nested():
+            db.add(approval)
+            await db.flush()
+    except IntegrityError:
+        # A concurrent request won the unique partial index race; return the
+        # existing pending approval instead of failing or creating a duplicate.
+        existing = (
+            await db.execute(
+                select(Approval).where(
+                    Approval.engagement_id == engagement_id,
+                    Approval.fingerprint == fingerprint,
+                    Approval.status == ApprovalStatus.PENDING.value,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            return existing
+        raise
     await publish_event(
         db,
         EventType.APPROVAL_REQUESTED,
@@ -238,12 +256,28 @@ async def expire_stale_approvals(
             )
         ).scalars()
     )
-    for approval in rows:
-        approval.status = ApprovalStatus.EXPIRED.value
-        approval.updated_at = moment
     if rows:
+        from sekira.playbooks import fail_playbook_run_for_approval
+
+        expired_count = 0
+        for approval in rows:
+            if approval.status != ApprovalStatus.PENDING.value:
+                continue
+            approval.status = ApprovalStatus.EXPIRED.value
+            approval.updated_at = moment
+            expired_count += 1
+            await publish_event(
+                db,
+                EventType.APPROVAL_DECIDED,
+                {"approval_id": str(approval.id), "status": approval.status},
+                engagement_id=engagement_id,
+            )
+            await fail_playbook_run_for_approval(
+                db, approval_id=approval.id, reason="approval expired"
+            )
         await db.flush()
-    return len(rows)
+        return expired_count
+    return 0
 
 
 def validate_decision_status(status: str) -> str:
@@ -274,9 +308,20 @@ async def decide_approval(
 
     normalized_decision = validate_decision_status(decision)
     now = datetime.now(UTC)
+    # Serialize concurrent decisions/consumption on the same approval row.
+    await db.refresh(approval, with_for_update=True)
     if approval.status == ApprovalStatus.PENDING.value and approval_is_expired(approval, now=now):
+        from sekira.playbooks import fail_playbook_run_for_approval
+
         approval.status = ApprovalStatus.EXPIRED.value
         approval.updated_at = now
+        await publish_event(
+            db,
+            EventType.APPROVAL_DECIDED,
+            {"approval_id": str(approval.id), "status": approval.status},
+            engagement_id=approval.engagement_id,
+        )
+        await fail_playbook_run_for_approval(db, approval_id=approval.id, reason="approval expired")
         await db.flush()
     if approval.status != ApprovalStatus.PENDING.value:
         raise AppError(
@@ -321,6 +366,9 @@ async def consume_approval(
     """Validate an approved, unexpired, single-use approval and consume it."""
 
     moment = now or datetime.now(UTC)
+    # Lock and refresh the row so two sessions cannot consume the same
+    # approval from stale in-memory state.
+    await db.refresh(approval, with_for_update=True)
     if approval.status != ApprovalStatus.APPROVED.value:
         raise AppError(
             "approval_required",
@@ -336,6 +384,12 @@ async def consume_approval(
     if approval.expires_at <= moment:
         approval.status = ApprovalStatus.EXPIRED.value
         approval.updated_at = moment
+        await publish_event(
+            db,
+            EventType.APPROVAL_DECIDED,
+            {"approval_id": str(approval.id), "status": approval.status},
+            engagement_id=approval.engagement_id,
+        )
         await db.flush()
         raise AppError(
             "approval_required",
@@ -355,6 +409,7 @@ async def consume_approval(
             "approval does not match this action",
             status_code=403,
         )
+    approval.status = ApprovalStatus.CONSUMED.value
     approval.consumed_at = moment
     approval.updated_at = moment
     await db.flush()

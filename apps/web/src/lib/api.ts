@@ -1043,15 +1043,28 @@ export async function createFinding(
     status?: string;
     cvss?: number;
     killchain_stage?: string;
+    attack_tactic?: string;
     attack_technique?: string;
+    category?: string;
+    cwe?: string;
+    owasp?: string;
     description?: string;
+    impact?: string;
+    remediation?: string;
+    reproduction_steps?: string;
     evidence?: Array<Record<string, unknown>>;
+    owner_id?: string;
+    false_positive_reason?: string;
   },
 ): Promise<Finding> {
   return apiFetch<Finding>(`/api/v1/engagements/${engagementId}/findings`, {
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+export async function deleteFinding(findingId: string): Promise<void> {
+  await apiFetch<void>(`/api/v1/findings/${findingId}`, { method: "DELETE" });
 }
 
 export async function updateFinding(

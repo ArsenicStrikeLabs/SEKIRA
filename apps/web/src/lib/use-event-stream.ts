@@ -8,6 +8,8 @@ export type StreamStatus = "connecting" | "live" | "reconnecting" | "unauthorize
 
 export interface EventStreamOptions {
   onUnauthorized?: () => void | Promise<void>;
+  /** Named SSE event handlers; the hook owns resync, 401, and cleanup. */
+  events?: Record<string, (event: MessageEvent<string>) => void>;
 }
 
 /**
@@ -19,6 +21,8 @@ export function useEventStream(path: string, options?: EventStreamOptions): Stre
   const queryClient = useQueryClient();
   const onUnauthorized = useRef(options?.onUnauthorized);
   onUnauthorized.current = options?.onUnauthorized;
+  const eventHandlers = useRef(options?.events);
+  eventHandlers.current = options?.events;
 
   useEffect(() => {
     let disposed = false;
@@ -64,9 +68,22 @@ export function useEventStream(path: string, options?: EventStreamOptions): Stre
       void queryClient.invalidateQueries();
     };
     source.addEventListener("resync", onResync);
+    const registered: Array<[string, EventListener]> = [];
+    for (const type of Object.keys(eventHandlers.current ?? {})) {
+      const listener: EventListener = (event) => {
+        if (!disposed) {
+          eventHandlers.current?.[type]?.(event as MessageEvent<string>);
+        }
+      };
+      registered.push([type, listener]);
+      source.addEventListener(type, listener);
+    }
     return () => {
       disposed = true;
       source.removeEventListener("resync", onResync);
+      for (const [type, listener] of registered) {
+        source.removeEventListener(type, listener);
+      }
       source.close();
     };
   }, [path, queryClient]);

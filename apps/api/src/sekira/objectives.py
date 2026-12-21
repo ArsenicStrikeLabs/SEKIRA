@@ -35,6 +35,7 @@ from sekira.llm_runtime import RunBudget
 from sekira.logs import write_log
 from sekira.models import (
     AgentRun,
+    AgentThread,
     C2Session,
     Company,
     Engagement,
@@ -390,6 +391,7 @@ async def create_run_for_objective(
     objective: Objective,
     settings: Settings,
     budget: dict[str, Any] | None = None,
+    thread_id: uuid.UUID | None = None,
 ) -> AgentRun:
     """Create a queued run after enforcing engagement and objective gates."""
 
@@ -401,6 +403,10 @@ async def create_run_for_objective(
         )
     if objective.status not in EXECUTABLE_OBJECTIVE_STATUSES:
         raise AppError("conflict", "objective is not executable", status_code=409)
+    if thread_id is not None:
+        thread = await db.get(AgentThread, thread_id)
+        if thread is None or thread.engagement_id != objective.engagement_id:
+            raise AppError("not_found", "chat thread not found in this engagement", status_code=404)
     engagement = await db.get(Engagement, objective.engagement_id)
     if engagement is None:
         raise AppError("not_found", "engagement not found", status_code=404)
@@ -429,6 +435,7 @@ async def create_run_for_objective(
         id=uuid.uuid4(),
         engagement_id=objective.engagement_id,
         objective_id=objective.id,
+        thread_id=thread_id,
         status=RunStatus.QUEUED.value,
         stage=objective.target_stage,
         budget=resolved_budget.to_dict(),
