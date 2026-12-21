@@ -15,6 +15,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 from sekira import __version__
 from sekira.agent.dispatcher import build_run_dispatcher
 from sekira.api.router import build_api_router
+from sekira.artifacts import build_object_store
 from sekira.body_limit import BodyLimitMiddleware
 from sekira.config import Settings, get_settings
 from sekira.db import create_database
@@ -79,6 +80,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.llm_gateway = LiteLLMGateway()
     app.state.sandbox_runtime = build_sandbox_runtime(settings)
+    app.state.object_store = build_object_store(settings)
     app.state.pty_registry = PtyRegistry()
     app.state.run_dispatcher = build_run_dispatcher(
         app_state=app.state, database=database, settings=settings
@@ -123,6 +125,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.secret_store = None
     app.state.llm_gateway = None
     app.state.sandbox_runtime = None
+    app.state.object_store = None
     app.state.pty_registry = None
     app.state.run_dispatcher = None
     app.state.rate_limiter = _RateLimiter(

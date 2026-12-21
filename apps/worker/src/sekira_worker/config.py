@@ -77,6 +77,19 @@ class WorkerConfig(BaseSettings):
     )
     mcp_health_timeout_seconds: float = 10.0
     c2_max_sessions_per_engagement: int = 10
+    # Phase 3 artifact store and approval defaults used by worker-side tools.
+    minio_endpoint: str = "http://minio:9000"
+    artifact_store_backend: Literal["s3", "memory"] = "s3"
+    objectstore_access_key: str = ""
+    objectstore_secret_key: str = ""
+    objectstore_bucket: str = "sekira-artifacts"
+    objectstore_region: str = "us-east-1"
+    artifact_max_bytes: int = 524_288
+    approval_ttl_seconds: int = 3600
+    traffic_partition_months_ahead: int = 12
+    traffic_max_preview_chars: int = 2048
+    playbook_max_steps: int = 50
+    chat_max_history_messages: int = 40
 
     @property
     def shell_allowlist_set(self) -> frozenset[str]:
@@ -127,6 +140,8 @@ class WorkerConfig(BaseSettings):
         # non-executing simulated sandbox backend.
         if self.env == "production" and self.sandbox_backend == "simulated":
             raise ValueError("SEKIRA_SANDBOX_BACKEND=simulated is not allowed in production")
+        if self.env == "production" and self.artifact_store_backend == "memory":
+            raise ValueError("SEKIRA_ARTIFACT_STORE_BACKEND=memory is not allowed in production")
         return self
 
 

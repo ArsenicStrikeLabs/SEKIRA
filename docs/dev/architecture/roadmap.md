@@ -6,8 +6,8 @@ The order is arranged so the security, data, and kill-chain foundations are
 completed before risky automated execution. The stack follows
 [tech-stack.md](tech-stack.md) without alternatives.
 
-Phase 0, Phase 1, and Phase 2 are **implemented**. Phases 3–5 are **planned**
-and not available in the current codebase.
+Phase 0, Phase 1, Phase 2, and Phase 3 are **implemented**. Phases 4–5 are
+**planned** and not available in the current codebase.
 
 ## Phase 0 — Foundations (1–2 weeks) — implemented
 
@@ -56,13 +56,25 @@ Implementation and audit evidence:
   `sekira-sandbox:local`, host Podman socket/profile/WireGuard volume mounts,
   and `deploy/sandbox/install-host-profiles.sh` for host-side runtime setup.
 
-## Phase 3 — Chat, Skill, Playbook & Traffic (2–3 weeks) — planned
+## Phase 3 — Chat, Skill, Playbook & Traffic (2–3 weeks) — implemented
 
-- Agent chat: threads, messages, tool calls, approvals, and objective intake.
-- Skill loader + versioning with stage and ATT&CK metadata.
-- YAML playbook engine with approval gates and kill-chain transitions.
-- Finding CRUD + S3-compatible object-store evidence artifacts.
-- mitmproxy 11 and tcpdump 4.99 for traffic records, viewer, and live SSE.
+Implementation and audit evidence:
+[../implementation/phase-3-chat-skill-playbook-traffic.md](../implementation/phase-3-chat-skill-playbook-traffic.md).
+Deviations: [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md).
+
+- Agent chat: persisted engagement threads/messages with redaction and
+  `agent.chat.message` SSE; human-in-the-loop approvals with single-use,
+  fingerprinted decisions integrated with shell/MCP `approval_required` paths.
+- Skill loader + immutable versioning with checksum and stage/ATT&CK metadata.
+- YAML playbook engine with DAG validation, input templates, success criteria,
+  approval gates, step statuses, and kill-chain transition tool.
+- Finding CRUD with evidence validation + S3-compatible object-store evidence
+  artifacts (SHA-256 verification, audited downloads, production rejects the
+  memory test backend).
+- Append-only monthly-partitioned traffic records with redaction, viewer, and
+  `traffic.record` SSE. Traffic capture adapters (mitmproxy/tcpdump) are
+  deployment-side per ADR 0003; the authenticated ingestion API/tool, redaction,
+  retention maintenance, and SPA viewer are implemented.
 
 ## Phase 4 — Graph, Kill Chain & ATT&CK (2 weeks) — planned
 

@@ -157,6 +157,7 @@ async def post_shell_exec(
         actor_type="user",
         actor_id=context.user.id,
         tool="shell.exec",
+        approval_id=payload.approval_id,
     )
     await db.commit()
     return ShellExecOut(

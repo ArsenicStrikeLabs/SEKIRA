@@ -18,28 +18,44 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sekira_core.catalog import load_attack_catalog
+from sekira_core.events import EventType
 from sekira_core.killchain import definition_for_stage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sekira.approvals import create_approval
+from sekira.artifacts import (
+    ObjectStore,
+    build_object_store,
+    create_artifact,
+    decode_artifact_content,
+)
+from sekira.audit import write_audit_log
 from sekira.c2 import load_c2_session
 from sekira.errors import AppError
+from sekira.events.service import publish_event
+from sekira.findings import create_finding, load_finding, update_finding
 from sekira.mcp_servers import call_mcp_tool, list_mcp_tools
 from sekira.models import (
     C2Session,
     Company,
     Engagement,
+    Finding,
     McpServer,
     Objective,
     ScopeRule,
     TargetAsset,
 )
+from sekira.playbooks import load_playbook_by_slug, start_playbook_run
 from sekira.shell import (
     close_shell_session,
     create_shell_session,
     execute_shell_command,
     load_shell_session,
 )
+from sekira.skills import load_skill_by_slug, load_skill_version
+from sekira.taxonomy import validate_stage_and_tactic
+from sekira.traffic import create_traffic_record
 
 
 class EmptyArgs(BaseModel):
@@ -77,6 +93,8 @@ class ShellExecArgs(BaseModel):
     # Optional explicit destination; network utilities are also parsed from
     # the command itself by the shell policy middleware.
     target: str | None = Field(default=None, max_length=1024)
+    # A matching approved approval record authorizes a high-impact executable.
+    approval_id: uuid.UUID | None = None
 
 
 class C2ListSessionsArgs(BaseModel):
@@ -103,6 +121,118 @@ class McpCallToolArgs(BaseModel):
     server_id: uuid.UUID
     tool_name: str = Field(min_length=1, max_length=128)
     arguments: dict[str, Any] = Field(default_factory=dict)
+    # Tools marked requires_approval need a matching approved approval record.
+    approval_id: uuid.UUID | None = None
+
+
+class SkillLoadArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    slug: str = Field(min_length=1, max_length=128)
+    version: str | None = Field(default=None, max_length=64)
+
+
+class PlaybookRunArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    slug: str = Field(min_length=1, max_length=128)
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    objective_id: uuid.UUID | None = None
+
+
+class FindingCreateArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=500)
+    severity: str = Field(default="medium", max_length=16)
+    status: str = Field(default="open", max_length=24)
+    cvss: float | None = Field(default=None, ge=0, le=10)
+    category: str | None = Field(default=None, max_length=128)
+    cwe: str | None = Field(default=None, max_length=32)
+    owasp: str | None = Field(default=None, max_length=64)
+    killchain_stage: str | None = Field(default=None, max_length=64)
+    attack_tactic: str | None = Field(default=None, max_length=16)
+    attack_technique: str | None = Field(default=None, max_length=32)
+    target_asset_id: uuid.UUID | None = None
+    description: str | None = Field(default=None, max_length=16000)
+    impact: str | None = Field(default=None, max_length=16000)
+    remediation: str | None = Field(default=None, max_length=16000)
+    reproduction_steps: str | None = Field(default=None, max_length=16000)
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class FindingUpdateArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    finding_id: uuid.UUID
+    title: str | None = Field(default=None, min_length=1, max_length=500)
+    severity: str | None = Field(default=None, max_length=16)
+    status: str | None = Field(default=None, max_length=24)
+    cvss: float | None = Field(default=None, ge=0, le=10)
+    description: str | None = Field(default=None, max_length=16000)
+    impact: str | None = Field(default=None, max_length=16000)
+    remediation: str | None = Field(default=None, max_length=16000)
+    evidence: list[dict[str, Any]] | None = None
+    false_positive_reason: str | None = Field(default=None, max_length=4000)
+
+
+class ArtifactStoreArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str = Field(min_length=1, max_length=255)
+    content_type: str = Field(default="application/octet-stream", max_length=128)
+    content_base64: str = Field(min_length=1, max_length=8_000_000)
+
+
+class TrafficRecordArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str = Field(min_length=1, max_length=16)
+    method: str | None = Field(default=None, max_length=16)
+    host: str | None = Field(default=None, max_length=253)
+    path: str | None = Field(default=None, max_length=4096)
+    status_code: int | None = Field(default=None, ge=100, le=599)
+    request_size: int = Field(default=0, ge=0)
+    response_size: int = Field(default=0, ge=0)
+    duration_ms: int = Field(default=0, ge=0)
+    request_headers: dict[str, Any] = Field(default_factory=dict)
+    response_headers: dict[str, Any] = Field(default_factory=dict)
+    request_preview: str | None = Field(default=None, max_length=64000)
+    response_preview: str | None = Field(default=None, max_length=64000)
+    c2_session_id: uuid.UUID | None = None
+    finding_id: uuid.UUID | None = None
+    req_artifact_id: uuid.UUID | None = None
+    resp_artifact_id: uuid.UUID | None = None
+    pcap_artifact_id: uuid.UUID | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ApprovalRequestArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    subject_type: str = Field(min_length=1, max_length=64)
+    subject_id: str = Field(min_length=1, max_length=128)
+    action: str = Field(min_length=1, max_length=128)
+    target: str | None = Field(default=None, max_length=1024)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    rationale: str | None = Field(default=None, max_length=4000)
+    impact: str | None = Field(default=None, max_length=4000)
+    risk_level: str = Field(default="high", max_length=16)
+
+
+class KillchainTransitionArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    to_stage: str = Field(min_length=1, max_length=64)
+    attack_technique: str | None = Field(default=None, max_length=32)
+    reason: str | None = Field(default=None, max_length=2000)
+
+
+class ObjectiveProgressArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    progress: float = Field(ge=0.0, le=1.0)
+    status: str | None = Field(default=None, max_length=32)
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +245,7 @@ class ToolContext:
     settings: Any = None
     secret_store: Any = None
     sandbox_runtime: Any = None
+    object_store: Any = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,6 +434,7 @@ async def _shell_exec(
             actor_type="agent",
             actor_id=str(context.run_id),
             tool="shell.exec",
+            approval_id=args.approval_id,
         )
         return {
             "session_id": str(session.id),
@@ -426,7 +558,289 @@ async def _mcp_call_tool(
         settings=context.settings,
         actor_type="agent",
         actor_id=str(context.run_id),
+        approval_id=args.approval_id,
     )
+
+
+async def _skill_load(
+    db: AsyncSession, _context: ToolContext, args: SkillLoadArgs
+) -> dict[str, Any]:
+    skill = await load_skill_by_slug(db, args.slug)
+    version = await load_skill_version(db, skill.id, args.version)
+    return {
+        "skill_id": str(skill.id),
+        "slug": skill.slug,
+        "name": skill.name,
+        "risk_level": skill.risk_level,
+        "version": version.version,
+        "checksum": version.checksum,
+        "manifest": version.manifest,
+        "content": version.content,
+        "untrusted": False,
+    }
+
+
+async def _playbook_run(
+    db: AsyncSession, context: ToolContext, args: PlaybookRunArgs
+) -> dict[str, Any]:
+    if context.settings is None:
+        raise AppError("service_unavailable", "settings are not available", status_code=503)
+    playbook = await load_playbook_by_slug(db, args.slug)
+    objective_id = args.objective_id or context.objective.id
+    if objective_id != context.objective.id:
+        raise AppError(
+            "validation_error",
+            "playbook runs are limited to the current objective",
+            status_code=422,
+        )
+    run = await start_playbook_run(
+        db,
+        playbook=playbook,
+        engagement_id=context.engagement_id,
+        inputs=args.inputs,
+        objective_id=objective_id,
+        created_by=None,
+        settings=context.settings,
+    )
+    return {
+        "playbook_run_id": str(run.id),
+        "playbook": playbook.slug,
+        "status": run.status,
+        "error": run.error,
+        "untrusted": False,
+    }
+
+
+async def _finding_create(
+    db: AsyncSession, context: ToolContext, args: FindingCreateArgs
+) -> dict[str, Any]:
+    finding = await create_finding(
+        db,
+        engagement_id=context.engagement_id,
+        title=args.title,
+        severity=args.severity,
+        status=args.status,
+        cvss=args.cvss,
+        category=args.category,
+        cwe=args.cwe,
+        owasp=args.owasp,
+        killchain_stage=args.killchain_stage,
+        attack_tactic=args.attack_tactic,
+        attack_technique=args.attack_technique,
+        objective_id=context.objective.id,
+        target_asset_id=args.target_asset_id,
+        description=args.description,
+        impact=args.impact,
+        remediation=args.remediation,
+        reproduction_steps=args.reproduction_steps,
+        evidence=args.evidence,
+    )
+    return {
+        "finding_id": str(finding.id),
+        "severity": finding.severity,
+        "status": finding.status,
+        "untrusted": False,
+    }
+
+
+async def _finding_update(
+    db: AsyncSession, context: ToolContext, args: FindingUpdateArgs
+) -> dict[str, Any]:
+    finding: Finding = await load_finding(db, args.finding_id)
+    if finding.engagement_id != context.engagement_id:
+        raise AppError("not_found", "finding not found", status_code=404)
+    fields = args.model_fields_set
+    updated = await update_finding(
+        db,
+        finding=finding,
+        title=args.title,
+        severity=args.severity,
+        cvss=args.cvss,
+        cvss_provided="cvss" in fields,
+        status=args.status,
+        description=args.description,
+        impact=args.impact,
+        remediation=args.remediation,
+        evidence=args.evidence,
+        evidence_provided="evidence" in fields,
+        false_positive_reason=args.false_positive_reason,
+        false_positive_reason_provided="false_positive_reason" in fields,
+    )
+    return {
+        "finding_id": str(updated.id),
+        "severity": updated.severity,
+        "status": updated.status,
+        "untrusted": False,
+    }
+
+
+async def _artifact_store(
+    db: AsyncSession, context: ToolContext, args: ArtifactStoreArgs
+) -> dict[str, Any]:
+    if context.settings is None:
+        raise AppError("service_unavailable", "artifact store is not available", status_code=503)
+    store: ObjectStore = context.object_store or build_object_store(context.settings)
+    max_bytes = int(getattr(context.settings, "artifact_max_bytes", 524_288))
+    data = decode_artifact_content(args.content_base64, max_bytes=max_bytes)
+    artifact = await create_artifact(
+        db,
+        engagement_id=context.engagement_id,
+        filename=args.filename,
+        content_type=args.content_type,
+        data=data,
+        store=store,
+        max_bytes=max_bytes,
+    )
+    return {
+        "artifact_id": str(artifact.id),
+        "filename": artifact.filename,
+        "size_bytes": artifact.size_bytes,
+        "sha256": artifact.sha256,
+        "untrusted": False,
+    }
+
+
+async def _traffic_record(
+    db: AsyncSession, context: ToolContext, args: TrafficRecordArgs
+) -> dict[str, Any]:
+    if context.settings is None:
+        raise AppError("service_unavailable", "settings are not available", status_code=503)
+    record = await create_traffic_record(
+        db,
+        engagement_id=context.engagement_id,
+        kind=args.kind,
+        method=args.method,
+        host=args.host,
+        path=args.path,
+        status_code=args.status_code,
+        request_size=args.request_size,
+        response_size=args.response_size,
+        duration_ms=args.duration_ms,
+        request_headers=args.request_headers,
+        response_headers=args.response_headers,
+        request_preview=args.request_preview,
+        response_preview=args.response_preview,
+        run_id=context.run_id,
+        c2_session_id=args.c2_session_id,
+        finding_id=args.finding_id,
+        req_artifact_id=args.req_artifact_id,
+        resp_artifact_id=args.resp_artifact_id,
+        pcap_artifact_id=args.pcap_artifact_id,
+        metadata=args.metadata,
+        settings=context.settings,
+    )
+    return {
+        "traffic_id": record.id,
+        "kind": record.kind,
+        "host": record.host,
+        "method": record.method,
+        "untrusted": True,
+    }
+
+
+async def _approval_request(
+    db: AsyncSession, context: ToolContext, args: ApprovalRequestArgs
+) -> dict[str, Any]:
+    approval = await create_approval(
+        db,
+        engagement_id=context.engagement_id,
+        subject_type=args.subject_type,
+        subject_id=args.subject_id,
+        action=args.action,
+        target=args.target,
+        arguments=args.arguments,
+        rationale=args.rationale,
+        impact=args.impact,
+        risk_level=args.risk_level,
+        requested_by_actor=f"run:{context.run_id}",
+    )
+    return {
+        "approval_id": str(approval.id),
+        "status": approval.status,
+        "expires_at": approval.expires_at.astimezone(UTC).isoformat(),
+        "untrusted": False,
+    }
+
+
+async def _killchain_transition(
+    db: AsyncSession, context: ToolContext, args: KillchainTransitionArgs
+) -> dict[str, Any]:
+    objective = context.objective
+    stage, tactic, technique = validate_stage_and_tactic(args.to_stage, None, args.attack_technique)
+    previous_stage = objective.target_stage
+    previous_tactic = objective.attack_tactic
+    previous_technique = objective.attack_technique
+    objective.target_stage = stage
+    objective.attack_tactic = tactic
+    objective.attack_technique = technique
+    await db.flush()
+    await publish_event(
+        db,
+        EventType.KILLCHAIN_UPDATED,
+        {
+            "objective_id": str(objective.id),
+            "from_stage": previous_stage.value,
+            "to_stage": stage.value,
+            "tactic": tactic,
+            "technique": technique or "",
+        },
+        engagement_id=objective.engagement_id,
+        run_id=context.run_id,
+    )
+    await write_audit_log(
+        db,
+        action="killchain.transition",
+        actor_type="agent",
+        actor_id=str(context.run_id),
+        engagement_id=objective.engagement_id,
+        subject_type="objective",
+        subject_id=str(objective.id),
+        attrs={
+            "from_stage": previous_stage.value,
+            "to_stage": stage.value,
+            "from_tactic": previous_tactic,
+            "to_tactic": tactic,
+            "from_technique": previous_technique,
+            "to_technique": technique,
+            "reason": args.reason,
+        },
+    )
+    return {
+        "objective_id": str(objective.id),
+        "from_stage": previous_stage.value,
+        "to_stage": stage.value,
+        "tactic": tactic,
+        "technique": technique,
+        "untrusted": False,
+    }
+
+
+async def _objective_update_progress(
+    db: AsyncSession, context: ToolContext, args: ObjectiveProgressArgs
+) -> dict[str, Any]:
+    objective = context.objective
+    from sekira.objectives import publish_objective_updated
+
+    if args.status is not None:
+        from sekira_core.domain import OBJECTIVE_STATUS_VALUES, ObjectiveStatus
+
+        try:
+            objective.status = ObjectiveStatus(args.status).value
+        except ValueError as exc:
+            raise AppError(
+                "validation_error",
+                f"invalid objective status: {args.status!r}",
+                status_code=422,
+                details={"allowed": list(OBJECTIVE_STATUS_VALUES)},
+            ) from exc
+    await db.flush()
+    await publish_objective_updated(db, objective, progress=args.progress)
+    return {
+        "objective_id": str(objective.id),
+        "status": objective.status,
+        "progress": args.progress,
+        "untrusted": False,
+    }
 
 
 TOOLS: dict[str, ToolDefinition] = {
@@ -517,6 +931,89 @@ TOOLS: dict[str, ToolDefinition] = {
             args_model=McpCallToolArgs,
             handler=_mcp_call_tool,
             source="mcp",
+        ),
+        ToolDefinition(
+            name="skill.load",
+            description=(
+                "Load one immutable skill version (manifest, checksum, and guidance). "
+                "Skills provide guidance only; execution still uses policy-guarded tools."
+            ),
+            args_model=SkillLoadArgs,
+            handler=_skill_load,
+            source="skill",
+        ),
+        ToolDefinition(
+            name="playbook.run",
+            description=(
+                "Start a validated playbook run for the current objective. Approval-gated "
+                "steps pause the run as waiting_approval."
+            ),
+            args_model=PlaybookRunArgs,
+            handler=_playbook_run,
+            source="playbook",
+        ),
+        ToolDefinition(
+            name="finding.create",
+            description=(
+                "Record a validated security finding for this engagement with evidence "
+                "references and ATT&CK metadata."
+            ),
+            args_model=FindingCreateArgs,
+            handler=_finding_create,
+            source="internal",
+        ),
+        ToolDefinition(
+            name="finding.update",
+            description="Update one finding's status, severity, or evidence in this engagement.",
+            args_model=FindingUpdateArgs,
+            handler=_finding_update,
+            source="internal",
+        ),
+        ToolDefinition(
+            name="artifact.store",
+            description=(
+                "Store bounded base64 evidence in the S3-compatible artifact store and "
+                "return its immutable SHA-256 metadata."
+            ),
+            args_model=ArtifactStoreArgs,
+            handler=_artifact_store,
+            source="artifact",
+        ),
+        ToolDefinition(
+            name="traffic.record",
+            description=(
+                "Append one redacted HTTP(S)/DNS/PCAP traffic record for this engagement."
+            ),
+            args_model=TrafficRecordArgs,
+            handler=_traffic_record,
+            source="traffic",
+        ),
+        ToolDefinition(
+            name="approval.request",
+            description=(
+                "Open a human-in-the-loop approval request for a high-impact action. The "
+                "approved record is single-use and bound to the exact action."
+            ),
+            args_model=ApprovalRequestArgs,
+            handler=_approval_request,
+            source="internal",
+        ),
+        ToolDefinition(
+            name="killchain.transition",
+            description=(
+                "Advance the current objective's kill-chain stage with validated ATT&CK "
+                "metadata and publish killchain.updated."
+            ),
+            args_model=KillchainTransitionArgs,
+            handler=_killchain_transition,
+            source="internal",
+        ),
+        ToolDefinition(
+            name="objective.update_progress",
+            description="Report objective progress/status and publish objective.updated.",
+            args_model=ObjectiveProgressArgs,
+            handler=_objective_update_progress,
+            source="internal",
         ),
     )
 }

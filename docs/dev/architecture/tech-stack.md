@@ -22,13 +22,14 @@ repository.
 | --- | --- |
 | Phase 0–2 (available) | Python 3.12, FastAPI 0.168.x, Uvicorn, Pydantic 2, SQLAlchemy 2 async, asyncpg, Alembic, sse-starlette, PyJWT, argon2-cffi, pyotp, httpx, pytest 9, Ruff, mypy; React 19, Vite 7, TypeScript 5, TanStack Router 1, TanStack Query 5, Tailwind 4, shadcn/ui, Zustand 5, xterm.js 5, Vitest 3, Playwright 1; PostgreSQL 16, Redis 7, ARQ 0.26, LiteLLM 1.x, OpenBao KV v2, SeaweedFS mini (S3-compatible), Caddy 2, Podman 5 + podman-compose, OpenTelemetry Collector; gVisor `runsc` runtime adapter, seccomp/AppArmor profiles, WireGuard egress policy renderer, PTY WebSocket |
 | Phase 2 integration notes | Internal MCP JSON-RPC client instead of SDK host transports, test-only simulated sandbox backend, line-oriented policy-guarded PTY bridge, and operator-provisioned WireGuard gateway; see [ADR 0002](../adr/0002-phase-2-execution-plane-deviations.md) |
-| Phase 3 (planned) | Skills/playbook engines, mitmproxy 11, tcpdump 4.99, Monaco Editor |
+| Phase 3 (available) | Skills/playbook engines, findings/evidence artifacts via S3-compatible boto3 object store, append-only partitioned traffic metadata API/tool/SSE, approvals workflow, boto3 + PyYAML direct API dependencies |
+| Phase 3 integration notes | Traffic capture adapters (mitmproxy 11/tcpdump 4.99) are deployment-side and native textareas replace Monaco Editor in Phase 3; see [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md) |
 | Phase 4 (planned) | @xyflow/react 12, dagre 1, Recharts 3 |
 | Phase 5 (planned) | WeasyPrint, Jinja2 reports, Prometheus 3, Grafana 12, Loki 3, OpenTelemetry SDK instrumentation |
 
 Some tables list components introduced later in the same line; treat the phase
-table above, [`roadmap.md`](roadmap.md), and
-[ADR 0002](../adr/0002-phase-2-execution-plane-deviations.md) as the
+table above, [`roadmap.md`](roadmap.md), [ADR 0002](../adr/0002-phase-2-execution-plane-deviations.md),
+and [ADR 0003](../adr/0003-phase-3-chat-skill-playbook-deviations.md) as the
 implementation status reference.
 
 ## Fixed Principles

@@ -1,13 +1,13 @@
 # PostgreSQL Data Model
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–2 current; 3–5 planned · **Last verified:** 2026-12-21
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–3 current; 4–5 planned · **Last verified:** 2026-12-21
 
 PostgreSQL 16 is the only source of truth. Redis 7 is only the ARQ queue and
 cache. The S3-compatible object store stores artifacts. OpenBao stores secrets.
 
 This document covers the target v1 schema. Sections marked **(Current)** exist
-in migrations `0001`–`0006`; sections marked **(Planned)** describe tables that
-arrive in Phase 3–5. Columns shown for planned tables are design targets, not
+in migrations `0001`–`0007`; sections marked **(Planned)** describe tables that
+arrive in Phase 4–5. Columns shown for planned tables are design targets, not
 yet in the database.
 
 ## Schema Principles
@@ -39,10 +39,9 @@ secret_refs(id, name UNIQUE, openbao_path, created_at)
 
 ## Engagement, Scope, and Objective (Current)
 
-`finding_id` on `objectives` remains a nullable forward reference until the
-Phase 3 findings table exists. `c2_session_id` is a nullable FK to
-`c2_sessions` (Phase 2). `engagements` also stores the kill-switch latch
-(`kill_switched_at`, `kill_switched_by`).
+`finding_id` on `objectives` is a nullable FK to `findings` (Phase 3), and
+`c2_session_id` is a nullable FK to `c2_sessions` (Phase 2). `engagements`
+also stores the kill-switch latch (`kill_switched_at`, `kill_switched_by`).
 
 ```sql
 engagements(id, name, client_name, status, starts_at, ends_at,
@@ -80,11 +79,12 @@ killchain_events(id, engagement_id, run_id, objective_id, stage,
 `status` uses the values `planned`, `running`, `succeeded`, `failed`,
 `skipped`, `blocked`.
 
-## LLM, Agent, and Chat (Current + Planned)
+## LLM, Agent, and Chat (Current)
 
 `llm_profiles`, `llm_calls`, `agent_runs`, `agent_messages`, and `tool_calls`
-are **(Current)**. `agent_threads` and `agent_chat_messages` are
-**(Planned — Phase 3)**.
+are **(Current)**. `agent_threads` and `agent_chat_messages` are **(Current —
+Phase 3)**. `agent_runs.thread_id` and `agent_runs.playbook_run_id` are
+nullable FKs added in migration `0007`.
 
 ```sql
 llm_profiles(id, engagement_id, name, model, base_url, api_key_ref,
@@ -94,8 +94,8 @@ llm_calls(id, engagement_id, run_id, profile_id, model, provider,
           role, request_tokens, response_tokens, cache_tokens, cost_usd,
           latency_ms, first_token_ms, status, error, is_fallback, attempt,
           created_at)
-agent_threads(id, engagement_id, title, created_by, created_at)
-agent_chat_messages(id, thread_id, role, content, tool_call_id,
+agent_threads(id, engagement_id, title, created_by, created_at, updated_at)
+agent_chat_messages(id BIGSERIAL, thread_id, role, content, tool_call_id,
                     token_count, created_at)
 agent_runs(id, engagement_id, objective_id, thread_id, playbook_run_id,
            status, stage, budget JSONB, usage JSONB, error, started_at,
@@ -106,24 +106,40 @@ tool_calls(id, engagement_id, run_id, tool_name, source, arguments JSONB,
            result_summary, status, started_at, ended_at)
 ```
 
-`source` uses the values `internal`, `mcp`, `shell`, and `c2`.
+`source` uses the values `internal`, `mcp`, `shell`, `c2`, `skill`,
+`playbook`, `artifact`, and `traffic`. `agent_chat_messages.role` uses
+`system`, `user`, `assistant`, and `tool`.
 
-## Skill & Playbook (Planned — Phase 3)
+## Skill, Playbook, and Approval (Current — Phase 3)
 
 ```sql
-skills(id, slug UNIQUE, name, description, risk_level, tags, created_by)
+skills(id, slug UNIQUE, name, description, risk_level, tags JSONB,
+       created_by, created_at, updated_at)
 skill_versions(id, skill_id, version, manifest JSONB, content,
-               checksum, created_at)
+               checksum, created_at)          -- unique (skill_id, version)
 playbooks(id, slug UNIQUE, name, description, version, definition JSONB,
-          created_by)
+          created_by, created_at, updated_at)
 playbook_runs(id, engagement_id, playbook_id, objective_id, status,
-              inputs JSONB, outputs JSONB, started_at, ended_at)
+              inputs JSONB, outputs JSONB, error, created_by,
+              started_at, ended_at, created_at, updated_at)
 playbook_steps(id, playbook_run_id, step_key, status, attempt,
                stage, attack_technique, output JSONB, approval_id,
-               started_at, ended_at)
-approvals(id, engagement_id, subject_type, subject_id, requested_by,
-          status, decided_by, decided_at, reason)
+               error, started_at, ended_at, created_at, updated_at)
+approvals(id, engagement_id, subject_type, subject_id, action, target,
+          arguments JSONB, rationale, impact, risk_level, status,
+          fingerprint, requested_by, requested_by_actor, decided_by,
+          decided_at, consumed_at, expires_at, reason,
+          created_at, updated_at)
 ```
+
+`skill_versions` rows are immutable and carry a deterministic SHA-256
+checksum. `playbook_steps.status` uses `pending`, `running`,
+`waiting_approval`, `succeeded`, `failed`, `cancelled`, and `skipped`;
+`playbook_runs.status` uses `pending`, `running`, `waiting_approval`,
+`succeeded`, `failed`, and `cancelled`. `approvals.status` uses `pending`,
+`approved`, `denied`, `expired`, `cancelled`, and `consumed`; `fingerprint` is a SHA-256 over
+the action scope (subject/action/target/redacted arguments) and `consumed_at`
+enforces single-use approval semantics.
 
 ## MCP, Shell, and C2 (Current — Phase 2)
 
@@ -153,9 +169,10 @@ and `write_artifact`, and `config` only holds non-secret values plus
 `openbao://kv/sekira/mcp/...` references (resolved at runtime).
 
 `command_logs` stores redacted `stdout`/`stderr` inline in Phase 2; the
-`stdout_artifact_id`/`stderr_artifact_id` columns are forward references for
-the Phase 3 artifact download flow. Decisions and denials are in `audit_logs`;
-`c2_events` has 90-day retention while `audit_logs` stays append-only.
+`stdout_artifact_id`/`stderr_artifact_id` columns are nullable FKs to
+`artifacts` added in migration `0007`. Decisions and denials are in
+`audit_logs`; `c2_events` has 90-day retention while `audit_logs` stays
+append-only.
 
 ## Graph (Planned — Phase 4)
 
@@ -180,29 +197,36 @@ CREATE INDEX idx_graph_nodes_kind ON graph_nodes(engagement_id, kind);
 
 Details are in [`../design/attack-graph.md`](../design/attack-graph.md).
 
-## Finding, Report, and Artifact (Planned — Phase 3/5)
-
-Findings and evidence artifacts arrive in Phase 3; generated reports arrive in
-Phase 5.
+## Finding, Report, and Artifact (Findings/Artifacts Current — Phase 3; Reports Planned — Phase 5)
 
 ```sql
 findings(id, engagement_id, objective_id, company_id, title, severity,
-         cvss, status, category, killchain_stage, attack_tactic,
-         attack_technique, target_asset_id, description, impact,
-         remediation, evidence JSONB, node_id, created_by, verified_by,
-         created_at, updated_at)
-reports(id, engagement_id, objective_id, title, format, status,
-        artifact_id, template_version, generated_by, created_at)
+         cvss, status, category, cwe, owasp, killchain_stage,
+         attack_tactic, attack_technique, target_asset_id, description,
+         impact, remediation, reproduction_steps, evidence JSONB, node_id,
+         owner_id, verified_by, verified_at, false_positive_reason,
+         created_by, created_at, updated_at)
 artifacts(id, engagement_id, sha256, filename, content_type, size_bytes,
-          storage_key, created_at)
+          storage_key, created_by, created_at)
+reports(id, engagement_id, objective_id, title, format, status,
+        artifact_id, template_version, generated_by, created_at)  -- Phase 5
 ```
 
-`format` uses the values `markdown`, `pdf`, and `json`.
+`findings.severity` uses `info`, `low`, `medium`, `high`, and `critical`;
+`status` uses `open`, `confirmed`, `false_positive`, `remediated`, and
+`closed`. `traffic_records.kind` uses `http`, `https`, `pcap`, `dns`, and
+`other`. Confirmed findings require evidence and false positives require a
+reason; evidence artifact references must belong to the same engagement.
+`artifacts.sha256` is verified on download and bytes live in the S3-compatible
+object store under `engagements/{engagement_id}/artifacts/{artifact_id}`.
+Reports use `format` values `markdown`, `pdf`, and `json`.
 
-## Event, Log, Traffic, and Audit (Current + Planned)
+## Event, Log, Traffic, and Audit (Current)
 
-`events`, `logs`, and `audit_logs` are **(Current)**. `traffic_records` is
-**(Planned — Phase 3)**.
+`events`, `logs`, `traffic_records`, and `audit_logs` are **(Current)**.
+`traffic_records` is monthly range-partitioned by `started_at` with composite
+primary key `(id, started_at)`, a default partition, and append-only triggers
+rejecting `UPDATE`, `DELETE`, and `TRUNCATE`.
 
 ```sql
 events(id BIGSERIAL, engagement_id, run_id, type, payload JSONB,
@@ -210,11 +234,11 @@ events(id BIGSERIAL, engagement_id, run_id, type, payload JSONB,
 logs(id BIGSERIAL, engagement_id, run_id, source, level, message,
      attrs JSONB, created_at)
 traffic_records(id BIGSERIAL, engagement_id, run_id, tool_call_id,
-                c2_session_id, kind, method, host, path, status_code,
-                request_size, response_size, duration_ms, started_at,
-                request_headers JSONB, response_headers JSONB,
+                c2_session_id, finding_id, kind, method, host, path,
+                status_code, request_size, response_size, duration_ms,
+                started_at, request_headers JSONB, response_headers JSONB,
                 req_artifact_id, resp_artifact_id, pcap_artifact_id,
-                metadata JSONB)
+                metadata JSONB)          -- PK (id, started_at)
 audit_logs(id BIGSERIAL, engagement_id, actor_type, actor_id, action,
            subject_type, subject_id, attrs JSONB, ip, created_at,
            prev_hash, hash)
@@ -328,11 +352,19 @@ Current (Phase 0–2):
 - Backups: documented deployment target; automated backup/restore hardening is
   planned for Phase 5.
 
-Planned (Phase 3–5):
+Current (Phase 3):
+
+- `traffic_records`: monthly partitions maintained by
+  `sekira_ensure_traffic_partitions`/`sekira_drop_expired_traffic_partitions`;
+  expired partitions past `SEKIRA_TRAFFIC_RETENTION_DAYS` (default 90) are
+  dropped whole while retained rows stay append-only. PCAP/evidence artifacts
+  follow the engagement retention policy.
+- `artifacts`: metadata rows are immutable; object-store bytes are verified by
+  SHA-256 on download and object-store failures return `503`.
+
+Planned (Phase 4–5):
 
 - `events`: JSONL archive to the S3-compatible object store.
-- `traffic_records`: 90-day metadata retention; PCAP follows the engagement
-  policy.
 - Daily `pg_dump` and WAL archiving.
 - Encrypted volumes and secrets in OpenBao.
 - A restore test is required every month.

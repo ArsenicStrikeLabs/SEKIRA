@@ -59,6 +59,14 @@ class Settings(BaseSettings):
     # S3-compatible artifact store endpoint (base URL) and optional health URL.
     minio_endpoint: str = "http://minio:9000"
     minio_health_url: str = ""
+    # Phase 3 artifact storage. ``memory`` is a test-only deterministic store
+    # and is rejected in production; production uses the S3-compatible store.
+    artifact_store_backend: Literal["s3", "memory"] = "s3"
+    objectstore_access_key: str = ""
+    objectstore_secret_key: str = ""
+    objectstore_bucket: str = "sekira-artifacts"
+    objectstore_region: str = "us-east-1"
+    artifact_max_bytes: int = 524_288
 
     # OpenBao KV v2 endpoint and token used to resolve write-only LLM API keys.
     # The token may also be mounted from a file so it never appears in `ps`.
@@ -173,6 +181,14 @@ class Settings(BaseSettings):
     c2_event_retention_days: int = 90
     audit_retention_days: int = 365
 
+    # Phase 3 approvals, traffic retention, and playbook/chat bounds.
+    approval_ttl_seconds: int = 3600
+    traffic_retention_days: int = 90
+    traffic_partition_months_ahead: int = 12
+    traffic_max_preview_chars: int = 2048
+    playbook_max_steps: int = 50
+    chat_max_history_messages: int = 40
+
     # HTTP client timeouts and readiness cache for dependency probes.
     health_timeout_seconds: float = 2.0
     health_cache_ttl_seconds: float = 5.0
@@ -252,6 +268,13 @@ class Settings(BaseSettings):
         "c2_max_sessions_per_engagement",
         "c2_event_retention_days",
         "audit_retention_days",
+        "artifact_max_bytes",
+        "approval_ttl_seconds",
+        "traffic_retention_days",
+        "traffic_partition_months_ahead",
+        "traffic_max_preview_chars",
+        "playbook_max_steps",
+        "chat_max_history_messages",
     )
     @classmethod
     def _validate_positive(cls, value: int | float) -> int | float:
@@ -296,6 +319,8 @@ class Settings(BaseSettings):
             raise ValueError("SEKIRA_TRUSTED_ORIGINS must be configured in production")
         if self.sandbox_backend == "simulated":
             raise ValueError("SEKIRA_SANDBOX_BACKEND=simulated is not allowed in production")
+        if self.artifact_store_backend == "memory":
+            raise ValueError("SEKIRA_ARTIFACT_STORE_BACKEND=memory is not allowed in production")
         return self
 
     @property

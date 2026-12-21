@@ -1,11 +1,14 @@
 # Quick Start (Podman)
 
-> **Status:** Current · **Audience:** Client · **Phase:** 0–2 · **Last verified:** 2026-12-21
+> **Status:** Current · **Audience:** Client · **Phase:** 0–3 · **Last verified:** 2026-12-21
 
 Requirements: rootless Podman 5 with `podman-compose`. Phase 2 sandbox
 execution additionally requires a host rootless Podman service/socket and the
 gVisor `runsc` runtime registered on the host, plus the profiles in
-[`deploy/sandbox/`](../../deploy/sandbox/README.md). The compose stack builds
+[`deploy/sandbox/`](../../deploy/sandbox/README.md). Phase 3 evidence artifacts
+use the compose S3-compatible object store; set `MINIO_ROOT_USER`,
+`MINIO_ROOT_PASSWORD`, and `MINIO_DEFAULT_BUCKETS` (the API/worker object-store
+settings default to the same identity and bucket). The compose stack builds
 `sekira-sandbox:local`, mounts the socket/profiles/WireGuard config volume, and
 defaults `SEKIRA_PODMAN_SOCKET` to `/run/user/1000/podman/podman.sock` (adjust
 `SEKIRA_PODMAN_SOCKET`/`SEKIRA_PODMAN_GID` for your host user). Install and verify the

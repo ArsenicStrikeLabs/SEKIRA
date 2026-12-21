@@ -25,6 +25,7 @@ from sekira.agent.prompts import (
     validate_plan,
 )
 from sekira.agent.tools import TOOLS, ToolContext, validate_tool_arguments
+from sekira.artifacts import build_object_store
 from sekira.audit import write_audit_log
 from sekira.config import Settings
 from sekira.db import Database
@@ -444,6 +445,7 @@ async def execute_agent_run(
     secret_store: SecretStore,
     settings: AgentRuntimeSettings,
     job_try: int = 1,
+    object_store: Any = None,
 ) -> None:
     """Execute one queued agent run to a terminal state.
 
@@ -554,6 +556,16 @@ async def execute_agent_run(
                 sanitize_error_text(str(exc)),
             )
             sandbox_runtime = None
+        if object_store is None:
+            try:
+                object_store = build_object_store(cast(Settings, settings))
+            except Exception as exc:  # pragma: no cover - lazy config errors
+                logger.warning(
+                    "object store unavailable for agent run %s: %s",
+                    run.id,
+                    sanitize_error_text(str(exc)),
+                )
+                object_store = None
         observations: list[str] = []
         try:
             planner_profile = await resolve_profile_for_role(
@@ -805,6 +817,7 @@ async def execute_agent_run(
                                     settings=settings,
                                     secret_store=secret_store,
                                     sandbox_runtime=sandbox_runtime,
+                                    object_store=object_store,
                                 ),
                                 validated_args,
                             )

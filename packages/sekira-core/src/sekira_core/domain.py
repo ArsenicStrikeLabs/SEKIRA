@@ -207,3 +207,96 @@ class McpPermission(StrEnum):
 
 
 MCP_PERMISSION_VALUES: tuple[str, ...] = tuple(permission.value for permission in McpPermission)
+
+
+class ApprovalStatus(StrEnum):
+    """Lifecycle states of a human-in-the-loop approval request."""
+
+    PENDING = "pending"
+    APPROVED = "approved"
+    DENIED = "denied"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+    CONSUMED = "consumed"
+
+
+APPROVAL_STATUS_VALUES: tuple[str, ...] = tuple(status.value for status in ApprovalStatus)
+APPROVAL_OPEN_STATUSES: frozenset[str] = frozenset({ApprovalStatus.PENDING.value})
+
+
+class PlaybookRunStatus(StrEnum):
+    """Lifecycle states of one YAML playbook run."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    WAITING_APPROVAL = "waiting_approval"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+PLAYBOOK_RUN_STATUS_VALUES: tuple[str, ...] = tuple(status.value for status in PlaybookRunStatus)
+PLAYBOOK_RUN_ACTIVE_STATUSES: frozenset[str] = frozenset(
+    {
+        PlaybookRunStatus.PENDING.value,
+        PlaybookRunStatus.RUNNING.value,
+        PlaybookRunStatus.WAITING_APPROVAL.value,
+    }
+)
+
+
+class PlaybookStepStatus(StrEnum):
+    """Lifecycle states of one playbook step."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    WAITING_APPROVAL = "waiting_approval"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    CANCELLED = "cancelled"
+
+
+PLAYBOOK_STEP_STATUS_VALUES: tuple[str, ...] = tuple(status.value for status in PlaybookStepStatus)
+
+
+class FindingSeverity(StrEnum):
+    """Finding severity classification."""
+
+    INFO = "info"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+FINDING_SEVERITY_VALUES: tuple[str, ...] = tuple(item.value for item in FindingSeverity)
+
+
+class FindingStatus(StrEnum):
+    """Lifecycle states of an engagement finding."""
+
+    OPEN = "open"
+    CONFIRMED = "confirmed"
+    FALSE_POSITIVE = "false_positive"
+    REMEDIATED = "remediated"
+    CLOSED = "closed"
+
+
+FINDING_STATUS_VALUES: tuple[str, ...] = tuple(item.value for item in FindingStatus)
+
+
+class TrafficKind(StrEnum):
+    """Captured traffic record kinds."""
+
+    HTTP = "http"
+    HTTPS = "https"
+    PCAP = "pcap"
+    DNS = "dns"
+    OTHER = "other"
+
+
+TRAFFIC_KIND_VALUES: tuple[str, ...] = tuple(item.value for item in TrafficKind)
+
+
+CHAT_MESSAGE_ROLE_VALUES: tuple[str, ...] = ("system", "user", "assistant", "tool")

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import shlex
 import time
 import uuid
@@ -23,6 +24,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sekira.approvals import consume_approval, create_approval, load_approval
 from sekira.audit import write_audit_log
 from sekira.config import Settings
 from sekira.egress import sync_egress_policy
@@ -262,8 +264,40 @@ def _has_network_tool_config_flag(executable: str, args: list[str]) -> bool:
     return False
 
 
+def normalize_shell_command_text(command: str | list[str]) -> str:
+    """Return a stable text form of a command for approval fingerprints/audit."""
+
+    if isinstance(command, str):
+        try:
+            return shlex.join(shlex.split(command))
+        except ValueError:
+            return command.strip()
+    return shlex.join([str(item) for item in command])
+
+
+def shell_approval_scope(command: str | list[str], *, cwd: str | None = None) -> dict[str, Any]:
+    """Return the approval scope (subject/action/target/arguments) for a command.
+
+    The scope binds an approval to the exact command text so an operator can
+    never approve one command and have a different one run.
+    """
+
+    normalized = normalize_shell_command_text(command)
+    return {
+        "subject_type": "shell_command",
+        "subject_id": hashlib.sha256(normalized.encode()).hexdigest()[:32],
+        "action": "shell.exec",
+        "target": normalized[:1_024],
+        "arguments": {"command": normalized, "cwd": cwd or ""},
+    }
+
+
 def _validate_command_list(
-    tokens: list[str], settings: Settings, *, depth: int = 0
+    tokens: list[str],
+    settings: Settings,
+    *,
+    depth: int = 0,
+    allow_high_impact: bool = False,
 ) -> tuple[list[str] | None, str, str]:
     if not tokens:
         return None, "empty_command", "validation_error"
@@ -282,10 +316,15 @@ def _validate_command_list(
     if "/" in executable_token and ".." in executable_token.split("/"):
         return None, "path_not_allowed", "command_denied"
     executable = executable_token.rsplit("/", 1)[-1].lower()
-    if executable in HIGH_IMPACT_EXECUTABLES:
+    high_impact = executable in HIGH_IMPACT_EXECUTABLES
+    if high_impact and not allow_high_impact:
+        # High-impact utilities are never auto-approved: they need a matching,
+        # unexpired, single-use approval record (Phase 3 HITL workflow).
         return None, "approval_required", "approval_required"
     allowlist = settings.shell_allowlist_set
-    if executable not in allowlist:
+    # An approved high-impact command is authorized by the approval record, so
+    # it does not additionally need to be in the allowlist.
+    if not high_impact and executable not in allowlist:
         return None, f"command_not_allowed:{executable}", "command_denied"
     root = settings.sandbox_workspace_root.rstrip("/") or "/workspace"
     if executable in {"sh", "bash", "dash"}:
@@ -300,7 +339,9 @@ def _validate_command_list(
             nested = shlex.split(script)
         except ValueError:
             return None, "invalid_shell_quoting", "command_denied"
-        validated, reason, code = _validate_command_list(nested, settings, depth=depth + 1)
+        validated, reason, code = _validate_command_list(
+            nested, settings, depth=depth + 1, allow_high_impact=allow_high_impact
+        )
         if validated is None:
             return None, reason, code
         # Execute the nested command directly rather than spawning a wrapper
@@ -320,8 +361,13 @@ def validate_shell_policy(
     settings: Settings,
     cwd: str | None = None,
     timeout_seconds: float | None = None,
+    allow_high_impact: bool = False,
 ) -> ShellPolicyDecision:
-    """Apply the static shell command policy without touching the database."""
+    """Apply the static shell command policy without touching the database.
+
+    ``allow_high_impact`` is only ever set after a matching approval record has
+    been validated and consumed by :func:`execute_shell_command`.
+    """
 
     normalized_cwd = _normalize_cwd(cwd, settings)
     if isinstance(command, str):
@@ -357,7 +403,9 @@ def validate_shell_policy(
             reason="invalid_command",
             code="validation_error",
         )
-    validated, reason, code = _validate_command_list(tokens, settings)
+    validated, reason, code = _validate_command_list(
+        tokens, settings, allow_high_impact=allow_high_impact
+    )
     max_timeout = float(settings.shell_max_timeout_seconds)
     resolved_timeout = float(settings.sandbox_timeout_seconds)
     if timeout_seconds is not None:
@@ -429,6 +477,7 @@ async def _deny_command(
     tool: str,
     status_code: int = 403,
     headers: dict[str, str] | None = None,
+    extra_details: dict[str, Any] | None = None,
 ) -> None:
     """Persist denial audit/log before raising so the decision is durable."""
 
@@ -461,11 +510,14 @@ async def _deny_command(
         },
     )
     await db.commit()
+    details: dict[str, Any] = {"reason": reason, "session_id": str(session.id)}
+    if extra_details:
+        details.update(extra_details)
     raise AppError(
         code,
         f"shell command denied: {reason}",
         status_code=status_code,
-        details={"reason": reason, "session_id": str(session.id)},
+        details=details,
         headers=headers,
     )
 
@@ -688,8 +740,14 @@ async def execute_shell_command(
     actor_type: str = "agent",
     actor_id: uuid.UUID | str | None = None,
     tool: str = "shell.exec",
+    approval_id: uuid.UUID | None = None,
 ) -> ShellExecution:
-    """Validate, scope-check, execute, and audit one shell command."""
+    """Validate, scope-check, execute, and audit one shell command.
+
+    High-impact executables are rejected with ``approval_required`` unless the
+    caller supplies an approved, unexpired, single-use ``approval_id`` whose
+    fingerprint matches this exact command; that approval is consumed here.
+    """
 
     engagement = await db.get(Engagement, session.engagement_id)
     if engagement is None:
@@ -725,7 +783,52 @@ async def execute_shell_command(
         cwd=cwd,
         timeout_seconds=timeout_seconds,
     )
+    # High-impact commands are allowed only when the caller presents a matching
+    # approved, unexpired, single-use approval record. Consumption happens
+    # before execution so a replayed approval cannot run the command twice.
+    if not decision.allowed and decision.code == "approval_required" and approval_id is not None:
+        scope = shell_approval_scope(command, cwd=decision.cwd)
+        approval = await load_approval(db, approval_id, engagement_id=session.engagement_id)
+        await consume_approval(
+            db,
+            approval=approval,
+            subject_type=scope["subject_type"],
+            subject_id=scope["subject_id"],
+            action=scope["action"],
+            target=scope["target"],
+            arguments=scope["arguments"],
+        )
+        decision = validate_shell_policy(
+            command,
+            settings=settings,
+            cwd=cwd,
+            timeout_seconds=timeout_seconds,
+            allow_high_impact=True,
+        )
     if not decision.allowed:
+        extra_details: dict[str, Any] | None = None
+        if decision.code == "approval_required" and approval_id is None:
+            # Open a single-use approval request bound to this exact command so
+            # an operator can approve it via the Phase 3 workflow.
+            scope = shell_approval_scope(command, cwd=decision.cwd)
+            approval = await create_approval(
+                db,
+                engagement_id=session.engagement_id,
+                subject_type=scope["subject_type"],
+                subject_id=scope["subject_id"],
+                action=scope["action"],
+                target=scope["target"],
+                arguments=scope["arguments"],
+                rationale="high-impact shell executable requires operator approval",
+                risk_level="high",
+                ttl_seconds=settings.approval_ttl_seconds,
+                requested_by_actor=actor_type,
+            )
+            extra_details = {
+                "approval_id": str(approval.id),
+                "approval_status": approval.status,
+                "expires_at": approval.expires_at.isoformat(),
+            }
         await _deny_command(
             db,
             session=session,
@@ -736,6 +839,7 @@ async def execute_shell_command(
             actor_id=str(actor_id) if actor_id is not None else None,
             tool=tool,
             status_code=(403 if decision.code in {"command_denied", "approval_required"} else 422),
+            extra_details=extra_details,
         )
     tokens = list(decision.command)
     # Scope middleware: every target of a network utility must be in scope,
@@ -917,6 +1021,7 @@ async def execute_shell_command(
             "duration_ms": result.duration_ms,
             "command_log_id": command_log.id,
             "target": target,
+            "approval_id": str(approval_id) if approval_id is not None else None,
         },
     )
     return ShellExecution(

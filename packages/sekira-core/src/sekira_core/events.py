@@ -30,6 +30,8 @@ class EventType(StrEnum):
     STATS_UPDATED = "stats.updated"
     APPROVAL_REQUESTED = "approval.requested"
     APPROVAL_DECIDED = "approval.decided"
+    PLAYBOOK_RUN_UPDATED = "playbook.run.updated"
+    PLAYBOOK_STEP_UPDATED = "playbook.step.updated"
     REPORT_READY = "report.ready"
     SYSTEM_KILLSWITCH = "system.killswitch"
     # Server-generated stream control event; never persisted to ``events``.

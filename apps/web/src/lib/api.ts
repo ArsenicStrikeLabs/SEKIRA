@@ -727,3 +727,383 @@ export async function verifyAuditLogs(engagementId: string): Promise<AuditVerifi
     `/api/v1/engagements/${engagementId}/audit-logs/verify`,
   );
 }
+
+// ---------------------------------------------------------------------------
+// Phase 3: chat, skills, playbooks, approvals, findings, traffic, artifacts
+// ---------------------------------------------------------------------------
+
+export interface AgentThread {
+  id: string;
+  engagement_id: string;
+  title: string;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatMessage {
+  id: number;
+  thread_id: string;
+  role: string;
+  content: string;
+  tool_call_id: string | null;
+  token_count: number;
+  created_at: string;
+}
+
+export interface SkillVersion {
+  id: string;
+  skill_id: string;
+  version: string;
+  manifest: Record<string, unknown>;
+  content: string;
+  checksum: string;
+  created_at: string;
+}
+
+export interface Skill {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  risk_level: string;
+  tags: string[];
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+  latest_version: SkillVersion | null;
+}
+
+export interface Playbook {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  version: number;
+  definition: Record<string, unknown>;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PlaybookStep {
+  id: string;
+  playbook_run_id: string;
+  step_key: string;
+  status: string;
+  attempt: number;
+  stage: string | null;
+  attack_technique: string | null;
+  output: Record<string, unknown>;
+  approval_id: string | null;
+  error: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PlaybookRun {
+  id: string;
+  engagement_id: string;
+  playbook_id: string;
+  playbook_slug: string | null;
+  objective_id: string | null;
+  status: string;
+  inputs: Record<string, unknown>;
+  outputs: Record<string, unknown>;
+  error: string | null;
+  created_by: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+  created_at: string;
+  updated_at: string;
+  steps: PlaybookStep[];
+}
+
+export interface Approval {
+  id: string;
+  engagement_id: string;
+  subject_type: string;
+  subject_id: string;
+  action: string;
+  target: string | null;
+  arguments: Record<string, unknown>;
+  rationale: string | null;
+  impact: string | null;
+  risk_level: string;
+  status: string;
+  fingerprint: string;
+  requested_by: string | null;
+  requested_by_actor: string | null;
+  decided_by: string | null;
+  decided_at: string | null;
+  consumed_at: string | null;
+  expires_at: string;
+  reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Finding {
+  id: string;
+  engagement_id: string;
+  objective_id: string | null;
+  company_id: string | null;
+  target_asset_id: string | null;
+  title: string;
+  severity: string;
+  cvss: number | null;
+  status: string;
+  category: string | null;
+  cwe: string | null;
+  owasp: string | null;
+  killchain_stage: string | null;
+  attack_tactic: string | null;
+  attack_technique: string | null;
+  description: string | null;
+  impact: string | null;
+  remediation: string | null;
+  reproduction_steps: string | null;
+  evidence: Array<Record<string, unknown>>;
+  owner_id: string | null;
+  verified_by: string | null;
+  verified_at: string | null;
+  false_positive_reason: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TrafficRecord {
+  id: number;
+  engagement_id: string;
+  run_id: string | null;
+  tool_call_id: string | null;
+  c2_session_id: string | null;
+  finding_id: string | null;
+  kind: string;
+  method: string | null;
+  host: string | null;
+  path: string | null;
+  status_code: number | null;
+  request_size: number;
+  response_size: number;
+  duration_ms: number;
+  started_at: string;
+  request_headers: Record<string, unknown>;
+  response_headers: Record<string, unknown>;
+  req_artifact_id: string | null;
+  resp_artifact_id: string | null;
+  pcap_artifact_id: string | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface Artifact {
+  id: string;
+  engagement_id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  created_by: string | null;
+  created_at: string;
+}
+
+export async function listThreads(engagementId: string): Promise<AgentThread[]> {
+  return apiFetch<AgentThread[]>(`/api/v1/engagements/${engagementId}/threads`);
+}
+
+export async function createThread(engagementId: string, title: string): Promise<AgentThread> {
+  return apiFetch<AgentThread>(`/api/v1/engagements/${engagementId}/threads`, {
+    method: "POST",
+    body: JSON.stringify({ title }),
+  });
+}
+
+export async function deleteThread(threadId: string): Promise<void> {
+  await apiFetch<void>(`/api/v1/threads/${threadId}`, { method: "DELETE" });
+}
+
+export async function listThreadMessages(threadId: string): Promise<ChatMessage[]> {
+  return apiFetch<ChatMessage[]>(`/api/v1/threads/${threadId}/messages`);
+}
+
+export async function postThreadMessage(
+  threadId: string,
+  input: { role?: string; content: string },
+): Promise<ChatMessage> {
+  return apiFetch<ChatMessage>(`/api/v1/threads/${threadId}/messages`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listSkills(): Promise<Skill[]> {
+  return apiFetch<Skill[]>("/api/v1/skills");
+}
+
+export async function createSkill(input: {
+  slug: string;
+  name: string;
+  description?: string;
+  risk_level?: string;
+  tags?: string[];
+  version?: string;
+  manifest?: Record<string, unknown>;
+  content?: string;
+}): Promise<Skill> {
+  return apiFetch<Skill>("/api/v1/skills", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listSkillVersions(skillId: string): Promise<SkillVersion[]> {
+  return apiFetch<SkillVersion[]>(`/api/v1/skills/${skillId}/versions`);
+}
+
+export async function createSkillVersion(
+  skillId: string,
+  input: { version: string; manifest?: Record<string, unknown>; content?: string },
+): Promise<SkillVersion> {
+  return apiFetch<SkillVersion>(`/api/v1/skills/${skillId}/versions`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listPlaybooks(): Promise<Playbook[]> {
+  return apiFetch<Playbook[]>("/api/v1/playbooks");
+}
+
+export async function createPlaybook(input: {
+  yaml?: string;
+  definition?: Record<string, unknown>;
+  replace?: boolean;
+}): Promise<Playbook> {
+  return apiFetch<Playbook>("/api/v1/playbooks", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function runPlaybook(
+  engagementId: string,
+  slug: string,
+  input: { inputs?: Record<string, unknown>; objective_id?: string } = {},
+): Promise<PlaybookRun> {
+  return apiFetch<PlaybookRun>(`/api/v1/engagements/${engagementId}/playbooks/${slug}/run`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listPlaybookRuns(engagementId: string): Promise<PlaybookRun[]> {
+  return apiFetch<PlaybookRun[]>(`/api/v1/engagements/${engagementId}/playbook-runs`);
+}
+
+export async function getPlaybookRun(runId: string): Promise<PlaybookRun> {
+  return apiFetch<PlaybookRun>(`/api/v1/playbook-runs/${runId}`);
+}
+
+export async function cancelPlaybookRun(runId: string): Promise<PlaybookRun> {
+  return apiFetch<PlaybookRun>(`/api/v1/playbook-runs/${runId}/cancel`, {
+    method: "POST",
+  });
+}
+
+export async function listApprovals(
+  engagementId: string,
+  status?: string,
+): Promise<Approval[]> {
+  const suffix = status ? `?status=${encodeURIComponent(status)}` : "";
+  return apiFetch<Approval[]>(`/api/v1/engagements/${engagementId}/approvals${suffix}`);
+}
+
+export async function decideApproval(
+  approvalId: string,
+  input: { decision: "approved" | "denied"; reason?: string },
+): Promise<Approval> {
+  return apiFetch<Approval>(`/api/v1/approvals/${approvalId}/decide`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listFindings(engagementId: string): Promise<Finding[]> {
+  return apiFetch<Finding[]>(`/api/v1/engagements/${engagementId}/findings`);
+}
+
+export async function createFinding(
+  engagementId: string,
+  input: {
+    title: string;
+    severity?: string;
+    status?: string;
+    cvss?: number;
+    killchain_stage?: string;
+    attack_technique?: string;
+    description?: string;
+    evidence?: Array<Record<string, unknown>>;
+  },
+): Promise<Finding> {
+  return apiFetch<Finding>(`/api/v1/engagements/${engagementId}/findings`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateFinding(
+  findingId: string,
+  input: Record<string, unknown>,
+): Promise<Finding> {
+  return apiFetch<Finding>(`/api/v1/findings/${findingId}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listTraffic(
+  engagementId: string,
+  filters: { run_id?: string; host?: string; method?: string; kind?: string } = {},
+): Promise<TrafficRecord[]> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value) {
+      params.set(key, value);
+    }
+  }
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return apiFetch<TrafficRecord[]>(`/api/v1/engagements/${engagementId}/traffic${suffix}`);
+}
+
+export async function getTrafficRecord(id: number): Promise<TrafficRecord> {
+  return apiFetch<TrafficRecord>(`/api/v1/traffic/${id}`);
+}
+
+export async function listArtifacts(engagementId: string): Promise<Artifact[]> {
+  return apiFetch<Artifact[]>(`/api/v1/engagements/${engagementId}/artifacts`);
+}
+
+export async function uploadArtifact(
+  engagementId: string,
+  input: { filename: string; content_type?: string; content_base64: string },
+): Promise<Artifact> {
+  return apiFetch<Artifact>(`/api/v1/engagements/${engagementId}/artifacts`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function artifactDownloadPath(artifactId: string): string {
+  return `/api/v1/artifacts/${artifactId}/download`;
+}
+
+export async function listEngagementRuns(engagementId: string): Promise<AgentRun[]> {
+  return apiFetch<AgentRun[]>(`/api/v1/engagements/${engagementId}/runs`);
+}
+
+export async function cancelRun(runId: string): Promise<AgentRun> {
+  return apiFetch<AgentRun>(`/api/v1/runs/${runId}/cancel`, { method: "POST" });
+}

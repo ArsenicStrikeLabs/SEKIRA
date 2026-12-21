@@ -23,6 +23,7 @@ os.environ["SEKIRA_SESSION_COOKIE_SECURE"] = "false"
 os.environ["SEKIRA_SSE_HEARTBEAT_SECONDS"] = "1"
 os.environ["SEKIRA_AGENT_EXECUTION_MODE"] = "inline"
 os.environ["SEKIRA_SANDBOX_BACKEND"] = "simulated"
+os.environ["SEKIRA_ARTIFACT_STORE_BACKEND"] = "memory"
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 os.environ["LITELLM_TELEMETRY"] = "False"
 os.environ["SEKIRA_LOG_LEVEL"] = "WARNING"
@@ -105,6 +106,25 @@ async def clean_database(database: Database) -> AsyncIterator[None]:
         await session.execute(text("ALTER TABLE events DISABLE TRIGGER ALL"))
         await session.execute(text("ALTER TABLE audit_logs DISABLE TRIGGER ALL"))
         await session.execute(text("ALTER TABLE logs DISABLE TRIGGER ALL"))
+        # Phase 3 traffic_records is append-only; its DELETE trigger would
+        # otherwise block TRUNCATE ... CASCADE cleanup between tests. Like the
+        # events/logs triggers above, triggers are re-enabled right after reset.
+        await session.execute(
+            text(
+                """
+                DO $$
+                DECLARE
+                    part REGCLASS;
+                BEGIN
+                    FOR part IN
+                        SELECT relid FROM pg_partition_tree('traffic_records'::regclass)
+                    LOOP
+                        EXECUTE format('ALTER TABLE %s DISABLE TRIGGER ALL', part);
+                    END LOOP;
+                END $$
+                """
+            )
+        )
         await session.execute(
             text(
                 "TRUNCATE TABLE events, logs, sessions, users, user_roles, secret_refs, "
@@ -112,7 +132,9 @@ async def clean_database(database: Database) -> AsyncIterator[None]:
                 "target_assets, scope_rules, objectives, llm_profiles, llm_calls, "
                 "agent_runs, agent_messages, tool_calls, metrics_daily, "
                 "mcp_servers, mcp_tool_permissions, shell_sessions, command_logs, "
-                "c2_sessions, c2_events "
+                "c2_sessions, c2_events, agent_threads, agent_chat_messages, approvals, "
+                "skills, skill_versions, playbooks, playbook_runs, playbook_steps, "
+                "findings, artifacts, traffic_records "
                 "RESTART IDENTITY CASCADE"
             )
         )
@@ -127,6 +149,22 @@ async def clean_database(database: Database) -> AsyncIterator[None]:
         await session.execute(text("ALTER TABLE events ENABLE TRIGGER ALL"))
         await session.execute(text("ALTER TABLE audit_logs ENABLE TRIGGER ALL"))
         await session.execute(text("ALTER TABLE logs ENABLE TRIGGER ALL"))
+        await session.execute(
+            text(
+                """
+                DO $$
+                DECLARE
+                    part REGCLASS;
+                BEGIN
+                    FOR part IN
+                        SELECT relid FROM pg_partition_tree('traffic_records'::regclass)
+                    LOOP
+                        EXECUTE format('ALTER TABLE %s ENABLE TRIGGER ALL', part);
+                    END LOOP;
+                END $$
+                """
+            )
+        )
         await session.commit()
     yield
 

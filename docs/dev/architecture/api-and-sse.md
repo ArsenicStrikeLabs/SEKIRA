@@ -1,8 +1,8 @@
 # SPA, SSE & API Contract
 
-> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–2 current; 3–5 planned · **Last verified:** 2026-12-21
+> **Status:** Current + Planned · **Audience:** Developer · **Phase:** 0–3 current; 4–5 planned · **Last verified:** 2026-12-21
 
-This document is the contract for the implemented API/SSE/SPA (Phase 0–2) and a
+This document is the contract for the implemented API/SSE/SPA (Phase 0–3) and a
 separate list of endpoints reserved for future phases. Endpoints in the
 **Planned** sections are not registered in the current API.
 
@@ -22,8 +22,10 @@ separate list of endpoints reserved for future phases. Endpoints in the
 - Ephemeral UI state uses Zustand 5.
 - Current SPA routes: `/login`, `/` (dashboard), `/engagements`,
   `/engagements/$engagementId`, `/engagements/$engagementId/sessions`,
-  `/engagements/$engagementId/terminal`, `/settings/llm`, `/settings/mcp`,
-  plus the not-found page. The full target route map is in
+  `/engagements/$engagementId/terminal`, `/engagements/$engagementId/chat`,
+  `/engagements/$engagementId/runs`, `/engagements/$engagementId/traffic`,
+  `/skills`, `/playbooks`, `/settings/llm`, `/settings/mcp`, plus the not-found
+  page. The full target route map is in
   [`../design/features-and-modules.md`](../design/features-and-modules.md#9-spa-page-map).
 
 ## SSE (Current)
@@ -63,21 +65,23 @@ phase that introduces their feature.
 | --- | --- | --- |
 | `run.started` | `run_id`, `objective_id`, `stage` | Yes (Phase 1) |
 | `run.finished` | `run_id`, `status`, `usage` | Yes (Phase 1) |
-| `agent.message.delta` | `run_id`, `message_id`, `delta` | Planned (Phase 3) |
-| `agent.chat.message` | `thread_id`, `message_id`, `role` | Planned (Phase 3) |
+| `agent.message.delta` | `run_id`, `message_id`, `delta` | Planned (future) |
+| `agent.chat.message` | `thread_id`, `message_id`, `role` | Yes (Phase 3) |
 | `tool.call` | `run_id`, `tool_name`, `status` | Yes (Phase 1) |
 | `tool.result` | `run_id`, `tool_name`, `status` | Yes (Phase 1) |
 | `shell.output` | `session_id`, `chunk`, `seq` | Yes (Phase 2) |
 | `c2.session.updated` | `c2_session_id`, `status`, `last_checkin_at` | Yes (Phase 2) |
 | `log` | `level`, `source`, `message`, `attrs` | Yes (Phase 1) |
-| `traffic.record` | `traffic_id`, request/response summary | Planned (Phase 3) |
+| `traffic.record` | `traffic_id`, request/response summary | Yes (Phase 3) |
 | `graph.updated` | `node_ids`, `edge_ids`, `stage`, `technique` | Planned (Phase 4) |
-| `killchain.updated` | `objective_id`, `from_stage`, `to_stage`, `tactic`, `technique` | Planned (Phase 4) |
-| `objective.updated` | `objective_id`, `status`, `progress` | Yes (Phase 1) |
-| `finding.updated` | `finding_id`, `status`, `severity` | Planned (Phase 3) |
+| `killchain.updated` | `objective_id`, `from_stage`, `to_stage`, `tactic`, `technique` | Yes (Phase 3 `killchain.transition` tool) |
+| `objective.updated` | `objective_id`, `status`, `progress` | Yes (Phase 1; progress tool in Phase 3) |
+| `finding.updated` | `finding_id`, `status`, `severity` | Yes (Phase 3) |
 | `stats.updated` | summary metrics that changed | Yes (Phase 1) |
-| `approval.requested` | `approval_id`, `risk_level` | Planned (Phase 3) |
-| `approval.decided` | `approval_id`, `status` | Planned (Phase 3) |
+| `approval.requested` | `approval_id`, `risk_level` | Yes (Phase 3) |
+| `approval.decided` | `approval_id`, `status` | Yes (Phase 3) |
+| `playbook.run.updated` | `run_id`, `playbook_id`, `status` | Yes (Phase 3) |
+| `playbook.step.updated` | `run_id`, `step_key`, `status`, `attempt` | Yes (Phase 3) |
 | `report.ready` | `report_id`, `artifact_id` | Planned (Phase 5) |
 | `system.killswitch` | `scope`, `target_id` | Yes (Phase 2) |
 | `resync` | `reason` (server-generated; never persisted) | Yes (Phase 0) |
@@ -119,7 +123,7 @@ Prefix `/api/v1`. Consistent error format:
 OpenAPI/Swagger is served at `/api/v1/docs` and `/api/v1/openapi.json` only when
 `SEKIRA_ENV` is not `production`.
 
-### Implemented endpoints (Phase 0–2)
+### Implemented endpoints (Phase 0–3)
 
 #### Health, Auth & Me
 
@@ -229,36 +233,49 @@ membership role.
 - `DELETE /llm-profiles/{id}`
 - `POST /llm-profiles/{id}/test`
 
+#### Phase 3: Skills, Chat, Approvals, Playbooks, Findings, Traffic, Artifacts
+
+- `GET /skills?tag=&risk_level=`
+- `POST /skills` (operator/admin)
+- `GET /skills/{id}`
+- `GET /skills/{id}/versions`
+- `POST /skills/{id}/versions` (operator/admin)
+- `GET /engagements/{id}/threads`
+- `POST /engagements/{id}/threads`
+- `DELETE /threads/{id}`
+- `GET /threads/{id}/messages`
+- `POST /threads/{id}/messages`
+- `GET /engagements/{id}/approvals?status=`
+- `GET /approvals/{id}`
+- `POST /approvals/{id}/decide` (decision `approved`/`denied`; denial requires a reason)
+- `GET /playbooks`
+- `POST /playbooks` (operator/admin; JSON `definition` or `yaml`)
+- `POST /engagements/{id}/playbooks/{slug}/run`
+- `GET /engagements/{id}/playbook-runs`
+- `GET /playbook-runs/{id}`
+- `POST /playbook-runs/{id}/resume`
+- `POST /playbook-runs/{id}/cancel`
+- `GET /engagements/{id}/findings?severity=&status=&objective_id=&company_id=&target_asset_id=`
+- `POST /engagements/{id}/findings`
+- `GET /findings/{id}`
+- `PATCH /findings/{id}`
+- `GET /engagements/{id}/traffic?run_id=&host=&method=&kind=&c2_session_id=&limit=`
+- `POST /engagements/{id}/traffic`
+- `GET /traffic/{id}`
+- `GET /engagements/{id}/artifacts`
+- `POST /engagements/{id}/artifacts` (bounded base64 upload)
+- `GET /artifacts/{id}`
+- `GET /artifacts/{id}/download` (RBAC-authorized, SHA-256 verified, audited)
+
+Shell exec (`POST /shell-sessions/{id}/exec`) accepts an optional `approval_id`
+for high-impact commands; denied high-impact/MCP approval-required calls return
+`details.approval_id` for the operator queue. Artifact downloads are audited
+and set `Cache-Control: no-store`.
+
 ### Planned endpoints (not implemented yet)
 
 These endpoints are reserved by the target design; the phase is shown for each
 group.
-
-#### Settings & libraries (Phase 3)
-
-- `GET /skills`
-- `POST /skills`
-- `GET /skills/{id}/versions`
-- `POST /skills/{id}/versions`
-
-#### Agent Chat & Findings (Phase 3)
-
-- `GET /engagements/{id}/threads`
-- `POST /engagements/{id}/threads`
-- `GET /threads/{id}/messages`
-- `POST /threads/{id}/messages`
-- `GET /engagements/{id}/findings`
-- `POST /engagements/{id}/findings`
-- `PATCH /findings/{id}`
-- `POST /approvals/{id}/decide`
-
-#### Playbooks (Phase 3)
-
-- `GET /playbooks`
-- `POST /playbooks`
-- `POST /engagements/{id}/playbooks/{slug}/run`
-- `GET /playbook-runs/{id}`
-- `POST /playbook-runs/{id}/cancel`
 
 #### Graph (Phase 4)
 
@@ -269,16 +286,10 @@ group.
 - `POST /engagements/{id}/graph/snapshots`
 - `GET /engagements/{id}/graph/snapshots/{snap}/diff`
 
-#### Traffic & Reports (Phase 3/5)
+#### Reports (Phase 5)
 
-- `GET /engagements/{id}/traffic?run_id=&host=&method=&c2_session_id=`
-- `GET /traffic/{id}`
 - `POST /engagements/{id}/reports`
 - `GET /reports/{id}`
-- `GET /artifacts/{id}/download`
-
-Artifact downloads (when implemented) pass through RBAC authorization and
-audit. Download URLs are short-lived.
 
 ## Internal Tool Contract
 
@@ -304,25 +315,29 @@ audit trail; `tool_calls.source` is `shell`, `mcp`, or `c2`):
 - `mcp.list_tools`
 - `mcp.call_tool`
 
+Phase 3 tools (all pass through the same middleware, audit, and redaction;
+`shell.exec` and `mcp.call_tool` accept an optional `approval_id` for
+approval-gated actions):
+
+- `skill.load` — load an immutable skill version (guidance only)
+- `playbook.run` — start a validated playbook run for the current objective
+- `finding.create` / `finding.update` — validated finding mutations
+- `artifact.store` — store bounded base64 evidence in the artifact store
+- `traffic.record` — append a redacted traffic record
+- `approval.request` — open a human-in-the-loop approval request
+- `killchain.transition` — validated objective stage transition
+- `objective.update_progress` — report objective progress/status
+
 Every tool call produces a `tool_calls` row and SSE `tool.call`/`tool.result`
 events; tool arguments are validated with strict Pydantic models and outputs
 are treated as untrusted observations.
 
-### Planned tools (Phase 3–5)
+### Planned tools (Phase 4)
 
-- `skill.load`
-- `playbook.run`
-- `killchain.transition`
 - `attack.map_technique`
 - `graph.upsert_node`
 - `graph.upsert_edge`
 - `graph.find_paths`
-- `finding.create`
-- `finding.update`
-- `objective.update_progress`
-- `artifact.store`
-- `traffic.record`
-- `approval.request`
 
-Long output will be truncated and stored in the S3-compatible object store as
-an artifact when that capability arrives.
+Long tool output is truncated and can be stored in the S3-compatible object
+store as an artifact via `artifact.store`.

@@ -43,6 +43,17 @@ async def run_event_maintenance(database: Database, settings: Settings) -> tuple
             text("SELECT sekira_drop_expired_log_partitions(:retention_days)"),
             {"retention_days": settings.log_retention_days},
         )
+        # Phase 3 traffic_records is also monthly range-partitioned; expired
+        # partitions are dropped whole, preserving the append-only contract for
+        # rows that remain in retention.
+        await session.execute(
+            text("SELECT sekira_ensure_traffic_partitions(:months_ahead)"),
+            {"months_ahead": settings.traffic_partition_months_ahead},
+        )
+        await session.execute(
+            text("SELECT sekira_drop_expired_traffic_partitions(:retention_days)"),
+            {"retention_days": settings.traffic_retention_days},
+        )
         # C2 simulation events have a 90-day retention window; they are not
         # part of the immutable audit chain (that chain is append-only).
         cutoff = datetime.now(UTC) - timedelta(days=settings.c2_event_retention_days)

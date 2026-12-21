@@ -32,7 +32,7 @@ import { useUiStore } from "@/store/ui";
 interface NavItem {
   label: string;
   icon: LucideIcon;
-  to?: "/" | "/engagements" | "/settings/llm" | "/settings/mcp";
+  to?: "/" | "/engagements" | "/settings/llm" | "/settings/mcp" | "/skills" | "/playbooks";
   phase: string;
 }
 
@@ -41,13 +41,13 @@ const NAV_ITEMS: NavItem[] = [
   { label: "Engagements", icon: FolderKanban, to: "/engagements", phase: "Phase 1" },
   { label: "Kill Chain", icon: Waypoints, phase: "Phase 4" },
   { label: "Attack Graph", icon: Network, phase: "Phase 4" },
-  { label: "Chat & Runs", icon: SquareTerminal, phase: "Phase 3" },
+  { label: "Chat & Runs", icon: SquareTerminal, to: "/engagements", phase: "Phase 3" },
   { label: "Sessions & C2", icon: RadioTower, to: "/engagements", phase: "Phase 2" },
-  { label: "Traffic", icon: Globe, phase: "Phase 3" },
+  { label: "Traffic", icon: Globe, to: "/engagements", phase: "Phase 3" },
   { label: "Logs & Audit", icon: ScrollText, phase: "Phase 2" },
   { label: "Reports", icon: FileText, phase: "Phase 5" },
-  { label: "Skills", icon: Wrench, phase: "Phase 3" },
-  { label: "Playbooks", icon: BookOpen, phase: "Phase 3" },
+  { label: "Skills", icon: Wrench, to: "/skills", phase: "Phase 3" },
+  { label: "Playbooks", icon: BookOpen, to: "/playbooks", phase: "Phase 3" },
   { label: "LLM Settings", icon: Settings, to: "/settings/llm", phase: "Phase 1" },
   { label: "MCP Registry", icon: RadioTower, to: "/settings/mcp", phase: "Phase 2" },
 ];

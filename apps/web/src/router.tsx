@@ -11,6 +11,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { Button } from "@/components/ui/button";
 import { meQueryOptions } from "@/lib/queries";
+import { ChatPage } from "@/pages/chat-page";
 import { DashboardPage } from "@/pages/dashboard-page";
 import { EngagementDetailPage } from "@/pages/engagement-detail-page";
 import { EngagementsPage } from "@/pages/engagements-page";
@@ -18,8 +19,12 @@ import { LLMSettingsPage } from "@/pages/llm-settings-page";
 import { LoginPage } from "@/pages/login-page";
 import { McpSettingsPage } from "@/pages/mcp-settings-page";
 import { NotFoundPage } from "@/pages/not-found-page";
+import { PlaybooksPage } from "@/pages/playbooks-page";
+import { RunsPage } from "@/pages/runs-page";
 import { SessionsPage } from "@/pages/sessions-page";
+import { SkillsPage } from "@/pages/skills-page";
 import { TerminalPage } from "@/pages/terminal-page";
+import { TrafficPage } from "@/pages/traffic-page";
 
 export interface RouterContext {
   queryClient: QueryClient;
@@ -107,6 +112,51 @@ const mcpSettingsRoute = createRoute({
   component: McpSettingsPage,
 });
 
+const skillsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/skills",
+  beforeLoad: async ({ context }) => {
+    await requireSession(context);
+  },
+  component: SkillsPage,
+});
+
+const playbooksRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/playbooks",
+  beforeLoad: async ({ context }) => {
+    await requireSession(context);
+  },
+  component: PlaybooksPage,
+});
+
+const chatRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/engagements/$engagementId/chat",
+  beforeLoad: async ({ context }) => {
+    await requireSession(context);
+  },
+  component: ChatPage,
+});
+
+const trafficRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/engagements/$engagementId/traffic",
+  beforeLoad: async ({ context }) => {
+    await requireSession(context);
+  },
+  component: TrafficPage,
+});
+
+const runsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/engagements/$engagementId/runs",
+  beforeLoad: async ({ context }) => {
+    await requireSession(context);
+  },
+  component: RunsPage,
+});
+
 const sessionsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/engagements/$engagementId/sessions",
@@ -134,6 +184,11 @@ const routeTree = rootRoute.addChildren([
   engagementDetailRoute,
   llmSettingsRoute,
   mcpSettingsRoute,
+  skillsRoute,
+  playbooksRoute,
+  chatRoute,
+  trafficRoute,
+  runsRoute,
   sessionsRoute,
   terminalRoute,
 ]);

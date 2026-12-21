@@ -35,23 +35,34 @@ from sekira.llm_runtime import (
     MAX_BUDGET_TOOL_CALLS,
 )
 from sekira.models import (
+    AgentChatMessage,
     AgentMessage,
     AgentRun,
+    AgentThread,
+    Approval,
+    Artifact,
     AuditLog,
     C2Event,
     C2Session,
     CommandLog,
     Company,
     Engagement,
+    Finding,
     LlmProfile,
     Log,
     McpServer,
     McpToolPermission,
     Objective,
+    Playbook,
+    PlaybookRun,
+    PlaybookStep,
     ScopeRule,
     ShellSession,
+    Skill,
+    SkillVersion,
     TargetAsset,
     ToolCall,
+    TrafficRecord,
     User,
 )
 
@@ -1030,6 +1041,8 @@ class ShellExecRequest(BaseModel):
     command: str | list[str]
     cwd: str | None = Field(default=None, max_length=512)
     timeout_seconds: float | None = Field(default=None, gt=0, le=3600)
+    # Matching approved approval record authorizes a high-impact executable.
+    approval_id: uuid.UUID | None = None
 
 
 class ShellExecOut(BaseModel):
@@ -1149,3 +1162,547 @@ class AuditVerificationOut(BaseModel):
     first_invalid_id: int | None = None
     reason: str | None = None
     chain_scope: str = "global"
+
+
+# --- Phase 3: chat, skills, playbooks, approvals, findings, traffic, artifacts ---
+
+
+class SkillCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    slug: str = Field(min_length=1, max_length=128)
+    name: str = Field(min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=4000)
+    risk_level: RiskLevel = RiskLevel.LOW
+    tags: list[str] = Field(default_factory=list)
+    version: str = Field(default="1.0.0", min_length=1, max_length=64)
+    manifest: dict[str, Any] = Field(default_factory=dict)
+    content: str = Field(default="", max_length=64000)
+
+
+class SkillVersionCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: str = Field(min_length=1, max_length=64)
+    manifest: dict[str, Any] = Field(default_factory=dict)
+    content: str = Field(default="", max_length=64000)
+
+
+class SkillVersionOut(BaseModel):
+    id: uuid.UUID
+    skill_id: uuid.UUID
+    version: str
+    manifest: dict[str, Any]
+    content: str
+    checksum: str
+    created_at: datetime
+
+    @classmethod
+    def from_version(cls, row: SkillVersion) -> Self:
+        return cls(
+            id=row.id,
+            skill_id=row.skill_id,
+            version=row.version,
+            manifest=row.manifest or {},
+            content=row.content,
+            checksum=row.checksum,
+            created_at=row.created_at,
+        )
+
+
+class SkillOut(BaseModel):
+    id: uuid.UUID
+    slug: str
+    name: str
+    description: str | None
+    risk_level: str
+    tags: list[str]
+    created_by: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+    latest_version: SkillVersionOut | None = None
+
+    @classmethod
+    def from_skill(cls, skill: Skill, *, latest: SkillVersion | None = None) -> Self:
+        return cls(
+            id=skill.id,
+            slug=skill.slug,
+            name=skill.name,
+            description=skill.description,
+            risk_level=skill.risk_level,
+            tags=list(skill.tags or []),
+            created_by=skill.created_by,
+            created_at=skill.created_at,
+            updated_at=skill.updated_at,
+            latest_version=SkillVersionOut.from_version(latest) if latest is not None else None,
+        )
+
+
+class PlaybookCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    definition: dict[str, Any] | None = None
+    yaml: str | None = Field(default=None, max_length=256000)
+    replace: bool = False
+
+    @model_validator(mode="after")
+    def _exactly_one_source(self) -> Self:
+        provided = int(self.definition is not None) + int(self.yaml is not None)
+        if provided != 1:
+            raise ValueError("provide exactly one of 'definition' or 'yaml'")
+        return self
+
+
+class PlaybookOut(BaseModel):
+    id: uuid.UUID
+    slug: str
+    name: str
+    description: str | None
+    version: int
+    definition: dict[str, Any]
+    created_by: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_playbook(cls, playbook: Playbook) -> Self:
+        return cls(
+            id=playbook.id,
+            slug=playbook.slug,
+            name=playbook.name,
+            description=playbook.description,
+            version=playbook.version,
+            definition=playbook.definition or {},
+            created_by=playbook.created_by,
+            created_at=playbook.created_at,
+            updated_at=playbook.updated_at,
+        )
+
+
+class PlaybookRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    objective_id: uuid.UUID | None = None
+
+
+class PlaybookStepOut(BaseModel):
+    id: uuid.UUID
+    playbook_run_id: uuid.UUID
+    step_key: str
+    status: str
+    attempt: int
+    stage: str | None
+    attack_technique: str | None
+    output: dict[str, Any]
+    approval_id: uuid.UUID | None
+    error: str | None
+    started_at: datetime | None
+    ended_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_step(cls, step: PlaybookStep) -> Self:
+        return cls(
+            id=step.id,
+            playbook_run_id=step.playbook_run_id,
+            step_key=step.step_key,
+            status=step.status,
+            attempt=step.attempt,
+            stage=step.stage.value if step.stage is not None else None,
+            attack_technique=step.attack_technique,
+            output=step.output or {},
+            approval_id=step.approval_id,
+            error=step.error,
+            started_at=step.started_at,
+            ended_at=step.ended_at,
+            created_at=step.created_at,
+            updated_at=step.updated_at,
+        )
+
+
+class PlaybookRunOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    playbook_id: uuid.UUID
+    playbook_slug: str | None = None
+    objective_id: uuid.UUID | None
+    status: str
+    inputs: dict[str, Any]
+    outputs: dict[str, Any]
+    error: str | None
+    created_by: uuid.UUID | None
+    started_at: datetime | None
+    ended_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+    steps: list[PlaybookStepOut] = Field(default_factory=list)
+
+    @classmethod
+    def from_run(
+        cls,
+        run: PlaybookRun,
+        *,
+        steps: list[PlaybookStep] | None = None,
+        playbook_slug: str | None = None,
+    ) -> Self:
+        return cls(
+            id=run.id,
+            engagement_id=run.engagement_id,
+            playbook_id=run.playbook_id,
+            playbook_slug=playbook_slug,
+            objective_id=run.objective_id,
+            status=run.status,
+            inputs=run.inputs or {},
+            outputs=run.outputs or {},
+            error=run.error,
+            created_by=run.created_by,
+            started_at=run.started_at,
+            ended_at=run.ended_at,
+            created_at=run.created_at,
+            updated_at=run.updated_at,
+            steps=[PlaybookStepOut.from_step(step) for step in (steps or [])],
+        )
+
+
+class ThreadCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=200)
+
+
+class ChatMessageCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: str = Field(default="user", max_length=16)
+    content: str = Field(min_length=1, max_length=16000)
+    tool_call_id: uuid.UUID | None = None
+    token_count: int = Field(default=0, ge=0)
+
+
+class ChatMessageOut(BaseModel):
+    id: int
+    thread_id: uuid.UUID
+    role: str
+    content: str
+    tool_call_id: uuid.UUID | None
+    token_count: int
+    created_at: datetime
+
+    @classmethod
+    def from_message(cls, message: AgentChatMessage) -> Self:
+        return cls(
+            id=message.id,
+            thread_id=message.thread_id,
+            role=message.role,
+            content=message.content,
+            tool_call_id=message.tool_call_id,
+            token_count=message.token_count,
+            created_at=message.created_at,
+        )
+
+
+class ThreadOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    title: str
+    created_by: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_thread(cls, thread: AgentThread) -> Self:
+        return cls(
+            id=thread.id,
+            engagement_id=thread.engagement_id,
+            title=thread.title,
+            created_by=thread.created_by,
+            created_at=thread.created_at,
+            updated_at=thread.updated_at,
+        )
+
+
+class ApprovalDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: str = Field(min_length=1, max_length=16)
+    reason: str | None = Field(default=None, max_length=4000)
+
+
+class ApprovalOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    subject_type: str
+    subject_id: str
+    action: str
+    target: str | None
+    arguments: dict[str, Any]
+    rationale: str | None
+    impact: str | None
+    risk_level: str
+    status: str
+    fingerprint: str
+    requested_by: uuid.UUID | None
+    requested_by_actor: str | None
+    decided_by: uuid.UUID | None
+    decided_at: datetime | None
+    consumed_at: datetime | None
+    expires_at: datetime
+    reason: str | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_approval(cls, approval: Approval) -> Self:
+        return cls(
+            id=approval.id,
+            engagement_id=approval.engagement_id,
+            subject_type=approval.subject_type,
+            subject_id=approval.subject_id,
+            action=approval.action,
+            target=approval.target,
+            arguments=approval.arguments or {},
+            rationale=approval.rationale,
+            impact=approval.impact,
+            risk_level=approval.risk_level,
+            status=approval.status,
+            fingerprint=approval.fingerprint,
+            requested_by=approval.requested_by,
+            requested_by_actor=approval.requested_by_actor,
+            decided_by=approval.decided_by,
+            decided_at=approval.decided_at,
+            consumed_at=approval.consumed_at,
+            expires_at=approval.expires_at,
+            reason=approval.reason,
+            created_at=approval.created_at,
+            updated_at=approval.updated_at,
+        )
+
+
+class FindingCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=500)
+    severity: str = Field(default="medium", max_length=16)
+    cvss: float | None = Field(default=None, ge=0, le=10)
+    status: str = Field(default="open", max_length=24)
+    category: str | None = Field(default=None, max_length=128)
+    cwe: str | None = Field(default=None, max_length=32)
+    owasp: str | None = Field(default=None, max_length=64)
+    killchain_stage: str | None = Field(default=None, max_length=64)
+    attack_tactic: str | None = Field(default=None, max_length=16)
+    attack_technique: str | None = Field(default=None, max_length=32)
+    objective_id: uuid.UUID | None = None
+    company_id: uuid.UUID | None = None
+    target_asset_id: uuid.UUID | None = None
+    description: str | None = Field(default=None, max_length=16000)
+    impact: str | None = Field(default=None, max_length=16000)
+    remediation: str | None = Field(default=None, max_length=16000)
+    reproduction_steps: str | None = Field(default=None, max_length=16000)
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    owner_id: uuid.UUID | None = None
+
+
+class FindingUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1, max_length=500)
+    severity: str | None = Field(default=None, max_length=16)
+    cvss: float | None = Field(default=None, ge=0, le=10)
+    status: str | None = Field(default=None, max_length=24)
+    category: str | None = Field(default=None, max_length=128)
+    cwe: str | None = Field(default=None, max_length=32)
+    owasp: str | None = Field(default=None, max_length=64)
+    killchain_stage: str | None = Field(default=None, max_length=64)
+    attack_tactic: str | None = Field(default=None, max_length=16)
+    attack_technique: str | None = Field(default=None, max_length=32)
+    objective_id: uuid.UUID | None = None
+    company_id: uuid.UUID | None = None
+    target_asset_id: uuid.UUID | None = None
+    description: str | None = Field(default=None, max_length=16000)
+    impact: str | None = Field(default=None, max_length=16000)
+    remediation: str | None = Field(default=None, max_length=16000)
+    reproduction_steps: str | None = Field(default=None, max_length=16000)
+    evidence: list[dict[str, Any]] | None = None
+    owner_id: uuid.UUID | None = None
+    false_positive_reason: str | None = Field(default=None, max_length=4000)
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("at least one field must be provided")
+        _reject_explicit_nulls(self, ("title", "severity", "status", "evidence", "owner_id"))
+        return self
+
+
+class FindingOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    objective_id: uuid.UUID | None
+    company_id: uuid.UUID | None
+    target_asset_id: uuid.UUID | None
+    title: str
+    severity: str
+    cvss: float | None
+    status: str
+    category: str | None
+    cwe: str | None
+    owasp: str | None
+    killchain_stage: str | None
+    attack_tactic: str | None
+    attack_technique: str | None
+    description: str | None
+    impact: str | None
+    remediation: str | None
+    reproduction_steps: str | None
+    evidence: list[dict[str, Any]]
+    owner_id: uuid.UUID | None
+    verified_by: uuid.UUID | None
+    verified_at: datetime | None
+    false_positive_reason: str | None
+    created_by: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_finding(cls, finding: Finding) -> Self:
+        return cls(
+            id=finding.id,
+            engagement_id=finding.engagement_id,
+            objective_id=finding.objective_id,
+            company_id=finding.company_id,
+            target_asset_id=finding.target_asset_id,
+            title=finding.title,
+            severity=finding.severity,
+            cvss=finding.cvss,
+            status=finding.status,
+            category=finding.category,
+            cwe=finding.cwe,
+            owasp=finding.owasp,
+            killchain_stage=finding.killchain_stage.value
+            if finding.killchain_stage is not None
+            else None,
+            attack_tactic=finding.attack_tactic,
+            attack_technique=finding.attack_technique,
+            description=finding.description,
+            impact=finding.impact,
+            remediation=finding.remediation,
+            reproduction_steps=finding.reproduction_steps,
+            evidence=list(finding.evidence) if isinstance(finding.evidence, list) else [],
+            owner_id=finding.owner_id,
+            verified_by=finding.verified_by,
+            verified_at=finding.verified_at,
+            false_positive_reason=finding.false_positive_reason,
+            created_by=finding.created_by,
+            created_at=finding.created_at,
+            updated_at=finding.updated_at,
+        )
+
+
+class TrafficRecordCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str = Field(min_length=1, max_length=16)
+    method: str | None = Field(default=None, max_length=16)
+    host: str | None = Field(default=None, max_length=253)
+    path: str | None = Field(default=None, max_length=4096)
+    status_code: int | None = Field(default=None, ge=100, le=599)
+    request_size: int = Field(default=0, ge=0)
+    response_size: int = Field(default=0, ge=0)
+    duration_ms: int = Field(default=0, ge=0)
+    started_at: datetime | None = None
+    request_headers: dict[str, Any] = Field(default_factory=dict)
+    response_headers: dict[str, Any] = Field(default_factory=dict)
+    request_preview: str | None = Field(default=None, max_length=64000)
+    response_preview: str | None = Field(default=None, max_length=64000)
+    run_id: uuid.UUID | None = None
+    tool_call_id: uuid.UUID | None = None
+    c2_session_id: uuid.UUID | None = None
+    finding_id: uuid.UUID | None = None
+    req_artifact_id: uuid.UUID | None = None
+    resp_artifact_id: uuid.UUID | None = None
+    pcap_artifact_id: uuid.UUID | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class TrafficRecordOut(BaseModel):
+    id: int
+    engagement_id: uuid.UUID
+    run_id: uuid.UUID | None
+    tool_call_id: uuid.UUID | None
+    c2_session_id: uuid.UUID | None
+    finding_id: uuid.UUID | None
+    kind: str
+    method: str | None
+    host: str | None
+    path: str | None
+    status_code: int | None
+    request_size: int
+    response_size: int
+    duration_ms: int
+    started_at: datetime
+    request_headers: dict[str, Any]
+    response_headers: dict[str, Any]
+    req_artifact_id: uuid.UUID | None
+    resp_artifact_id: uuid.UUID | None
+    pcap_artifact_id: uuid.UUID | None
+    metadata: dict[str, Any]
+
+    @classmethod
+    def from_record(cls, record: TrafficRecord) -> Self:
+        return cls(
+            id=record.id,
+            engagement_id=record.engagement_id,
+            run_id=record.run_id,
+            tool_call_id=record.tool_call_id,
+            c2_session_id=record.c2_session_id,
+            finding_id=record.finding_id,
+            kind=record.kind,
+            method=record.method,
+            host=record.host,
+            path=record.path,
+            status_code=record.status_code,
+            request_size=record.request_size,
+            response_size=record.response_size,
+            duration_ms=record.duration_ms,
+            started_at=record.started_at,
+            request_headers=record.request_headers or {},
+            response_headers=record.response_headers or {},
+            req_artifact_id=record.req_artifact_id,
+            resp_artifact_id=record.resp_artifact_id,
+            pcap_artifact_id=record.pcap_artifact_id,
+            metadata=record.record_metadata or {},
+        )
+
+
+class ArtifactCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str = Field(min_length=1, max_length=255)
+    content_type: str = Field(default="application/octet-stream", max_length=128)
+    content_base64: str = Field(min_length=1, max_length=8_000_000)
+
+
+class ArtifactOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    filename: str
+    content_type: str
+    size_bytes: int
+    sha256: str
+    created_by: uuid.UUID | None
+    created_at: datetime
+
+    @classmethod
+    def from_artifact(cls, artifact: Artifact) -> Self:
+        return cls(
+            id=artifact.id,
+            engagement_id=artifact.engagement_id,
+            filename=artifact.filename,
+            content_type=artifact.content_type,
+            size_bytes=artifact.size_bytes,
+            sha256=artifact.sha256,
+            created_by=artifact.created_by,
+            created_at=artifact.created_at,
+        )

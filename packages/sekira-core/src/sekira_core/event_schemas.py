@@ -106,6 +106,19 @@ class StatsUpdatedData(_EventData):
     model_config = ConfigDict(extra="allow", allow_inf_nan=False)
 
 
+class PlaybookRunUpdatedData(_EventData):
+    run_id: str
+    playbook_id: str
+    status: str
+
+
+class PlaybookStepUpdatedData(_EventData):
+    run_id: str
+    step_key: str
+    status: str
+    attempt: int = 1
+
+
 class ApprovalRequestedData(_EventData):
     approval_id: str
     risk_level: str
@@ -142,6 +155,8 @@ PAYLOAD_MODELS: dict[EventType, type[BaseModel]] = {
     EventType.OBJECTIVE_UPDATED: ObjectiveUpdatedData,
     EventType.FINDING_UPDATED: FindingUpdatedData,
     EventType.STATS_UPDATED: StatsUpdatedData,
+    EventType.PLAYBOOK_RUN_UPDATED: PlaybookRunUpdatedData,
+    EventType.PLAYBOOK_STEP_UPDATED: PlaybookStepUpdatedData,
     EventType.APPROVAL_REQUESTED: ApprovalRequestedData,
     EventType.APPROVAL_DECIDED: ApprovalDecidedData,
     EventType.REPORT_READY: ReportReadyData,
