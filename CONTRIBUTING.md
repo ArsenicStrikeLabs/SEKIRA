@@ -159,6 +159,10 @@ make cve-scan
 
 ## Pull requests
 
+- Base every new PR branch on the latest `origin/main` (`git fetch origin` and
+  branch from `origin/main`). Do not reuse a branch after its PR was
+  squash-merged; create a fresh branch or cherry-pick/rebase only the new
+  commit (`git rebase --onto origin/main <old-head> <branch>`) before pushing.
 - Keep changes scoped and explain the security impact when touching scope,
   authorization, secrets, agent runtime, or sandbox boundaries.
 - Ensure ruff, mypy, backend tests, and web checks pass before opening a PR.
