@@ -7,7 +7,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sekira_core.model_ref import parse_model_ref
@@ -23,7 +23,7 @@ from sekira.llm import (
     LLMRequest,
     sanitize_error_text,
 )
-from sekira.logs import write_log
+from sekira.log_writer import write_log
 from sekira.models import LlmCall, LlmProfile, MetricDaily, TargetAsset
 from sekira.observability import record_llm_call as record_llm_metric
 from sekira.secrets import SecretStore, SecretStoreError
@@ -46,6 +46,9 @@ class LLMGenerationParams(BaseModel):
     max_tokens: int = Field(default=4096, ge=1, le=100_000)
     timeout_s: float = Field(default=90.0, gt=0.0, le=600.0)
     top_p: float | None = Field(default=None, gt=0.0, le=1.0)
+    # Set false for reasoning-capable providers that otherwise spend the
+    # entire max_tokens budget on hidden reasoning and return empty content.
+    enable_thinking: bool | None = None
 
 
 class BudgetExhausted(Exception):
@@ -54,6 +57,17 @@ class BudgetExhausted(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class AgentRuntimeSettings(Protocol):
+    """Settings attributes needed to build default run budgets."""
+
+    agent_default_max_iterations: int
+    agent_default_max_tokens: int
+    agent_default_max_cost_usd: float
+    agent_default_max_tool_calls: int
+    agent_default_max_duration_seconds: int
+    agent_max_observation_chars: int
 
 
 @dataclass(slots=True)
@@ -124,6 +138,22 @@ class RunBudget:
             "max_tool_calls": self.max_tool_calls,
             "max_duration_seconds": self.max_duration_seconds,
         }
+
+
+def default_run_budget(settings: AgentRuntimeSettings) -> RunBudget:
+    """Build the default per-run budget from process settings.
+
+    Owned by the LLM runtime module (the lowest layer that understands
+    budgets) so the objectives module does not need to import the agent loop.
+    """
+
+    return RunBudget(
+        max_iterations=settings.agent_default_max_iterations,
+        max_tokens=settings.agent_default_max_tokens,
+        max_cost_usd=settings.agent_default_max_cost_usd,
+        max_tool_calls=settings.agent_default_max_tool_calls,
+        max_duration_seconds=settings.agent_default_max_duration_seconds,
+    )
 
 
 @dataclass(slots=True)
@@ -516,6 +546,7 @@ async def complete_with_fallback(
                 max_tokens=max_tokens,
                 top_p=params.top_p,
                 timeout_s=params.timeout_s,
+                enable_thinking=params.enable_thinking,
                 base_url=profile.base_url if same_provider_as_primary else None,
                 api_key=attempt_api_key if same_provider_as_primary else None,
                 include_stream_usage=not retried_stream_usage,

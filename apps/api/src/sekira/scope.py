@@ -22,7 +22,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sekira.audit import write_audit_log
+from sekira.audit_log import write_audit_log
 from sekira.config import Settings
 from sekira.errors import AppError
 from sekira.models import ScopeRule
@@ -63,6 +63,7 @@ _DEFAULT_BLOCKED_HOSTS = frozenset(
 _NETWORK_TOOL_TARGETS: dict[str, str] = {
     "curl": "url",
     "wget": "url",
+    "redis-cli": "host",
     "ping": "host",
     "dig": "host",
     "nslookup": "host",
@@ -609,6 +610,7 @@ _CURL_OPTIONS_WITH_VALUE = frozenset(
         "-b",
         "-c",
         "-d",
+        "-D",
         "-e",
         "-F",
         "-H",
@@ -632,6 +634,7 @@ _CURL_OPTIONS_WITH_VALUE = frozenset(
         "--data-binary",
         "--data-raw",
         "--data-urlencode",
+        "--dump-header",
         "--form",
         "--header",
         "--interface",
@@ -857,6 +860,14 @@ def extract_targets_from_arguments(arguments: dict[str, Any]) -> list[dict[str, 
         normalized = target.strip()
         if not normalized:
             return
+        # UUIDs are entity references (e.g. target_asset_id) and leading-slash
+        # values are URL paths, not network destinations; the handler resolves
+        # and scope-checks the actual asset/target value.
+        if normalized.startswith("/") or re.fullmatch(
+            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+            normalized,
+        ):
+            return
         entry: dict[str, Any] = {"target": normalized}
         if port is not None:
             entry["port"] = port
@@ -872,15 +883,27 @@ def extract_targets_from_arguments(arguments: dict[str, Any]) -> list[dict[str, 
                 for target in _extract_command_targets(value):
                     add(target)
             # Any URL-shaped argument value is a network target regardless of
-            # the surrounding key name or nesting shape.
-            for url in _extract_urls_from_text(value):
-                add(url)
-            # Bare host/IP positional arguments (e.g. ``args: "evil.example"``
-            # or ``args: "evil"``) are targets without a URL scheme/standard key.
+            # the surrounding key name or nesting shape. Command strings are
+            # parsed by network-tool argument awareness instead, so request
+            # bodies (e.g. XML namespaces in curl -d) are not misclassified.
+            if not (key_hint is not None and _is_command_key(key_hint)):
+                for url in _extract_urls_from_text(value):
+                    add(url)
+            # Bare hosts are only treated as targets in explicit target,
+            # command, or ``args`` contexts. Arbitrary metadata strings such as
+            # ``"source": "shell.exec"`` must not be mistaken for hostnames.
             allow_single = key_hint is not None and (
                 _is_target_key(key_hint) or key_hint.lower() == "args"
             )
-            if _looks_like_bare_target(value, allow_single_label=allow_single):
+            if (
+                key_hint is not None
+                and (
+                    _is_target_key(key_hint)
+                    or _is_command_key(key_hint)
+                    or key_hint.lower() == "args"
+                )
+                and _looks_like_bare_target(value, allow_single_label=allow_single)
+            ):
                 add(value)
             return
         if isinstance(value, dict):
@@ -890,11 +913,10 @@ def extract_targets_from_arguments(arguments: dict[str, Any]) -> list[dict[str, 
                 if not isinstance(key, str):
                     continue
                 if _is_command_key(key) and isinstance(item, str | list):
+                    # Command parsing handles URL targets itself; scanning the raw
+                    # command text would misclassify URLs inside request bodies.
                     for target in _extract_command_targets(item):
                         add(target, port=port, protocol=protocol)
-                    if isinstance(item, str):
-                        for url in _extract_urls_from_text(item):
-                            add(url, port=port, protocol=protocol)
                     continue
                 if _is_target_key(key):
                     if isinstance(item, str):
@@ -921,10 +943,10 @@ def extract_targets_from_arguments(arguments: dict[str, Any]) -> list[dict[str, 
                 elif isinstance(item, dict | list):
                     visit(item, key)
                 elif isinstance(item, str):
+                    # Non-target metadata values only yield URLs, never bare
+                    # dotted words (e.g. evidence.source="shell.exec").
                     for url in _extract_urls_from_text(item):
                         add(url, port=port, protocol=protocol)
-                    if _looks_like_bare_target(item):
-                        add(item, port=port, protocol=protocol)
         elif isinstance(value, list):
             for item in value:
                 visit(item, key_hint)
@@ -1039,6 +1061,56 @@ def extract_network_targets_from_command(command: list[str]) -> list[str]:
     if kind is None:
         return []
     candidates = command[1:]
+    if executable == "redis-cli":
+        # Redis CLI host is an option value (``-h host``), while the final
+        # operand is a Redis subcommand (e.g. INFO/GET), not a destination.
+        redis_targets: list[str] = []
+        index = 0
+        while index < len(candidates):
+            token = candidates[index]
+            if token in {"-h", "--host", "-u", "--uri"} and index + 1 < len(candidates):
+                redis_targets.append(candidates[index + 1])
+                index += 2
+                continue
+            if token.startswith(("--host=", "--uri=")):
+                redis_targets.append(token.split("=", 1)[1])
+            elif (token.startswith("-h") and len(token) > 2) or (
+                token.startswith("-u") and len(token) > 2
+            ):
+                redis_targets.append(token[2:])
+            index += 1
+        return list(dict.fromkeys(item for item in redis_targets if item))
+    if executable in {"dig", "nslookup", "host"}:
+        # DNS query tools take a hostname operand plus record types/options
+        # (A, ANY, +short, @server). Only host/IP-like operands are targets.
+        record_types = {
+            "A",
+            "AAAA",
+            "ANY",
+            "AXFR",
+            "CAA",
+            "CNAME",
+            "DNSKEY",
+            "DS",
+            "HINFO",
+            "IXFR",
+            "MX",
+            "NAPTR",
+            "NS",
+            "PTR",
+            "SOA",
+            "SRV",
+            "TXT",
+        }
+        dns_targets = []
+        for token in candidates:
+            if token.startswith(("-", "+")) or token.upper() in record_types:
+                continue
+            if token.startswith("@"):
+                token = token[1:]
+            if token and not token.isdigit():
+                dns_targets.append(token)
+        return list(dict.fromkeys(dns_targets))
     if kind == "host":
         # Skip flags and pure numeric operands (ports) conservatively so
         # ``nc host 80`` and ``nmap -p 80 host`` both extract the host.

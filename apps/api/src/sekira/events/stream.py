@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
 from uuid import UUID
 
 from fastapi import Request
@@ -236,13 +234,3 @@ def stream_response(
             "X-Accel-Buffering": "no",
         },
     )
-
-
-def decode_notification(payload: str) -> int | None:
-    """Small helper used by broadcaster tests and future tooling."""
-
-    try:
-        parsed: dict[str, Any] = json.loads(payload)
-        return int(parsed["id"])
-    except (ValueError, KeyError, TypeError):
-        return None

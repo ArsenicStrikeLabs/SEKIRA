@@ -55,7 +55,7 @@ async def run_event_maintenance(database: Database, settings: Settings) -> tuple
             text("SELECT sekira_drop_expired_traffic_partitions(:retention_days)"),
             {"retention_days": settings.traffic_retention_days},
         )
-        # C2 simulation events have a 90-day retention window; they are not
+        # C2 events have a 90-day retention window; they are not
         # part of the immutable audit chain (that chain is append-only).
         cutoff = datetime.now(UTC) - timedelta(days=settings.c2_event_retention_days)
         await session.execute(delete(C2Event).where(C2Event.created_at < cutoff))

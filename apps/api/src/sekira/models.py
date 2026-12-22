@@ -32,6 +32,7 @@ from sekira_core.domain import (
     SHELL_SESSION_STATUS_VALUES,
     TARGET_ASSET_KIND_VALUES,
     TARGET_ASSET_STATUS_VALUES,
+    TOOL_CALL_SOURCE_VALUES,
     TRAFFIC_KIND_VALUES,
 )
 from sekira_core.events import PERSISTABLE_EVENT_TYPES
@@ -690,7 +691,7 @@ class AgentMessage(Base):
 
 
 class ToolCall(Base):
-    """A read-only or execution tool invocation."""
+    """A policy-guarded agent tool invocation."""
 
     __tablename__ = "tool_calls"
 
@@ -723,7 +724,8 @@ class ToolCall(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "source IN ('internal', 'mcp', 'shell', 'c2')", name="ck_tool_calls_source"
+            f"source IN ({_quoted_values(TOOL_CALL_SOURCE_VALUES)})",
+            name="ck_tool_calls_source",
         ),
         CheckConstraint(
             "status IN ('running', 'success', 'error', 'denied')", name="ck_tool_calls_status"
@@ -930,7 +932,7 @@ class CommandLog(Base):
 
 
 class C2Session(Base):
-    """A lab-only simulated C2 listener/implant session on the sandbox network."""
+    """A real external C2 session command running in an isolated sandbox container."""
 
     __tablename__ = "c2_sessions"
 
@@ -983,7 +985,7 @@ class C2Session(Base):
 
 
 class C2Event(Base):
-    """One append-oriented simulation event for a C2 session."""
+    """One append-oriented event for a real C2 session."""
 
     __tablename__ = "c2_events"
 

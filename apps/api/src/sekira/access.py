@@ -15,7 +15,7 @@ from sekira_core.roles import Role
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sekira.auth import AuthContext
+from sekira.auth_context import AuthContext, require_roles
 from sekira.errors import AppError
 from sekira.models import Engagement, EngagementMember
 
@@ -89,13 +89,41 @@ async def get_engagement_access(
 async def require_engagement_read(
     db: AsyncSession, engagement_id: uuid.UUID, context: AuthContext
 ) -> EngagementAccess:
+    """Authorize read access to one engagement."""
+
     return await get_engagement_access(db, engagement_id, context, require_write=False)
 
 
 async def require_engagement_write(
     db: AsyncSession, engagement_id: uuid.UUID, context: AuthContext
 ) -> EngagementAccess:
+    """Authorize write access to one engagement."""
+
     return await get_engagement_access(db, engagement_id, context, require_write=True)
+
+
+def require_admin(context: AuthContext) -> None:
+    """Require a global admin role for administrative resources."""
+
+    require_roles(context, Role.ADMIN)
+
+
+async def visible_engagement_ids(
+    db: AsyncSession, context: AuthContext
+) -> frozenset[uuid.UUID] | None:
+    """Return engagement ids visible to the caller; ``None`` means all (admin)."""
+
+    if Role.ADMIN in context.roles:
+        return None
+    return frozenset(
+        (
+            await db.execute(
+                select(EngagementMember.engagement_id).where(
+                    EngagementMember.user_id == context.user.id
+                )
+            )
+        ).scalars()
+    )
 
 
 def require_operator(context: AuthContext) -> None:

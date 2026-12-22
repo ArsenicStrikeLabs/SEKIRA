@@ -67,7 +67,7 @@ ignore = ["B008", "RUF012"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "ASYNC230", "ASYNC109"]
 "migrations/**" = ["E501"]
-"src/sekira/reports.py" = ["E501"]
+"src/sekira/reports/**" = ["E501"]
 
 [tool.mypy]
 python_version = "3.12"

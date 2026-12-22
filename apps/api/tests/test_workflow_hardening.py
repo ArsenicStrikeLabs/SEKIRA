@@ -626,6 +626,45 @@ async def test_finding_rules_owner_and_delete(
         json={"false_positive_reason": ""},
     )
     assert clear_reason.status_code == 422
+    # Nullable text fields can be cleared explicitly instead of being ignored.
+    cleared = await api_client.patch(
+        f"/api/v1/findings/{finding['id']}",
+        headers=ORIGIN,
+        json={
+            "category": None,
+            "cwe": None,
+            "owasp": None,
+            "description": None,
+            "impact": None,
+            "remediation": None,
+            "reproduction_steps": None,
+        },
+    )
+    assert cleared.status_code == 200, cleared.text
+    for field_name in (
+        "category",
+        "cwe",
+        "owasp",
+        "description",
+        "impact",
+        "remediation",
+        "reproduction_steps",
+    ):
+        assert cleared.json()[field_name] is None
+    null_attack = await api_client.patch(
+        f"/api/v1/findings/{finding['id']}",
+        headers=ORIGIN,
+        json={"attack_tactic": None},
+    )
+    assert null_attack.status_code == 422
+    false_positive_confirmed = await api_client.patch(
+        f"/api/v1/findings/{finding['id']}",
+        headers=ORIGIN,
+        json={"status": "false_positive", "false_positive_reason": "not reproducible"},
+    )
+    assert false_positive_confirmed.status_code == 200, false_positive_confirmed.text
+    assert false_positive_confirmed.json()["verified_by"] is None
+    assert false_positive_confirmed.json()["verified_at"] is None
     invalid_owner = await api_client.post(
         f"/api/v1/engagements/{engagement_id}/findings",
         headers=ORIGIN,
@@ -639,6 +678,41 @@ async def test_finding_rules_owner_and_delete(
     assert deleted.status_code == 204
     gone = await api_client.get(f"/api/v1/findings/{finding['id']}")
     assert gone.status_code == 404
+    # Objective finding_id must belong to the same engagement.
+    other = await _create_engagement(api_client)
+    other_finding = await api_client.post(
+        f"/api/v1/engagements/{other['engagement']['id']}/findings",
+        headers=ORIGIN,
+        json={"title": "Foreign finding", "severity": "low"},
+    )
+    assert other_finding.status_code == 201, other_finding.text
+    foreign_objective = await api_client.post(
+        f"/api/v1/engagements/{engagement_id}/objectives",
+        headers=ORIGIN,
+        json={
+            "title": "Bad finding reference",
+            "target_stage": "reconnaissance",
+            "finding_id": other_finding.json()["id"],
+        },
+    )
+    assert foreign_objective.status_code == 404
+    own_finding = await api_client.post(
+        f"/api/v1/engagements/{engagement_id}/findings",
+        headers=ORIGIN,
+        json={"title": "Own finding", "severity": "low"},
+    )
+    assert own_finding.status_code == 201
+    own_objective = await api_client.post(
+        f"/api/v1/engagements/{engagement_id}/objectives",
+        headers=ORIGIN,
+        json={
+            "title": "Own finding reference",
+            "target_stage": "reconnaissance",
+            "finding_id": own_finding.json()["id"],
+        },
+    )
+    assert own_objective.status_code == 201, own_objective.text
+    assert own_objective.json()["finding_id"] == own_finding.json()["id"]
 
 
 @pytest.mark.asyncio
@@ -826,6 +900,32 @@ async def test_artifacts_config_and_skill_manifest(
             objectstore_secret_key="",
             sandbox_backend="podman",
         )
+    for shared_bad in (
+        {"database_url": "postgresql+asyncpg://change-me@postgres:5432/sekira"},
+        {"redis_url": "redis://:change-me@redis:6379/0"},
+        {"openbao_token": "change-me-token"},
+        {"sandbox_backend": "docker"},
+        {"artifact_store_backend": "memory"},
+    ):
+        payload = {
+            "env": "production",
+            "objectstore_access_key": "access",
+            "objectstore_secret_key": "secret",
+            "objectstore_bucket": "bucket",
+            "sandbox_backend": "podman",
+            **shared_bad,
+        }
+        with pytest.raises(ValidationError):
+            WorkerConfig(**payload)
+        api_payload = {
+            **payload,
+            "secret_key": "s" * 40,
+            "totp_encryption_key": "t" * 40,
+            "session_cookie_secure": True,
+            "trusted_origins": "https://sekira.example",
+        }
+        with pytest.raises(ValidationError):
+            Settings(**api_payload)
 
 
 class _FakeSecretStore:
@@ -989,3 +1089,83 @@ async def test_playbook_tool_links_agent_run(
         linked = await session.get(AgentRun, run.id)
         assert linked is not None
         assert str(linked.playbook_run_id) == result["playbook_run_id"]
+
+
+@pytest.mark.asyncio
+async def test_playbook_step_retry_and_timeout_are_executed(
+    api_client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
+) -> None:
+    import asyncio
+
+    import sekira.playbooks as playbooks_module
+
+    admin = await create_account(email="workflow-playbook-retry@example.com", roles=["admin"])
+    await _login(api_client, admin)
+    created = await _create_engagement(api_client)
+    engagement_id = created["engagement"]["id"]
+
+    original = playbooks_module._run_internal_action
+    calls = {"count": 0}
+
+    async def flaky_action(
+        db: Any, *, run: Any, step_definition: Any, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise AppError("conflict", "transient step failure", status_code=409)
+        return await original(db, run=run, step_definition=step_definition, payload=payload)
+
+    monkeypatch.setattr(playbooks_module, "_run_internal_action", flaky_action)
+    retry_playbook = """
+id: retry-playbook
+name: Retry Playbook
+steps:
+  - id: flaky
+    uses: internal:noop
+    retry: 1
+"""
+    created_pb = await api_client.post(
+        "/api/v1/playbooks", headers=ORIGIN, json={"yaml": retry_playbook}
+    )
+    assert created_pb.status_code == 201, created_pb.text
+    run = await api_client.post(
+        f"/api/v1/engagements/{engagement_id}/playbooks/retry-playbook/run",
+        headers=ORIGIN,
+        json={},
+    )
+    assert run.status_code == 201, run.text
+    body = run.json()
+    assert body["status"] == "succeeded", body
+    assert body["steps"][0]["attempt"] == 2
+    assert calls["count"] == 2
+
+    async def slow_action(
+        db: Any, *, run: Any, step_definition: Any, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        await asyncio.sleep(2)
+        return {"ok": True}
+
+    monkeypatch.setattr(playbooks_module, "_run_internal_action", slow_action)
+    timeout_playbook = """
+id: timeout-playbook
+name: Timeout Playbook
+steps:
+  - id: slow
+    uses: internal:noop
+    timeout_seconds: 1
+"""
+    created_timeout = await api_client.post(
+        "/api/v1/playbooks", headers=ORIGIN, json={"yaml": timeout_playbook}
+    )
+    assert created_timeout.status_code == 201, created_timeout.text
+    timed = await api_client.post(
+        f"/api/v1/engagements/{engagement_id}/playbooks/timeout-playbook/run",
+        headers=ORIGIN,
+        json={},
+    )
+    assert timed.status_code == 201, timed.text
+    timed_body = timed.json()
+    assert timed_body["status"] == "failed", timed_body
+    assert "timed out" in timed_body["steps"][0]["error"]

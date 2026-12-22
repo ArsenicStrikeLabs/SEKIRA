@@ -61,6 +61,9 @@ class LLMRequest:
     timeout_s: float = 90.0
     base_url: str | None = None
     api_key: str | None = None
+    # Optional provider-specific switch used to disable chain-of-thought token
+    # generation on reasoning-capable OpenAI-compatible endpoints.
+    enable_thinking: bool | None = None
     include_stream_usage: bool = True
 
 
@@ -207,6 +210,8 @@ class LiteLLMGateway:
             kwargs["api_base"] = request.base_url
         if request.api_key:
             kwargs["api_key"] = request.api_key
+        if request.enable_thinking is not None:
+            kwargs["chat_template_kwargs"] = {"enable_thinking": request.enable_thinking}
 
         started = time.perf_counter()
         try:

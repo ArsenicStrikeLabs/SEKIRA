@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sekira.auth import normalize_email
+from sekira.auth_context import normalize_email
 from sekira.config import Settings
 from sekira.errors import AppError
 from sekira.models import LoginAttempt

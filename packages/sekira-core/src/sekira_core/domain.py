@@ -144,7 +144,7 @@ SHELL_SESSION_MODE_VALUES: tuple[str, ...] = tuple(mode.value for mode in ShellS
 
 
 class C2SessionStatus(StrEnum):
-    """Lifecycle states of a simulated C2 listener/implant session."""
+    """Lifecycle states of a real external C2 listener/implant session."""
 
     LISTENING = "listening"
     CHECKED_IN = "checked_in"
@@ -164,7 +164,7 @@ C2_SESSION_ACTIVE_STATUSES: frozenset[str] = frozenset(
 
 
 class C2Protocol(StrEnum):
-    """Lab-only C2 simulation protocols (dummy data on the sandbox network)."""
+    """Supported external C2 transport protocol labels."""
 
     TCP = "tcp"
     HTTP = "http"
@@ -321,6 +321,22 @@ class ReportStatus(StrEnum):
 
 
 REPORT_STATUS_VALUES: tuple[str, ...] = tuple(status.value for status in ReportStatus)
+
+
+class ToolCallSource(StrEnum):
+    """Source module recorded on each agent tool invocation."""
+
+    INTERNAL = "internal"
+    SHELL = "shell"
+    C2 = "c2"
+    MCP = "mcp"
+    SKILL = "skill"
+    PLAYBOOK = "playbook"
+    ARTIFACT = "artifact"
+    TRAFFIC = "traffic"
+
+
+TOOL_CALL_SOURCE_VALUES: tuple[str, ...] = tuple(source.value for source in ToolCallSource)
 
 
 class GraphNodeKind(StrEnum):

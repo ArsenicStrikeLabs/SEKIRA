@@ -175,6 +175,15 @@ def test_parse_stream_filters() -> None:
         parse_types("resync")
 
 
+def test_llm_generation_params_support_enable_thinking_toggle() -> None:
+    from sekira.llm_runtime import LLMGenerationParams
+
+    params = LLMGenerationParams.model_validate({"enable_thinking": False})
+    assert params.enable_thinking is False
+    with pytest.raises(ValidationError):
+        LLMGenerationParams.model_validate({"enable_thinking": "not-a-bool"})
+
+
 def test_password_and_totp_primitives() -> None:
     password = "correct-horse-battery"
     password_hash = hash_password(password)

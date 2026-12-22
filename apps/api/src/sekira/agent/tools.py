@@ -1,7 +1,7 @@
 """Internal tools available to the planner-executor loop.
 
-Read-only tools are always available. Execution adds sandbox shell, C2
-simulator, and MCP tools; every execution tool passes through the policy,
+Read-only tools are always available. Execution adds sandbox shell, real
+approval-gated C2/persistence, and MCP tools; every execution tool passes through the policy,
 scope guard, kill-switch checks, and audit trail in the service layer. Tool
 arguments are validated with strict Pydantic models (unknown keys rejected),
 and the runtime records the call in ``tool_calls`` plus SSE
@@ -14,22 +14,30 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sekira_core.catalog import load_attack_catalog
+from sekira_core.domain import RiskLevel
 from sekira_core.killchain import definition_for_stage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sekira.approvals import create_approval
+from sekira.approvals import consume_approval, create_approval, load_approval
 from sekira.artifacts import (
     ObjectStore,
     build_object_store,
     create_artifact,
     decode_artifact_content,
 )
-from sekira.c2 import load_c2_session
+from sekira.c2 import (
+    create_c2_session,
+    install_persistence,
+    load_c2_session,
+    normalize_c2_command,
+    normalize_c2_persistence_method,
+    validate_c2_metadata,
+)
 from sekira.engagement_gates import (
     engagement_for_activity,
     ensure_engagement_ready_for_execution,
@@ -51,6 +59,7 @@ from sekira.models import (
     TargetAsset,
 )
 from sekira.playbooks import load_playbook_by_slug, start_playbook_run
+from sekira.redaction import redact_text
 from sekira.shell import (
     close_shell_session,
     create_shell_session,
@@ -90,10 +99,24 @@ class ShellOpenSessionArgs(BaseModel):
 class ShellExecArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    command: str | list[str]
+    command: str | list[str] = Field(
+        description=(
+            "One allowlisted shell command string (preferred) or argv list; no piping or "
+            "shell operators. Keep file paths under /tmp or /workspace (not /dev/null) and "
+            "URL-encode values inside URLs."
+        )
+    )
     session_id: uuid.UUID | None = None
     cwd: str | None = Field(default=None, max_length=512)
-    timeout_seconds: float | None = Field(default=None, gt=0, le=3600)
+    timeout_seconds: float | None = Field(
+        default=None,
+        gt=0,
+        le=3600,
+        description=(
+            "Optional timeout in seconds; omit to use the server default. "
+            "Values above the server shell_max_timeout_seconds (60 by default) are rejected."
+        ),
+    )
     # Optional explicit destination; network utilities are also parsed from
     # the command itself by the shell policy middleware.
     target: str | None = Field(default=None, max_length=1024)
@@ -107,10 +130,33 @@ class C2ListSessionsArgs(BaseModel):
     status: str | None = Field(default=None, max_length=16)
 
 
-class C2OpenShellArgs(BaseModel):
+class C2DeployArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_asset_id: uuid.UUID
+    provider: str = Field(default="external", min_length=1, max_length=64)
+    action: Literal["plant", "connect"] = "plant"
+    protocol: str = Field(default="tcp", max_length=16)
+    command: str | list[str] = Field(
+        description=(
+            "Real external C2/backdoor command to plant or connect (for example an "
+            "externally downloaded Sliver server/client or custom tool invocation)."
+        )
+    )
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    approval_id: uuid.UUID | None = None
+
+
+class PersistencePlantArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     c2_session_id: uuid.UUID
+    method: str = Field(min_length=1, max_length=64)
+    command: str | list[str] = Field(
+        description="Real persistence/backdoor deployment command executed in the C2 container."
+    )
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    approval_id: uuid.UUID | None = None
 
 
 class McpListToolsArgs(BaseModel):
@@ -299,6 +345,10 @@ class ToolDefinition:
     args_model: type[BaseModel]
     handler: Callable[[AsyncSession, ToolContext, Any], Awaitable[dict[str, Any]]]
     source: str = "internal"
+    # Graph handlers enforce scope on their normalized target subset themselves;
+    # skipping the generic argument middleware avoids false positives on node
+    # metadata such as resolved IPs or URL paths.
+    scope_middleware: bool = True
 
 
 async def _engagement_get_scope(
@@ -522,7 +572,11 @@ async def _c2_list_sessions(
                 .astimezone(UTC)
                 .isoformat(),
                 "label": (session.session_metadata or {}).get("label"),
-                "synthetic": True,
+                "mode": (session.session_metadata or {}).get("mode", "real"),
+                "provider": (session.session_metadata or {}).get("provider"),
+                "action": (session.session_metadata or {}).get("action"),
+                "command": (session.session_metadata or {}).get("command"),
+                "real": True,
             }
             for session in sessions
         ],
@@ -530,30 +584,180 @@ async def _c2_list_sessions(
     }
 
 
-async def _c2_open_shell(
-    db: AsyncSession, context: ToolContext, args: C2OpenShellArgs
-) -> dict[str, Any]:
+def _approval_required_details(approval: Any) -> dict[str, Any]:
+    """Return a bounded approval_required error detail payload."""
+
+    expires = getattr(approval, "expires_at", None)
+    return {
+        "approval_id": str(approval.id),
+        "approval_status": approval.status,
+        "expires_at": expires.isoformat() if expires is not None else None,
+    }
+
+
+async def _c2_deploy(db: AsyncSession, context: ToolContext, args: C2DeployArgs) -> dict[str, Any]:
+    """Request human approval then plant/connect a real external C2 session."""
+
     if context.settings is None or context.sandbox_runtime is None:
         raise AppError("service_unavailable", "sandbox runtime is not available", status_code=503)
-    c2_session = await load_c2_session(db, args.c2_session_id, engagement_id=context.engagement_id)
-    if c2_session.status not in {"listening", "checked_in", "shell_open"}:
-        raise AppError("conflict", "C2 session is not active", status_code=409)
-    shell = await create_shell_session(
+    asset = await db.get(TargetAsset, args.target_asset_id)
+    if asset is None or asset.engagement_id != context.engagement_id:
+        raise AppError("not_found", "target asset not found in this engagement", status_code=404)
+    argv = normalize_c2_command(args.command)
+    metadata = validate_c2_metadata(args.metadata)
+    subject_type = "target_asset"
+    subject_id = str(asset.id)
+    action_name = f"c2.{args.action}"
+    scope_arguments = {
+        "provider": args.provider,
+        "action": args.action,
+        "protocol": args.protocol,
+        "command": list(argv),
+        "metadata": metadata,
+    }
+    if args.approval_id is None:
+        approval = await create_approval(
+            db,
+            engagement_id=context.engagement_id,
+            subject_type=subject_type,
+            subject_id=subject_id,
+            action=action_name,
+            target=asset.value,
+            arguments=scope_arguments,
+            rationale=(
+                f"real C2 {args.action} requires human approval before executing an external "
+                "C2/backdoor tool command"
+            ),
+            impact=(
+                "agent may plant/connect C2 but the operator performs all post-exploit operations"
+            ),
+            risk_level=RiskLevel.CRITICAL.value,
+            ttl_seconds=context.settings.approval_ttl_seconds,
+            requested_by_actor=f"run:{context.run_id}",
+        )
+        raise AppError(
+            "approval_required",
+            f"real C2 {args.action} requires human approval",
+            status_code=403,
+            details=_approval_required_details(approval),
+        )
+    approval = await load_approval(db, args.approval_id, engagement_id=context.engagement_id)
+    await consume_approval(
+        db,
+        approval=approval,
+        subject_type=subject_type,
+        subject_id=subject_id,
+        action=action_name,
+        target=asset.value,
+        arguments=scope_arguments,
+    )
+    session = await create_c2_session(
         db,
         engagement_id=context.engagement_id,
+        target_asset_id=asset.id,
+        protocol=args.protocol,
+        provider=args.provider,
+        action=args.action,
+        command=list(argv),
+        metadata=metadata,
+        settings=context.settings,
+        runtime=context.sandbox_runtime,
+        actor_type="agent",
+        actor_id=str(context.run_id),
+        approval_id=approval.id,
+    )
+    return {
+        "c2_session_id": str(session.id),
+        "status": session.status,
+        "provider": args.provider,
+        "action": args.action,
+        "command": redact_text(" ".join(argv)),
+        "operator_manual_only": True,
+        "untrusted": False,
+    }
+
+
+async def _persistence_plant(
+    db: AsyncSession, context: ToolContext, args: PersistencePlantArgs
+) -> dict[str, Any]:
+    """Request human approval then deploy real persistence via an active C2 session."""
+
+    if context.settings is None or context.sandbox_runtime is None:
+        raise AppError("service_unavailable", "sandbox runtime is not available", status_code=503)
+    session = await load_c2_session(db, args.c2_session_id, engagement_id=context.engagement_id)
+    if session.status not in {"listening", "checked_in", "shell_open"}:
+        raise AppError("conflict", "C2 session is not active", status_code=409)
+    asset = await db.get(TargetAsset, session.target_asset_id)
+    if asset is None:
+        raise AppError("not_found", "target asset not found", status_code=404)
+    argv = normalize_c2_command(args.command)
+    method = normalize_c2_persistence_method(args.method)
+    metadata = validate_c2_metadata(args.metadata)
+    subject_type = "c2_session"
+    subject_id = str(session.id)
+    action_name = "persistence.plant"
+    scope_arguments = {
+        "method": method,
+        "command": list(argv),
+        "metadata": metadata,
+    }
+    if args.approval_id is None:
+        approval = await create_approval(
+            db,
+            engagement_id=context.engagement_id,
+            subject_type=subject_type,
+            subject_id=subject_id,
+            action=action_name,
+            target=asset.value,
+            arguments=scope_arguments,
+            rationale=(
+                "real persistence/backdoor deployment requires human approval; only the "
+                "operator may perform post-exploitation operations afterwards"
+            ),
+            impact="persistence/backdoor planting on the target via the active C2 session",
+            risk_level=RiskLevel.CRITICAL.value,
+            ttl_seconds=context.settings.approval_ttl_seconds,
+            requested_by_actor=f"run:{context.run_id}",
+        )
+        raise AppError(
+            "approval_required",
+            "real persistence deployment requires human approval",
+            status_code=403,
+            details=_approval_required_details(approval),
+        )
+    approval = await load_approval(db, args.approval_id, engagement_id=context.engagement_id)
+    await consume_approval(
+        db,
+        approval=approval,
+        subject_type=subject_type,
+        subject_id=subject_id,
+        action=action_name,
+        target=asset.value,
+        arguments=scope_arguments,
+    )
+    result = await install_persistence(
+        db,
+        session=session,
+        method=method,
+        command=list(argv),
+        metadata=metadata,
         runtime=context.sandbox_runtime,
         settings=context.settings,
         actor_type="agent",
         actor_id=str(context.run_id),
-        mode="agent",
-        run_id=context.run_id,
-        c2_session_id=c2_session.id,
+        approval_id=approval.id,
     )
     return {
-        "session_id": str(shell.id),
-        "c2_session_id": str(c2_session.id),
-        "status": shell.status,
-        "untrusted": False,
+        "event_id": result.event.id,
+        "c2_session_id": str(session.id),
+        "method": method,
+        "exit_code": result.exit_code,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+        "duration_ms": result.duration_ms,
+        "approval_id": str(approval.id),
+        "operator_manual_only": True,
+        "untrusted": True,
     }
 
 
@@ -686,6 +890,7 @@ async def _finding_create(
     )
     return {
         "finding_id": str(finding.id),
+        "node_id": str(finding.node_id) if finding.node_id is not None else None,
         "severity": finding.severity,
         "status": finding.status,
         "untrusted": False,
@@ -708,8 +913,11 @@ async def _finding_update(
         cvss_provided="cvss" in fields,
         status=args.status,
         description=args.description,
+        description_provided="description" in fields,
         impact=args.impact,
+        impact_provided="impact" in fields,
         remediation=args.remediation,
+        remediation_provided="remediation" in fields,
         evidence=args.evidence,
         evidence_provided="evidence" in fields,
         false_positive_reason=args.false_positive_reason,
@@ -1002,11 +1210,20 @@ TOOLS: dict[str, ToolDefinition] = {
             name="graph.upsert_node",
             description=(
                 "Create or refresh an engagement attack-graph node with a stable key, "
-                "confidence, provenance, and optional stage/technique metadata."
+                "confidence, provenance, and optional stage/technique metadata. Allowed "
+                "kinds and required identity properties: target(value), host(host|hostname|ip), "
+                "service(port), vulnerability(finding_id|cve|cwe), credential(type), "
+                "access_session(session_id|c2_session_id|shell_session_id), "
+                "action(tool_call_id|playbook_step|action), objective(objective_id), "
+                "entry_point(asset_id|target). When properties include attack_tactic or "
+                "attack_technique, also include killchain_stage. Use host/value/target "
+                "properties with the in-scope domain; resolved IP metadata alone is not a "
+                "substitute for the hostname."
             ),
             args_model=GraphUpsertNodeArgs,
             handler=_graph_upsert_node,
             source="internal",
+            scope_middleware=False,
         ),
         ToolDefinition(
             name="graph.upsert_edge",
@@ -1016,6 +1233,7 @@ TOOLS: dict[str, ToolDefinition] = {
             args_model=GraphUpsertEdgeArgs,
             handler=_graph_upsert_edge,
             source="internal",
+            scope_middleware=False,
         ),
         ToolDefinition(
             name="graph.find_paths",
@@ -1031,7 +1249,7 @@ TOOLS: dict[str, ToolDefinition] = {
             name="shell.open_session",
             description=(
                 "Open an ephemeral sandbox shell session for this engagement/run, optionally "
-                "linked to a simulated C2 session or target asset. Policy-guarded."
+                "bound to a target asset. C2-linked shells are operator-only."
             ),
             args_model=ShellOpenSessionArgs,
             handler=_shell_open_session,
@@ -1049,18 +1267,34 @@ TOOLS: dict[str, ToolDefinition] = {
         ),
         ToolDefinition(
             name="c2.list_sessions",
-            description="List simulated C2 sessions for the current engagement.",
+            description="List real C2 sessions for the current engagement (read-only).",
             args_model=C2ListSessionsArgs,
             handler=_c2_list_sessions,
             source="c2",
         ),
         ToolDefinition(
-            name="c2.open_shell",
+            name="c2.deploy",
             description=(
-                "Spawn a policy-guarded sandbox shell linked to an active simulated C2 session."
+                "With human approval, plant or connect a real external C2/backdoor command "
+                "(for example an externally downloaded Sliver or custom tool) inside a sandbox "
+                "container. First call without approval_id returns approval_required with an "
+                "approval_id; after operator approval retry with that approval_id. The agent "
+                "must not operate the resulting C2 shell—the human operator does that manually."
             ),
-            args_model=C2OpenShellArgs,
-            handler=_c2_open_shell,
+            args_model=C2DeployArgs,
+            handler=_c2_deploy,
+            source="c2",
+        ),
+        ToolDefinition(
+            name="persistence.plant",
+            description=(
+                "With human approval, deploy real persistence/backdoor inside an active C2 "
+                "session container. First call without approval_id returns approval_required; "
+                "after operator approval retry with approval_id. Post-exploit operations after "
+                "deployment remain manual and operator-only."
+            ),
+            args_model=PersistencePlantArgs,
+            handler=_persistence_plant,
             source="c2",
         ),
         ToolDefinition(
@@ -1109,6 +1343,9 @@ TOOLS: dict[str, ToolDefinition] = {
             args_model=FindingCreateArgs,
             handler=_finding_create,
             source="internal",
+            # Evidence/description payloads are recorded data, not execution
+            # destinations; ownership checks validate linked assets separately.
+            scope_middleware=False,
         ),
         ToolDefinition(
             name="finding.update",
@@ -1116,6 +1353,7 @@ TOOLS: dict[str, ToolDefinition] = {
             args_model=FindingUpdateArgs,
             handler=_finding_update,
             source="internal",
+            scope_middleware=False,
         ),
         ToolDefinition(
             name="artifact.store",

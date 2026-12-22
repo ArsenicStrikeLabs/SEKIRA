@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import (
@@ -43,11 +42,6 @@ def create_database_for_url(database_url: str) -> Database:
 
 
 def create_database(settings: Settings) -> Database:
+    """Create the async database wrapper from application settings."""
+
     return create_database_for_url(settings.database_url)
-
-
-async def session_scope(
-    sessionmaker: async_sessionmaker[AsyncSession],
-) -> AsyncIterator[AsyncSession]:
-    async with sessionmaker() as session:
-        yield session
