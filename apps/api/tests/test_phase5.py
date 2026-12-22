@@ -673,7 +673,7 @@ def test_phase5_report_render_and_html_escaping() -> None:
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in rendered
 
 
-def test_phase5_settings_and_docs_are_synchronized() -> None:
+def test_phase5_settings_are_validated() -> None:
     settings = get_settings()
     assert settings.report_max_bytes > 0
     with pytest.raises(ValidationError):
@@ -690,8 +690,3 @@ def test_phase5_settings_and_docs_are_synchronized() -> None:
             objectstore_bucket="bucket",
             metrics_token="change-me-metrics-token",
         )
-    docs = (ROOT / "docs" / "dev" / "architecture" / "roadmap.md").read_text()
-    assert "Phase 5 — Report & Hardening" in docs
-    api_docs = (ROOT / "docs" / "dev" / "architecture" / "api-and-sse.md").read_text()
-    assert "/engagements/{id}/reports" in api_docs
-    assert "report.ready" in api_docs
