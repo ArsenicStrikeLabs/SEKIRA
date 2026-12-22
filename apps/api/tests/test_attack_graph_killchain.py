@@ -521,7 +521,13 @@ async def test_c2_finding_and_shell_graph_integration(
     c2 = await api_client.post(
         f"/api/v1/engagements/{engagement_id}/c2-sessions",
         headers=ORIGIN,
-        json={"target_asset_id": created["target_id"], "protocol": "tcp"},
+        json={
+            "target_asset_id": created["target_id"],
+            "protocol": "tcp",
+            "provider": "sliver",
+            "action": "plant",
+            "command": ["echo", "c2-session"],
+        },
     )
     assert c2.status_code == 201, c2.text
     c2_id = c2.json()["id"]
@@ -533,12 +539,12 @@ async def test_c2_finding_and_shell_graph_integration(
         f"/api/v1/engagements/{engagement_id}/findings",
         headers=ORIGIN,
         json={
-            "title": "Synthetic C2 channel confirmed",
+            "title": "Real C2 channel confirmed",
             "severity": "high",
             "killchain_stage": "command_and_control",
             "attack_technique": _technique_for("TA0011"),
             "objective_id": objective_id,
-            "evidence": [{"note": "simulated check-in observed"}],
+            "evidence": [{"note": "real C2 session container observed"}],
         },
     )
     assert finding.status_code == 201, finding.text
@@ -1238,6 +1244,25 @@ async def test_audit_database_triggers_and_role_grants(
     async with database.sessionmaker() as session:
         remaining = await session.get(GraphNode, UUID(node_id))
         assert remaining is None
+
+
+def test_planner_normalizes_stage_spelling_variants() -> None:
+    plan = Plan.model_validate(
+        {
+            "summary": "normalize llm stage spelling",
+            "steps": [
+                {
+                    "stage": "Initial Access",
+                    "tactic": "ta0001",
+                    "action": "obtain access",
+                    "risk_level": "low",
+                }
+            ],
+        }
+    )
+    validate_plan(plan, target_stage="initial_access")
+    assert plan.steps[0].stage == "initial_access"
+    assert plan.steps[0].tactic == "TA0001"
 
 
 def test_audit_planner_allows_critical_stage_and_cost_fallback() -> None:

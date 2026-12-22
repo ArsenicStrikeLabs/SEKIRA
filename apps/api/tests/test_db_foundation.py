@@ -52,6 +52,17 @@ async def test_roles_and_killchain_enum_seeded(database: Database) -> None:
 
 
 @pytest.mark.asyncio
+async def test_tool_call_source_constraint_covers_all_tool_slices(database: Database) -> None:
+    definition = await _scalar(
+        database,
+        "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+        "WHERE conname = 'ck_tool_calls_source'",
+    )
+    for source in ("internal", "shell", "c2", "mcp", "skill", "playbook", "artifact", "traffic"):
+        assert f"'{source}'" in str(definition)
+
+
+@pytest.mark.asyncio
 async def test_attack_catalog_is_complete_and_linked(database: Database) -> None:
     catalog = load_attack_catalog()
     async with database.sessionmaker() as session:

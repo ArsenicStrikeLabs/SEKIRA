@@ -15,6 +15,7 @@ import pytest
 import websockets
 from sqlalchemy import select, text
 
+from sekira.agent.tools import TOOLS, ToolContext, validate_tool_arguments
 from sekira.audit import run_audit_retention_check, verify_audit_chain, write_audit_log
 from sekira.config import Settings, get_settings
 from sekira.db import Database
@@ -29,11 +30,12 @@ from sekira.models import (
     CommandLog,
     Event,
     Log,
+    Objective,
     ScopeRule,
 )
 from sekira.redaction import redact_data, redact_text
 from sekira.sandbox import SimulatedSandboxRuntime
-from sekira.scope import evaluate_scope
+from sekira.scope import evaluate_scope, extract_targets_from_arguments
 from sekira.users import CreatedUser
 
 ORIGIN = {"origin": "http://testserver"}
@@ -160,6 +162,65 @@ def test_scope_guard_default_deny_and_blocked_destinations() -> None:
         "dummy.lab.test",
         settings=settings,
     ).allowed
+
+
+def test_scope_argument_extraction_ignores_entity_ids_and_metadata() -> None:
+    extracted = extract_targets_from_arguments(
+        {
+            "target_asset_id": "f59b4d26-27c9-4ac7-946b-2ac355b8f05d",
+            "source": "shell.exec",
+            "evidence": [{"source": "graph.upsert_node", "stdout": "simulated probe"}],
+            "target": "target.local",
+            "command": "curl http://203.0.113.10/",
+        }
+    )
+    targets = {entry["target"] for entry in extracted}
+    assert targets == {"target.local", "http://203.0.113.10/"}
+    assert "shell.exec" not in targets
+    assert "graph.upsert_node" not in targets
+    assert "f59b4d26-27c9-4ac7-946b-2ac355b8f05d" not in targets
+    # DNS record types and curl header-value flags are not network targets.
+    dns_targets = extract_targets_from_arguments({"command": "dig target.local ANY +short"})
+    assert [entry["target"] for entry in dns_targets] == ["target.local"]
+    curl_targets = extract_targets_from_arguments(
+        {"command": "curl -sS -D - https://target.local:81/"}
+    )
+    assert [entry["target"] for entry in curl_targets] == ["https://target.local:81/"]
+    redis_targets = extract_targets_from_arguments(
+        {"command": "redis-cli -h target.local -p 6379 INFO"}
+    )
+    assert [entry["target"] for entry in redis_targets] == ["target.local"]
+    redis_uri_targets = extract_targets_from_arguments(
+        {"command": "redis-cli -u redis://evil.example:6379 INFO"}
+    )
+    assert [entry["target"] for entry in redis_uri_targets] == ["redis://evil.example:6379"]
+    redis_uri_long_targets = extract_targets_from_arguments(
+        {"command": "redis-cli --uri=redis://evil.example:6379 INFO"}
+    )
+    assert [entry["target"] for entry in redis_uri_long_targets] == ["redis://evil.example:6379"]
+    # XML/SOAP payload URLs inside curl data are not destination targets.
+    payload_targets = extract_targets_from_arguments(
+        {
+            "command": (
+                "curl -s https://target.local:7001/ -H 'Content-Type: text/xml' "
+                "-d '<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">'"
+            )
+        }
+    )
+    assert [entry["target"] for entry in payload_targets] == ["https://target.local:7001/"]
+
+
+def test_graph_derive_key_covers_required_identity_properties() -> None:
+    from sekira.graph import _derive_key
+
+    assert _derive_key("host", {"hostname": "host.lab.test"}, None) == "hostname:host.lab.test"
+    assert _derive_key("service", {"port": 8080}, None) == "port:8080"
+    assert _derive_key("vulnerability", {"cve": "CVE-2026-0001"}, None) == "cve:CVE-2026-0001"
+    assert _derive_key("vulnerability", {"cwe": "CWE-79"}, None) == "cwe:CWE-79"
+    assert _derive_key("credential", {"type": "password"}, None) == "type:password"
+    assert _derive_key("access_session", {"session_id": "s1"}, None) == "session_id:s1"
+    assert _derive_key("action", {"action": "exploit"}, None) == "action:exploit"
+    assert _derive_key("entry_point", {"target": "entry.lab.test"}, None) == "target:entry.lab.test"
 
 
 def test_egress_policy_rendering_and_safe_hashed_filenames(tmp_path: Any) -> None:
@@ -683,7 +744,7 @@ async def test_mcp_registry_permissions_health_and_tool_call(
 
 
 @pytest.mark.asyncio
-async def test_c2_simulator_lifecycle_shell_and_objective_intake(
+async def test_c2_real_lifecycle_shell_and_objective_intake(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
@@ -700,21 +761,31 @@ async def test_c2_simulator_lifecycle_shell_and_objective_intake(
         json={
             "target_asset_id": target_id,
             "protocol": "tcp",
+            "provider": "sliver",
+            "action": "plant",
+            "command": ["echo", "real-c2-listener"],
             "metadata": {"label": "dummy-lab"},
         },
     )
     assert create.status_code == 201, create.text
     c2 = create.json()
-    assert c2["status"] == "checked_in"
-    assert c2["last_checkin_at"] is not None
-    assert c2["metadata"]["simulated"] is True
+    assert c2["status"] == "listening"
+    assert c2["last_checkin_at"] is None
+    assert c2["metadata"]["mode"] == "real"
+    assert c2["metadata"]["provider"] == "sliver"
+    assert c2["metadata"]["action"] == "plant"
+    assert c2["metadata"]["command"] == "echo real-c2-listener"
+    assert "simulated" not in c2["metadata"]
     c2_id = c2["id"]
 
     events = await api_client.get(f"/api/v1/engagements/{engagement_id}/c2-sessions/{c2_id}/events")
     assert events.status_code == 200
     kinds = [item["kind"] for item in events.json()]
     assert "listener_started" in kinds
-    assert "checkin" in kinds
+    assert "checkin" not in kinds
+    checkin = await api_client.post(f"/api/v1/c2-sessions/{c2_id}/checkin", headers=ORIGIN)
+    assert checkin.status_code == 200
+    assert checkin.json()["status"] == "checked_in"
 
     spawn = await api_client.post(f"/api/v1/c2-sessions/{c2_id}/shell", headers=ORIGIN)
     assert spawn.status_code == 201, spawn.text
@@ -752,20 +823,29 @@ async def test_c2_simulator_lifecycle_shell_and_objective_intake(
     shell_after = await api_client.get(f"/api/v1/shell-sessions/{shell['id']}")
     assert shell_after.json()["status"] == "closed"
 
-    # Listening mode + explicit checkin + kill.
-    create_listening = await api_client.post(
+    # Connect action + operator persistence route + kill.
+    create_connect = await api_client.post(
         f"/api/v1/engagements/{engagement_id}/c2-sessions",
         headers=ORIGIN,
-        json={"target_asset_id": target_id, "protocol": "http", "auto_checkin": False},
+        json={
+            "target_asset_id": target_id,
+            "protocol": "http",
+            "provider": "external",
+            "action": "connect",
+            "command": ["echo", "real-c2-connect"],
+        },
     )
-    assert create_listening.status_code == 201
-    listening = create_listening.json()
-    assert listening["status"] == "listening"
-    checkin = await api_client.post(
-        f"/api/v1/c2-sessions/{listening['id']}/checkin", headers=ORIGIN
+    assert create_connect.status_code == 201
+    listening = create_connect.json()
+    assert listening["status"] == "checked_in"
+    persist = await api_client.post(
+        f"/api/v1/c2-sessions/{listening['id']}/persistence",
+        headers=ORIGIN,
+        json={"method": "cron", "command": ["echo", "real-persistence"]},
     )
-    assert checkin.status_code == 200
-    assert checkin.json()["status"] == "checked_in"
+    assert persist.status_code == 201, persist.text
+    assert persist.json()["exit_code"] == 0
+    assert persist.json()["method"] == "cron"
     kill = await api_client.post(
         f"/api/v1/c2-sessions/{listening['id']}/killswitch", headers=ORIGIN
     )
@@ -797,7 +877,11 @@ async def test_c2_simulator_lifecycle_shell_and_objective_intake(
     denied = await api_client.post(
         f"/api/v1/engagements/{engagement_id}/c2-sessions",
         headers=ORIGIN,
-        json={"target_asset_id": target.json()["id"], "protocol": "tcp"},
+        json={
+            "target_asset_id": target.json()["id"],
+            "protocol": "tcp",
+            "command": ["echo", "denied"],
+        },
     )
     assert denied.status_code == 403
     assert denied.json()["error"]["code"] == "scope_denied"
@@ -817,6 +901,174 @@ async def test_c2_simulator_lifecycle_shell_and_objective_intake(
             for row in scope_rows
         )
         assert await verify_audit_chain(session)
+
+
+@pytest.mark.asyncio
+async def test_agent_c2_and_persistence_require_approval_and_operator_ops(
+    api_client: httpx.AsyncClient,
+    app: Any,
+    database: Database,
+    create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
+) -> None:
+    admin = await create_account(email="execution-c2-agent-admin@example.com", roles=["admin"])
+    await _login(api_client, admin)
+    created = await _create_engagement(api_client)
+    engagement_id = created["engagement"]["id"]
+    target_id = created["target_id"]
+    objective = await api_client.post(
+        f"/api/v1/engagements/{engagement_id}/objectives",
+        headers=ORIGIN,
+        json={
+            "title": "Approval-gated C2/persistence boundary",
+            "target_stage": "command_and_control",
+            "status": "active",
+        },
+    )
+    assert objective.status_code == 201, objective.text
+    objective_id = objective.json()["id"]
+    assert "c2.open_shell" not in TOOLS
+    assert {"c2.deploy", "persistence.plant"} <= set(TOOLS)
+
+    deploy_args = {
+        "target_asset_id": target_id,
+        "provider": "sliver",
+        "action": "plant",
+        "protocol": "tcp",
+        "command": ["echo", "agent-real-c2"],
+    }
+    async with database.sessionmaker() as session:
+        objective_row = await session.get(Objective, UUID(objective_id))
+        assert objective_row is not None
+        ctx = ToolContext(
+            engagement_id=UUID(engagement_id),
+            run_id=uuid.uuid4(),
+            objective=objective_row,
+            settings=get_settings(),
+            sandbox_runtime=app.state.sandbox_runtime,
+        )
+        with pytest.raises(AppError) as pending:
+            await TOOLS["c2.deploy"].handler(
+                session, ctx, validate_tool_arguments(TOOLS["c2.deploy"], deploy_args)
+            )
+        assert pending.value.code == "approval_required"
+        approval_id = pending.value.details["approval_id"]
+        await session.commit()
+
+    # Agent cannot bypass approval; operator explicitly approves then agent retries.
+    decided = await api_client.post(
+        f"/api/v1/approvals/{approval_id}/decide",
+        headers=ORIGIN,
+        json={"decision": "approved"},
+    )
+    assert decided.status_code == 200, decided.text
+    async with database.sessionmaker() as session:
+        objective_row = await session.get(Objective, UUID(objective_id))
+        assert objective_row is not None
+        ctx = ToolContext(
+            engagement_id=UUID(engagement_id),
+            run_id=uuid.uuid4(),
+            objective=objective_row,
+            settings=get_settings(),
+            sandbox_runtime=app.state.sandbox_runtime,
+        )
+        deployed = await TOOLS["c2.deploy"].handler(
+            session,
+            ctx,
+            validate_tool_arguments(
+                TOOLS["c2.deploy"], {**deploy_args, "approval_id": approval_id}
+            ),
+        )
+        await session.commit()
+    assert deployed["operator_manual_only"] is True
+    c2_id = deployed["c2_session_id"]
+
+    # Operator spawns the terminal; agent is blocked from operating that C2 shell.
+    shell_response = await api_client.post(f"/api/v1/c2-sessions/{c2_id}/shell", headers=ORIGIN)
+    assert shell_response.status_code == 201, shell_response.text
+    shell_id = shell_response.json()["id"]
+    async with database.sessionmaker() as session:
+        objective_row = await session.get(Objective, UUID(objective_id))
+        assert objective_row is not None
+        ctx = ToolContext(
+            engagement_id=UUID(engagement_id),
+            run_id=uuid.uuid4(),
+            objective=objective_row,
+            settings=get_settings(),
+            sandbox_runtime=app.state.sandbox_runtime,
+        )
+        with pytest.raises(AppError) as blocked:
+            await TOOLS["shell.exec"].handler(
+                session,
+                ctx,
+                validate_tool_arguments(
+                    TOOLS["shell.exec"],
+                    {"command": "echo should-not-run", "session_id": shell_id},
+                ),
+            )
+        assert blocked.value.code == "operator_required"
+        await session.rollback()
+
+    operator_exec = await api_client.post(
+        f"/api/v1/shell-sessions/{shell_id}/exec",
+        headers=ORIGIN,
+        json={"command": "echo operator-only"},
+    )
+    assert operator_exec.status_code == 200, operator_exec.text
+    assert "operator-only" in operator_exec.json()["stdout"]
+
+    persistence_args = {
+        "c2_session_id": c2_id,
+        "method": "cron",
+        "command": ["echo", "agent-real-persistence"],
+    }
+    async with database.sessionmaker() as session:
+        objective_row = await session.get(Objective, UUID(objective_id))
+        assert objective_row is not None
+        ctx = ToolContext(
+            engagement_id=UUID(engagement_id),
+            run_id=uuid.uuid4(),
+            objective=objective_row,
+            settings=get_settings(),
+            sandbox_runtime=app.state.sandbox_runtime,
+        )
+        with pytest.raises(AppError) as persist_pending:
+            await TOOLS["persistence.plant"].handler(
+                session,
+                ctx,
+                validate_tool_arguments(TOOLS["persistence.plant"], persistence_args),
+            )
+        assert persist_pending.value.code == "approval_required"
+        persist_approval = persist_pending.value.details["approval_id"]
+        await session.commit()
+    await api_client.post(
+        f"/api/v1/approvals/{persist_approval}/decide",
+        headers=ORIGIN,
+        json={"decision": "approved"},
+    )
+    async with database.sessionmaker() as session:
+        objective_row = await session.get(Objective, UUID(objective_id))
+        assert objective_row is not None
+        ctx = ToolContext(
+            engagement_id=UUID(engagement_id),
+            run_id=uuid.uuid4(),
+            objective=objective_row,
+            settings=get_settings(),
+            sandbox_runtime=app.state.sandbox_runtime,
+        )
+        persisted = await TOOLS["persistence.plant"].handler(
+            session,
+            ctx,
+            validate_tool_arguments(
+                TOOLS["persistence.plant"],
+                {**persistence_args, "approval_id": persist_approval},
+            ),
+        )
+        await session.commit()
+    assert persisted["exit_code"] == 0
+    assert persisted["operator_manual_only"] is True
+    events = await api_client.get(f"/api/v1/engagements/{engagement_id}/c2-sessions/{c2_id}/events")
+    assert events.status_code == 200
+    assert any(item["kind"] == "persistence_installed" for item in events.json())
 
 
 class _FakeSecretStore:

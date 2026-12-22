@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["development", "test", "production"]
@@ -32,10 +32,199 @@ def looks_like_placeholder(value: str) -> bool:
 
 
 def _split_csv(value: str) -> tuple[str, ...]:
+    """Split a comma-separated environment value into trimmed non-empty parts."""
+
     return tuple(part.strip() for part in value.split(",") if part.strip())
 
 
-class Settings(BaseSettings):
+class RuntimeConfigMixin(BaseModel):
+    """Configuration shared by the API server and the ARQ worker.
+
+    Keeping shared defaults in one base model prevents the API ``Settings`` and
+    the worker ``WorkerConfig`` from drifting when sandbox, scope, LLM budget,
+    or runtime defaults change.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    env: Environment = "development"
+
+    # PostgreSQL is the only source of truth for both API and worker.
+    database_url: str = "postgresql+asyncpg://sekira:sekira@postgres:5432/sekira"
+    # Redis 7 is the ARQ queue/cache and readiness dependency.
+    redis_url: str = "redis://redis:6379/0"
+
+    # S3-compatible artifact store endpoint.
+    minio_endpoint: str = "http://minio:9000"
+    # Artifact storage. ``memory`` is a test-only deterministic store and is
+    # rejected in production; production uses the S3-compatible store.
+    artifact_store_backend: Literal["s3", "memory"] = "s3"
+    objectstore_access_key: str = ""
+    objectstore_secret_key: str = ""
+    objectstore_bucket: str = "sekira-artifacts"
+    objectstore_region: str = "us-east-1"
+    artifact_max_bytes: int = 524_288
+
+    # OpenBao KV v2 endpoint and token used to resolve write-only API keys.
+    openbao_addr: str = "http://openbao:8200"
+    openbao_token: str = ""
+    openbao_token_file: str = ""
+    openbao_timeout_seconds: float = 5.0
+
+    # Agent runtime budgets and observation bounds.
+    agent_default_max_iterations: int = 6
+    agent_default_max_tokens: int = 20_000
+    agent_default_max_cost_usd: float = 1.0
+    agent_default_max_tool_calls: int = 10
+    agent_default_max_duration_seconds: int = 300
+    agent_max_observation_chars: int = 4_000
+
+    # Execution plane sandbox and network isolation.
+    sandbox_backend: Literal["podman", "docker", "simulated"] = "podman"
+    sandbox_podman_binary: str = "podman"
+    # Local/dev verification backend only; production still requires podman+gVisor.
+    sandbox_docker_binary: str = "docker"
+    sandbox_runtime: str = "runsc"
+    sandbox_image: str = "sekira-sandbox:local"
+    sandbox_network: str = "sandbox"
+    sandbox_workspace_root: str = "/workspace"
+    sandbox_workspace_size_mb: int = 64
+    sandbox_timeout_seconds: float = 30.0
+    sandbox_max_output_bytes: int = 65_536
+    sandbox_max_command_length: int = 4_096
+    sandbox_max_concurrent_sessions: int = 16
+    sandbox_seccomp_profile: str = "/etc/sekira/seccomp.json"
+    sandbox_apparmor_profile: str = "sekira-sandbox"
+    sandbox_enable_wireguard: bool = True
+    wireguard_config_dir: str = ""
+    wireguard_gateway_endpoint: str = "10.89.30.1:51820"
+    wireguard_gateway_public_key: str = ""
+    wireguard_dns: str = "10.89.30.53"
+
+    # Shell command policy and per-session rate limiting.
+    shell_command_allowlist: str = (
+        "echo,printf,pwd,id,whoami,uname,ls,cat,grep,find,head,tail,ip,hostname,"
+        "ping,dig,nslookup,curl,wget,nmap,nc,redis-cli,sh"
+    )
+    shell_rate_limit_requests: int = 30
+    shell_rate_limit_window_seconds: int = 60
+    shell_max_timeout_seconds: int = 60
+
+    # Scope guard control-plane exclusions.
+    scope_blocked_networks: str = "10.89.20.0/24"
+    scope_blocked_hosts: str = (
+        "api,worker,postgres,redis,openbao,objectstore,caddy,otel-collector,"
+        "metadata,metadata.google.internal,localhost,localhost.localdomain"
+    )
+
+    # MCP runtime and approval/playbook/traffic/chat bounds.
+    mcp_health_timeout_seconds: float = 10.0
+    c2_max_sessions_per_engagement: int = 10
+    c2_event_retention_days: int = 90
+    approval_ttl_seconds: int = 3600
+    traffic_retention_days: int = 90
+    traffic_partition_months_ahead: int = 12
+    traffic_max_preview_chars: int = 2048
+    playbook_max_steps: int = 50
+    chat_max_history_messages: int = 40
+
+    # Observability settings shared by both processes.
+    log_level: str = "INFO"
+    otel_exporter_otlp_endpoint: str = ""
+    otel_service_name: str = "sekira-api"
+
+    @field_validator(
+        "openbao_timeout_seconds",
+        "agent_default_max_iterations",
+        "agent_default_max_tokens",
+        "agent_default_max_cost_usd",
+        "agent_default_max_tool_calls",
+        "agent_default_max_duration_seconds",
+        "agent_max_observation_chars",
+        "sandbox_workspace_size_mb",
+        "sandbox_timeout_seconds",
+        "sandbox_max_output_bytes",
+        "sandbox_max_command_length",
+        "sandbox_max_concurrent_sessions",
+        "shell_rate_limit_requests",
+        "shell_rate_limit_window_seconds",
+        "shell_max_timeout_seconds",
+        "mcp_health_timeout_seconds",
+        "c2_max_sessions_per_engagement",
+        "c2_event_retention_days",
+        "artifact_max_bytes",
+        "approval_ttl_seconds",
+        "traffic_retention_days",
+        "traffic_partition_months_ahead",
+        "traffic_max_preview_chars",
+        "playbook_max_steps",
+        "chat_max_history_messages",
+    )
+    @classmethod
+    def _validate_runtime_positive(cls, value: int | float) -> int | float:
+        """Reject non-positive values for shared runtime limits."""
+
+        if value <= 0:
+            raise ValueError("value must be positive")
+        return value
+
+    def validate_shared_production(self) -> None:
+        """Fail-closed checks shared by API and worker production settings."""
+
+        if self.sandbox_backend == "simulated":
+            raise ValueError("SEKIRA_SANDBOX_BACKEND=simulated is not allowed in production")
+        if self.sandbox_backend == "docker":
+            raise ValueError(
+                "SEKIRA_SANDBOX_BACKEND=docker is for local verification only; "
+                "production requires podman with gVisor"
+            )
+        if self.artifact_store_backend == "memory":
+            raise ValueError("SEKIRA_ARTIFACT_STORE_BACKEND=memory is not allowed in production")
+        if self.artifact_store_backend == "s3":
+            for field_name in (
+                "objectstore_access_key",
+                "objectstore_secret_key",
+                "objectstore_bucket",
+            ):
+                value = str(getattr(self, field_name)).strip()
+                if not value or looks_like_placeholder(value):
+                    raise ValueError(
+                        f"SEKIRA_{field_name.upper()} must be set to a non-placeholder value "
+                        "in production"
+                    )
+        for field_name in (
+            "database_url",
+            "redis_url",
+            "minio_endpoint",
+            "openbao_addr",
+            "openbao_token",
+        ):
+            value = str(getattr(self, field_name))
+            if looks_like_placeholder(value):
+                raise ValueError(f"SEKIRA_{field_name.upper()} must not use a placeholder value")
+
+    @property
+    def shell_allowlist_set(self) -> frozenset[str]:
+        """Allowlisted command executable names (lowercase basenames)."""
+
+        return frozenset(part.strip().lower() for part in _split_csv(self.shell_command_allowlist))
+
+    @property
+    def scope_blocked_network_set(self) -> tuple[str, ...]:
+        """Additional control-plane CIDRs blocked by the scope guard."""
+
+        return _split_csv(self.scope_blocked_networks)
+
+    @property
+    def scope_blocked_host_set(self) -> frozenset[str]:
+        """Control-plane hostnames blocked by the scope guard."""
+
+        return frozenset(host.strip().lower() for host in _split_csv(self.scope_blocked_hosts))
+
+
+class Settings(RuntimeConfigMixin, BaseSettings):
+    """Control-plane API process settings with production fail-closed checks."""
+
     model_config = SettingsConfigDict(
         env_prefix="SEKIRA_",
         env_file=".env",
@@ -44,36 +233,11 @@ class Settings(BaseSettings):
         case_sensitive=False,
     )
 
-    env: Environment = "development"
     app_name: str = "SEKIRA"
     api_prefix: str = "/api/v1"
-
-    # PostgreSQL is the only source of truth.
-    database_url: str = "postgresql+asyncpg://sekira:sekira@postgres:5432/sekira"
     # Optional owner/migration connection; runtime uses the least-privilege role.
     migration_database_url: str = ""
-
-    # Redis 7 is only the ARQ queue/cache and readiness dependency.
-    redis_url: str = "redis://redis:6379/0"
-
-    # S3-compatible artifact store endpoint (base URL) and optional health URL.
-    minio_endpoint: str = "http://minio:9000"
     minio_health_url: str = ""
-    # Artifact storage. ``memory`` is a test-only deterministic store
-    # and is rejected in production; production uses the S3-compatible store.
-    artifact_store_backend: Literal["s3", "memory"] = "s3"
-    objectstore_access_key: str = ""
-    objectstore_secret_key: str = ""
-    objectstore_bucket: str = "sekira-artifacts"
-    objectstore_region: str = "us-east-1"
-    artifact_max_bytes: int = 524_288
-
-    # OpenBao KV v2 endpoint and token used to resolve write-only LLM API keys.
-    # The token may also be mounted from a file so it never appears in `ps`.
-    openbao_addr: str = "http://openbao:8200"
-    openbao_token: str = ""
-    openbao_token_file: str = ""
-    openbao_timeout_seconds: float = 5.0
 
     # Session/JWT signing secret. Must be at least 32 characters.
     secret_key: str
@@ -121,91 +285,27 @@ class Settings(BaseSettings):
     log_partition_months_ahead: int = 12
     log_retention_days: int = 90
 
-    # Agent execution. `worker` enqueues ARQ jobs; `inline` runs the same loop
-    # in the API process and is intended for tests and single-process debugging.
+    # Agent execution mode. `worker` enqueues ARQ jobs; `inline` runs the same
+    # loop in the API process for tests and single-process debugging.
     agent_execution_mode: Literal["worker", "inline"] = "worker"
-    agent_default_max_iterations: int = 6
-    agent_default_max_tokens: int = 20_000
-    agent_default_max_cost_usd: float = 1.0
-    agent_default_max_tool_calls: int = 10
-    agent_default_max_duration_seconds: int = 300
-    agent_max_observation_chars: int = 4_000
     llm_test_max_tokens: int = 256
     # Allow loopback/private base_url targets (e.g. local Ollama). Link-local
     # metadata endpoints remain blocked regardless of this flag.
     llm_allow_private_base_urls: bool = False
 
-    # Execution plane. Production uses rootless Podman with gVisor
-    # (`runsc`); `simulated` is a deterministic non-executing backend for tests
-    # and local UI development and is rejected in production.
-    sandbox_backend: Literal["podman", "simulated"] = "podman"
-    sandbox_podman_binary: str = "podman"
-    sandbox_runtime: str = "runsc"
-    sandbox_image: str = "sekira-sandbox:local"
-    sandbox_network: str = "sandbox"
-    sandbox_workspace_root: str = "/workspace"
-    sandbox_workspace_size_mb: int = 64
-    sandbox_timeout_seconds: float = 30.0
-    sandbox_max_output_bytes: int = 65_536
-    sandbox_max_command_length: int = 4_096
-    sandbox_max_concurrent_sessions: int = 16
-    sandbox_seccomp_profile: str = "/etc/sekira/seccomp.json"
-    sandbox_apparmor_profile: str = "sekira-sandbox"
-    sandbox_enable_wireguard: bool = True
-    wireguard_config_dir: str = ""
-    wireguard_gateway_endpoint: str = "10.89.30.1:51820"
-    wireguard_gateway_public_key: str = ""
-    wireguard_dns: str = "10.89.30.53"
-
-    # Shell command policy and per-session rate limiting.
-    shell_command_allowlist: str = (
-        "echo,printf,pwd,id,whoami,uname,ls,cat,grep,find,head,tail,ip,hostname,"
-        "ping,dig,nslookup,curl,wget,nmap,nc,sh"
-    )
-    shell_rate_limit_requests: int = 30
-    shell_rate_limit_window_seconds: int = 60
-    shell_max_timeout_seconds: int = 60
-
-    # Scope guard: metadata/link-local/loopback are always blocked; these
-    # additional control-plane networks and hostnames cannot be targeted even
-    # if an allow rule accidentally matches them.
-    scope_blocked_networks: str = "10.89.20.0/24"
-    scope_blocked_hosts: str = (
-        "api,worker,postgres,redis,openbao,objectstore,caddy,otel-collector,"
-        "metadata,metadata.google.internal,localhost,localhost.localdomain"
-    )
-
-    # MCP runtime and audit retention controls.
-    mcp_health_timeout_seconds: float = 10.0
-    c2_max_sessions_per_engagement: int = 10
-    c2_event_retention_days: int = 90
+    # Audit retention is API-only; MCP/C2 runtime limits are shared above.
     audit_retention_days: int = 365
 
-    # Approvals, traffic retention, and playbook/chat bounds.
-    approval_ttl_seconds: int = 3600
-    traffic_retention_days: int = 90
-    traffic_partition_months_ahead: int = 12
-    traffic_max_preview_chars: int = 2048
-    playbook_max_steps: int = 50
-    chat_max_history_messages: int = 40
-
-    # Generated artifacts (reports and audit archives) are bounded
-    # independently from evidence uploads because rendered PDFs can legitimately
-    # exceed the evidence limit.
+    # Generated reports/audit archives have their own size bound.
     report_max_bytes: int = 5_242_880
 
-    # Observability. Prometheus scrapes /metrics with this bearer token
-    # (or an authenticated admin/auditor session); tracing is disabled when the
-    # OTLP endpoint is empty.
+    # Prometheus scrapes /metrics with this bearer token (or an admin/auditor
+    # session); tracing is disabled when the OTLP endpoint is empty.
     metrics_token: str = ""
-    otel_service_name: str = "sekira-api"
 
     # HTTP client timeouts and readiness cache for dependency probes.
     health_timeout_seconds: float = 2.0
     health_cache_ttl_seconds: float = 5.0
-
-    log_level: str = "INFO"
-    otel_exporter_otlp_endpoint: str = ""
 
     @field_validator("secret_key", "totp_encryption_key")
     @classmethod
@@ -259,37 +359,14 @@ class Settings(BaseSettings):
         "log_partition_months_ahead",
         "log_retention_days",
         "session_absolute_ttl_seconds",
-        "openbao_timeout_seconds",
-        "agent_default_max_iterations",
-        "agent_default_max_tokens",
-        "agent_default_max_cost_usd",
-        "agent_default_max_tool_calls",
-        "agent_default_max_duration_seconds",
-        "agent_max_observation_chars",
         "llm_test_max_tokens",
-        "sandbox_workspace_size_mb",
-        "sandbox_timeout_seconds",
-        "sandbox_max_output_bytes",
-        "sandbox_max_command_length",
-        "sandbox_max_concurrent_sessions",
-        "shell_rate_limit_requests",
-        "shell_rate_limit_window_seconds",
-        "shell_max_timeout_seconds",
-        "mcp_health_timeout_seconds",
-        "c2_max_sessions_per_engagement",
-        "c2_event_retention_days",
         "audit_retention_days",
-        "artifact_max_bytes",
         "report_max_bytes",
-        "approval_ttl_seconds",
-        "traffic_retention_days",
-        "traffic_partition_months_ahead",
-        "traffic_max_preview_chars",
-        "playbook_max_steps",
-        "chat_max_history_messages",
     )
     @classmethod
-    def _validate_positive(cls, value: int | float) -> int | float:
+    def _validate_api_positive(cls, value: int | float) -> int | float:
+        """Reject non-positive values for API-specific limits."""
+
         if value <= 0:
             raise ValueError("value must be positive")
         return value
@@ -317,54 +394,14 @@ class Settings(BaseSettings):
             return self
         if not self.session_cookie_secure:
             raise ValueError("SEKIRA_SESSION_COOKIE_SECURE must be true in production")
-        for field_name in (
-            "secret_key",
-            "totp_encryption_key",
-            "openbao_token",
-            "metrics_token",
-            "database_url",
-            "redis_url",
-        ):
+        for field_name in ("secret_key", "totp_encryption_key", "metrics_token"):
             value = str(getattr(self, field_name))
             if looks_like_placeholder(value):
                 raise ValueError(f"SEKIRA_{field_name.upper()} must not use a placeholder value")
         if not self.trusted_origin_set:
             raise ValueError("SEKIRA_TRUSTED_ORIGINS must be configured in production")
-        if self.sandbox_backend == "simulated":
-            raise ValueError("SEKIRA_SANDBOX_BACKEND=simulated is not allowed in production")
-        if self.artifact_store_backend == "memory":
-            raise ValueError("SEKIRA_ARTIFACT_STORE_BACKEND=memory is not allowed in production")
-        if self.artifact_store_backend == "s3":
-            for field_name in (
-                "objectstore_access_key",
-                "objectstore_secret_key",
-                "objectstore_bucket",
-            ):
-                value = str(getattr(self, field_name)).strip()
-                if not value or looks_like_placeholder(value):
-                    raise ValueError(
-                        f"SEKIRA_{field_name.upper()} must be set to a non-placeholder value "
-                        "in production"
-                    )
+        self.validate_shared_production()
         return self
-
-    @property
-    def scope_blocked_network_set(self) -> tuple[str, ...]:
-        """Additional control-plane CIDRs blocked by the scope guard."""
-
-        return _split_csv(self.scope_blocked_networks)
-
-    @property
-    def scope_blocked_host_set(self) -> frozenset[str]:
-        """Control-plane hostnames blocked by the scope guard."""
-
-        return frozenset(host.strip().lower() for host in _split_csv(self.scope_blocked_hosts))
-
-    @property
-    def shell_allowlist_set(self) -> frozenset[str]:
-        """Allowlisted command executable names (lowercase basenames)."""
-
-        return frozenset(part.strip().lower() for part in _split_csv(self.shell_command_allowlist))
 
     @property
     def trusted_origin_set(self) -> frozenset[str]:

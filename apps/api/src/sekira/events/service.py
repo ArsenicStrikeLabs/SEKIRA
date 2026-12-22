@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC
 from typing import Any
 from uuid import UUID
 
@@ -15,21 +14,12 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sekira.errors import AppError
+from sekira.events.bus import dispatch_event_handlers
+from sekira.events.record import EventRecord as EventRecord
 from sekira.models import Event
 
 NOTIFY_CHANNEL = "sekira_events"
 EVENT_PUBLISH_LOCK_KEY = 72240103
-
-
-@dataclass(frozen=True, slots=True)
-class EventRecord:
-    id: int
-    engagement_id: UUID | None
-    run_id: UUID | None
-    type: EventType
-    data: dict[str, Any]
-    created_at: datetime
-    envelope: EventEnvelope
 
 
 def record_from_row(row: Event) -> EventRecord:
@@ -123,13 +113,9 @@ async def publish_event(
             ),
         },
     )
-    return record_from_row(row)
-
-
-async def fetch_event(db: AsyncSession, event_id: int) -> EventRecord | None:
-    result = await db.execute(select(Event).where(Event.id == event_id).limit(1))
-    row = result.scalar_one_or_none()
-    return record_from_row(row) if row is not None else None
+    record = record_from_row(row)
+    await dispatch_event_handlers(db, record)
+    return record
 
 
 async def fetch_events(db: AsyncSession, event_ids: list[int]) -> list[EventRecord]:

@@ -151,3 +151,9 @@ def test_postgres_runtime_role_bootstrap() -> None:
             ROOT / "apps" / "api" / "migrations" / "versions" / "0002_runtime_audit_constraints.py"
         ).read_text()
     )
+
+
+def test_compose_forwards_every_documented_sekira_env() -> None:
+    env_keys = set(re.findall(r"^(SEKIRA_[A-Z0-9_]+)=", ENV_EXAMPLE, re.MULTILINE))
+    compose_keys = set(re.findall(r"\$\{(SEKIRA_[A-Z0-9_]+)", COMPOSE))
+    assert env_keys <= compose_keys

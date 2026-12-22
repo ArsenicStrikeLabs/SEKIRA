@@ -35,7 +35,12 @@ from sekira.observability import (
     shutdown_observability,
 )
 from sekira.reports import REPORT_TEMPLATE_VERSION, render_report
-from sekira.sandbox import PodmanSandboxRuntime, SandboxError, SimulatedSandboxRuntime
+from sekira.sandbox import (
+    DockerSandboxRuntime,
+    PodmanSandboxRuntime,
+    SandboxError,
+    SimulatedSandboxRuntime,
+)
 from sekira.scope import evaluate_scope
 from sekira.shell import _normalize_cwd, _validate_path_argument
 from sekira.users import CreatedUser
@@ -177,6 +182,17 @@ async def test_reports_formats_redaction_rbac_and_events(
     )
     assert finding.status_code == 201, finding.text
     assert "supersecret" not in finding.text
+    # Regression: reports must serialize kill-chain event timestamps as JSON-safe values.
+    transition = await api_client.post(
+        f"/api/v1/engagements/{engagement_id}/killchain/transition",
+        headers=ORIGIN,
+        json={
+            "objective_id": objective_id,
+            "to_stage": "reconnaissance",
+            "reason": "report timestamp regression",
+        },
+    )
+    assert transition.status_code == 201, transition.text
 
     markdown = await api_client.post(
         f"/api/v1/engagements/{engagement_id}/reports",
@@ -215,6 +231,10 @@ async def test_reports_formats_redaction_rbac_and_events(
     assert payload["summary"]["findings"] == 1
     assert payload["findings"][0]["severity"] == "high"
     assert payload["attack_coverage"]["totals"]["techniques"] > 0
+    recon_stage = next(
+        stage for stage in payload["killchain"] if stage["stage"] == "reconnaissance"
+    )
+    assert isinstance(recon_stage["latest_event_at"], str)
     assert "supersecret" not in json_download.text
     assert "secret-token-value" not in json_download.text
 
@@ -556,6 +576,27 @@ def test_sandbox_and_scope_escape_regressions(settings: Settings) -> None:
     assert "--privileged" not in args
     assert "/var/run/docker.sock" not in joined
     assert "/run/podman/podman.sock" not in joined
+
+    docker = DockerSandboxRuntime(settings)
+    docker._binary = "/usr/bin/docker"
+    docker_captured: list[list[str]] = []
+
+    async def fake_docker_run(
+        args: list[str], *, timeout_seconds: float = 30.0
+    ) -> tuple[int, str, str]:
+        del timeout_seconds
+        docker_captured.append(list(args))
+        return 0, "docker-container\n", ""
+
+    docker._run = fake_docker_run  # type: ignore[method-assign]
+    await_docker = asyncio.run(
+        docker.create_session(session_id=uuid.uuid4(), engagement_id=uuid.uuid4())
+    )
+    assert await_docker == "docker-container"
+    docker_joined = " ".join(docker_captured[0])
+    assert "--runtime runsc" not in docker_joined
+    for marker in ("--read-only", "--cap-drop=ALL", "no-new-privileges", "--user 10001:10001"):
+        assert marker in docker_joined
 
     simulated = SimulatedSandboxRuntime(settings)
     with pytest.raises(SandboxError):

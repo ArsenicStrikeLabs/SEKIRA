@@ -62,6 +62,16 @@ class SandboxRuntime(Protocol):
         env: dict[str, str] | None = None,
     ) -> ExecResult: ...
 
+    async def spawn(
+        self,
+        *,
+        session_id: uuid.UUID,
+        container_id: str | None,
+        command: list[str],
+        cwd: str,
+        env: dict[str, str] | None = None,
+    ) -> ExecResult: ...
+
     async def close_session(
         self, *, session_id: uuid.UUID, container_id: str | None, kill: bool = False
     ) -> None: ...
@@ -254,6 +264,22 @@ class SimulatedSandboxRuntime:
             return "simulated network probe completed\n", "", 0
         return "", f"simulated sandbox: command not supported: {executable}", 127
 
+    async def spawn(
+        self,
+        *,
+        session_id: uuid.UUID,
+        container_id: str | None,
+        command: list[str],
+        cwd: str,
+        env: dict[str, str] | None = None,
+    ) -> ExecResult:
+        """Record a background process request in the non-executing test runtime."""
+
+        del session_id, container_id, cwd, env
+        if not command:
+            return ExecResult("", "empty command", 2, 0)
+        return ExecResult("", "", 0, 0)
+
     async def run_ephemeral(
         self,
         *,
@@ -379,19 +405,21 @@ class PodmanSandboxRuntime:
     """Rootless Podman + gVisor runtime for production shell containers."""
 
     name = "podman"
+    binary_setting = "sandbox_podman_binary"
+    use_gvisor_runtime = True
+    use_host_security_profiles = True
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         # Construction stays lazy so the API/worker can start even when the
         # host runtime is not yet available; every execution then fails closed
         # with ``sandbox_unavailable`` until Podman/runsc is provisioned.
-        self._binary: str | None = shutil.which(settings.sandbox_podman_binary)
+        self._binary_name = str(getattr(settings, self.binary_setting))
+        self._binary: str | None = shutil.which(self._binary_name)
 
     def _require_binary(self) -> str:
         if self._binary is None:
-            raise SandboxError(
-                f"sandbox runtime binary not found: {self._settings.sandbox_podman_binary}"
-            )
+            raise SandboxError(f"sandbox runtime binary not found: {self._binary_name}")
         return self._binary
 
     async def _run(self, args: list[str], *, timeout_seconds: float = 30.0) -> tuple[int, str, str]:
@@ -430,40 +458,41 @@ class PodmanSandboxRuntime:
             "-d",
             "--name",
             container_name,
-            "--runtime",
-            settings.sandbox_runtime,
-            "--read-only",
-            "--cap-drop=ALL",
-            "--security-opt",
-            "no-new-privileges",
-            "--network",
-            settings.sandbox_network,
-            "--pids-limit",
-            "64",
-            "--memory",
-            f"{settings.sandbox_workspace_size_mb * 2}m",
-            "--cpus",
-            "0.5",
-            "--user",
-            "10001:10001",
-            "--workdir",
-            settings.sandbox_workspace_root,
-            "--tmpfs",
-            "/tmp:rw,noexec,nosuid,nodev,size=16m",
-            "--mount",
-            (
-                f"type=volume,source={workspace_volume},"
-                f"destination={settings.sandbox_workspace_root}"
-            ),
-            "--env",
-            "HOME=/tmp",
-            "--env",
-            "LANG=C.UTF-8",
         ]
-        if settings.sandbox_seccomp_profile:
-            args.extend(["--security-opt", f"seccomp={settings.sandbox_seccomp_profile}"])
-        if settings.sandbox_apparmor_profile:
-            args.extend(["--security-opt", f"apparmor={settings.sandbox_apparmor_profile}"])
+        if self.use_gvisor_runtime:
+            args.extend(["--runtime", settings.sandbox_runtime])
+        args.extend(
+            [
+                "--read-only",
+                "--cap-drop=ALL",
+                "--security-opt",
+                "no-new-privileges",
+                "--network",
+                settings.sandbox_network,
+                "--pids-limit",
+                "64",
+                "--memory",
+                f"{settings.sandbox_workspace_size_mb * 2}m",
+                "--cpus",
+                "0.5",
+                "--user",
+                "10001:10001",
+                "--workdir",
+                settings.sandbox_workspace_root,
+                "--tmpfs",
+                "/tmp:rw,noexec,nosuid,nodev,size=16m",
+                "--mount",
+                (
+                    f"type=volume,source={workspace_volume},"
+                    f"destination={settings.sandbox_workspace_root}"
+                ),
+                "--env",
+                "HOME=/tmp",
+                "--env",
+                "LANG=C.UTF-8",
+            ]
+        )
+        args.extend(self._security_profile_args(settings))
         for key, value in (env or {}).items():
             args.extend(["--env", f"{key}={value}"])
         args.extend([settings.sandbox_image, "sleep", "infinity"])
@@ -553,6 +582,44 @@ class PodmanSandboxRuntime:
             truncated=truncated,
         )
 
+    async def spawn(
+        self,
+        *,
+        session_id: uuid.UUID,
+        container_id: str | None,
+        command: list[str],
+        cwd: str,
+        env: dict[str, str] | None = None,
+    ) -> ExecResult:
+        """Start one detached process inside an existing sandbox container."""
+
+        del session_id
+        binary = self._require_binary()
+        if not container_id:
+            raise SandboxError("sandbox session has no container")
+        args = ["exec", "-d", "--workdir", cwd, "--user", "10001:10001"]
+        for key, value in (env or {}).items():
+            args.extend(["--env", f"{key}={value}"])
+        args.append(container_id)
+        args.extend(command)
+        started = time.monotonic()
+        process = await asyncio.create_subprocess_exec(
+            binary,
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(), timeout=self._settings.sandbox_timeout_seconds
+        )
+        duration_ms = max(0, int((time.monotonic() - started) * 1000))
+        return ExecResult(
+            stdout=stdout.decode("utf-8", errors="replace"),
+            stderr=stderr.decode("utf-8", errors="replace"),
+            exit_code=int(process.returncode or 0),
+            duration_ms=duration_ms,
+        )
+
     async def close_session(
         self, *, session_id: uuid.UUID, container_id: str | None, kill: bool = False
     ) -> None:
@@ -584,40 +651,41 @@ class PodmanSandboxRuntime:
             "run",
             "--rm",
             "-i",
-            "--runtime",
-            settings.sandbox_runtime,
-            "--read-only",
-            "--cap-drop=ALL",
-            "--security-opt",
-            "no-new-privileges",
-            "--network",
-            settings.sandbox_network,
-            "--pids-limit",
-            "64",
-            "--memory",
-            f"{settings.sandbox_workspace_size_mb * 2}m",
-            "--cpus",
-            "0.5",
-            "--user",
-            "10001:10001",
-            "--workdir",
-            settings.sandbox_workspace_root,
-            "--tmpfs",
-            "/tmp:rw,noexec,nosuid,nodev,size=16m",
-            "--tmpfs",
-            (
-                f"{settings.sandbox_workspace_root}:rw,nosuid,nodev,"
-                f"size={settings.sandbox_workspace_size_mb}m"
-            ),
-            "--env",
-            "HOME=/tmp",
-            "--env",
-            "LANG=C.UTF-8",
         ]
-        if settings.sandbox_seccomp_profile:
-            args.extend(["--security-opt", f"seccomp={settings.sandbox_seccomp_profile}"])
-        if settings.sandbox_apparmor_profile:
-            args.extend(["--security-opt", f"apparmor={settings.sandbox_apparmor_profile}"])
+        if self.use_gvisor_runtime:
+            args.extend(["--runtime", settings.sandbox_runtime])
+        args.extend(
+            [
+                "--read-only",
+                "--cap-drop=ALL",
+                "--security-opt",
+                "no-new-privileges",
+                "--network",
+                settings.sandbox_network,
+                "--pids-limit",
+                "64",
+                "--memory",
+                f"{settings.sandbox_workspace_size_mb * 2}m",
+                "--cpus",
+                "0.5",
+                "--user",
+                "10001:10001",
+                "--workdir",
+                settings.sandbox_workspace_root,
+                "--tmpfs",
+                "/tmp:rw,noexec,nosuid,nodev,size=16m",
+                "--tmpfs",
+                (
+                    f"{settings.sandbox_workspace_root}:rw,nosuid,nodev,"
+                    f"size={settings.sandbox_workspace_size_mb}m"
+                ),
+                "--env",
+                "HOME=/tmp",
+                "--env",
+                "LANG=C.UTF-8",
+            ]
+        )
+        args.extend(self._security_profile_args(settings))
         for key, value in (env or {}).items():
             args.extend(["--env", f"{key}={value}"])
         args.append(resolved_image)
@@ -651,16 +719,52 @@ class PodmanSandboxRuntime:
             truncated=truncated,
         )
 
+    def _security_profile_args(self, settings: Settings) -> list[str]:
+        """Return host security-profile flags supported by this container CLI."""
+
+        args: list[str] = []
+        if not self.use_host_security_profiles:
+            # Docker uses its default seccomp profile; only add seccomp if an
+            # operator explicitly mounted a profile file at that path.
+            if settings.sandbox_seccomp_profile:
+                profile_path = Path(settings.sandbox_seccomp_profile)
+                if profile_path.is_file():
+                    args.extend(["--security-opt", f"seccomp={profile_path}"])
+            return args
+        if settings.sandbox_seccomp_profile:
+            args.extend(["--security-opt", f"seccomp={settings.sandbox_seccomp_profile}"])
+        if settings.sandbox_apparmor_profile:
+            args.extend(["--security-opt", f"apparmor={settings.sandbox_apparmor_profile}"])
+        return args
+
+
+class DockerSandboxRuntime(PodmanSandboxRuntime):
+    """Docker CLI container runtime for local E2E verification (not production).
+
+    Uses the same dropped capabilities, read-only rootfs, non-root user,
+    resource limits, and isolated container network as the Podman backend; it
+    intentionally omits the gVisor/AppArmor host profiles that only Podman
+    deployments provision. ``Settings`` rejects this backend in production.
+    """
+
+    name = "docker"
+    binary_setting = "sandbox_docker_binary"
+    use_gvisor_runtime = False
+    use_host_security_profiles = False
+
 
 def build_sandbox_runtime(settings: Settings) -> SandboxRuntime:
     """Construct the configured runtime; failures are surfaced fail-closed."""
 
     if settings.sandbox_backend == "simulated":
         return SimulatedSandboxRuntime(settings)
+    if settings.sandbox_backend == "docker":
+        return DockerSandboxRuntime(settings)
     return PodmanSandboxRuntime(settings)
 
 
 __all__ = [
+    "DockerSandboxRuntime",
     "ExecResult",
     "PodmanSandboxRuntime",
     "SandboxError",

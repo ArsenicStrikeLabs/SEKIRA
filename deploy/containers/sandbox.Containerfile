@@ -13,6 +13,7 @@ RUN apt-get update \
         iputils-ping \
         netcat-openbsd \
         nmap \
+        redis-tools \
         wget \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 sandbox \

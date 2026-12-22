@@ -1,4 +1,4 @@
-"""Minimal planner-executor agent loop with read-only tools."""
+"""Planner-executor agent loop with policy-guarded and approval-gated tools."""
 
 from __future__ import annotations
 
@@ -8,11 +8,13 @@ import logging
 import time
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Protocol, cast
+from typing import Any, cast
 
 from pydantic import ValidationError
+from sekira_core.catalog import load_attack_catalog
 from sekira_core.domain import AgentRole, ObjectiveStatus, RunStatus
 from sekira_core.events import EventType
+from sekira_core.killchain import STAGE_DEFINITIONS, definition_for_stage
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,11 +37,13 @@ from sekira.events.service import publish_event
 from sekira.llm import LLMGateway, LLMMessage, LLMProviderError, sanitize_error_text
 from sekira.llm_profiles import resolve_profile_for_role
 from sekira.llm_runtime import (
+    AgentRuntimeSettings,
     BudgetExhausted,
     BudgetGuard,
     LLMCallContext,
     RunBudget,
     complete_with_fallback,
+    default_run_budget,
 )
 from sekira.logs import write_log
 from sekira.models import (
@@ -71,33 +75,12 @@ from sekira.validation import (
 logger = logging.getLogger(__name__)
 
 
-class AgentRuntimeSettings(Protocol):
-    """Settings needed by the worker-safe agent loop (API Settings satisfies it)."""
-
-    agent_default_max_iterations: int
-    agent_default_max_tokens: int
-    agent_default_max_cost_usd: float
-    agent_default_max_tool_calls: int
-    agent_default_max_duration_seconds: int
-    agent_max_observation_chars: int
-
-
 class RunCancelled(Exception):
     """Internal signal that an operator cancelled the run."""
 
 
 class RunFailed(Exception):
     """Expected run failure with a safe, user-visible message."""
-
-
-def default_run_budget(settings: AgentRuntimeSettings) -> RunBudget:
-    return RunBudget(
-        max_iterations=settings.agent_default_max_iterations,
-        max_tokens=settings.agent_default_max_tokens,
-        max_cost_usd=settings.agent_default_max_cost_usd,
-        max_tool_calls=settings.agent_default_max_tool_calls,
-        max_duration_seconds=settings.agent_default_max_duration_seconds,
-    )
 
 
 def _sync_usage(run: AgentRun, guard: BudgetGuard) -> None:
@@ -433,8 +416,15 @@ async def _finish_tool_call(
     )
 
 
-def _objective_prompt_context(objective: Objective) -> str:
-    payload = {
+def _objective_prompt_context(objective: Objective, *, include_catalog: bool = False) -> str:
+    """Serialize objective fields as trusted control-plane prompt context.
+
+    The planner additionally receives the canonical target-stage metadata and
+    valid ATT&CK technique ids for that tactic so a real model cannot invent a
+    technique/tactic mismatch that ``validate_plan`` would reject.
+    """
+
+    payload: dict[str, Any] = {
         "id": str(objective.id),
         "title": objective.title,
         "description": objective.description,
@@ -446,6 +436,29 @@ def _objective_prompt_context(objective: Objective) -> str:
         "risk_level": objective.risk_level,
         "status": objective.status,
     }
+    if include_catalog:
+        stage_definition = definition_for_stage(objective.target_stage)
+        catalog = load_attack_catalog()
+        payload["stage_metadata"] = {
+            "stage": stage_definition.stage.value,
+            "tactic": stage_definition.tactic,
+            "tactic_name": stage_definition.tactic_name,
+            "simulation_focus": stage_definition.simulation_focus,
+            "requires_critical_approval": stage_definition.requires_critical_approval,
+        }
+        payload["stages"] = [
+            {
+                "stage": item.stage.value,
+                "tactic": item.tactic,
+                "tactic_name": item.tactic_name,
+                "simulation_focus": item.simulation_focus,
+            }
+            for item in STAGE_DEFINITIONS
+        ]
+        payload["valid_techniques"] = [
+            {"technique": item.technique, "name": item.name}
+            for item in catalog.tactics_for_stage(objective.target_stage)
+        ]
     return json.dumps(payload, sort_keys=True, allow_nan=False)
 
 
@@ -488,8 +501,10 @@ async def execute_agent_run(
 ) -> None:
     """Execute one queued agent run to a terminal state.
 
-    The loop intentionally only exposes read-only tools. Every LLM
-    attempt, tool call, message, log, and event is persisted in PostgreSQL.
+    The loop exposes read-only and internal workflow tools, policy-guarded
+    sandbox shell/MCP execution tools, and approval-gated C2/persistence tools.
+    Every LLM attempt, tool call, message, log, and event is persisted in
+    PostgreSQL.
     """
 
     async with database.sessionmaker() as session:
@@ -621,9 +636,10 @@ async def execute_agent_run(
             await _ensure_active(session, run.id)
             guard.start_iteration()
             objective_context = _objective_prompt_context(objective)
+            planner_context = _objective_prompt_context(objective, include_catalog=True)
             planner_messages = [
                 LLMMessage(role="system", content=PLANNER_SYSTEM_PROMPT),
-                LLMMessage(role="user", content=objective_context),
+                LLMMessage(role="user", content=planner_context),
             ]
             # Persist system/user prompts so audit readers can reconstruct
             # exactly what the planner and executor were instructed to do.
@@ -639,7 +655,7 @@ async def execute_agent_run(
                 AgentMessage(
                     run_id=run.id,
                     role="user",
-                    content=objective_context,
+                    content=planner_context,
                     token_count=0,
                 )
             )
@@ -695,7 +711,7 @@ async def execute_agent_run(
             _sync_usage(run, guard)
             await session.commit()
 
-            # --- Executor: choose read-only tool calls until finished ----------
+            # --- Executor: choose policy-guarded tool calls until finished --------
             executor_prompt = build_executor_system_prompt()
             plan_json = plan.model_dump_json()
             executor_user_prompt = (
@@ -830,7 +846,12 @@ async def execute_agent_run(
                     scope_denied_json: str | None = None
                     # Tool middleware: extract target-like arguments for any
                     # tool and verify them against the engagement scope rules.
-                    for target_entry in extract_targets_from_arguments(arguments):
+                    # Some tools (graph) enforce scope in their own normalized
+                    # handler to avoid false positives on metadata fields.
+                    middleware_targets = (
+                        extract_targets_from_arguments(arguments) if tool.scope_middleware else []
+                    )
+                    for target_entry in middleware_targets:
                         scope_decision = await check_target_scope(
                             session,
                             engagement_id=run.engagement_id,

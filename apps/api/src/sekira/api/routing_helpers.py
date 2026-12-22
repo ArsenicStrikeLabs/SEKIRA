@@ -13,6 +13,8 @@ from sekira.models import AgentRun
 
 
 def client_ip(request: Request) -> str | None:
+    """Return the caller's IP address from the request transport, if present."""
+
     return request.client.host if request.client else None
 
 
