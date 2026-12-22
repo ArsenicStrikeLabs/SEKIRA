@@ -172,7 +172,7 @@ class ReadinessResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Phase 1: engagements, scope, objectives, LLM profiles, runs, stats, logs
+# Engagements, scope, objectives, LLM profiles, runs, stats, logs
 # ---------------------------------------------------------------------------
 
 
@@ -960,7 +960,7 @@ class AttackMatrixOut(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Phase 4: attack graph and kill-chain board
+# Attack graph and kill-chain board
 # ---------------------------------------------------------------------------
 
 
@@ -1112,7 +1112,7 @@ class GraphSnapshotDiffOut(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Phase 2: MCP registry, shell sessions, C2 simulator, kill switch, audit
+# MCP registry, shell sessions, C2 simulator, kill switch, audit
 # ---------------------------------------------------------------------------
 
 
@@ -1419,7 +1419,7 @@ class AuditVerificationOut(BaseModel):
     chain_scope: str = "global"
 
 
-# --- Phase 3: chat, skills, playbooks, approvals, findings, traffic, artifacts ---
+# --- Chat, skills, playbooks, approvals, findings, traffic, artifacts ---
 
 
 class SkillCreateRequest(BaseModel):
@@ -1969,7 +1969,7 @@ class ArtifactOut(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Phase 5: reports, audit archive, observability
+# Reports, audit archive, observability
 # ---------------------------------------------------------------------------
 
 

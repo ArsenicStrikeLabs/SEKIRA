@@ -170,7 +170,7 @@ async def kill_engagement(
 async def reset_engagement_killswitch(
     db: AsyncSession, *, engagement_id: uuid.UUID, context: AuthContext
 ) -> Engagement:
-    """Clear the latched engagement kill switch for a new authorized phase."""
+    """Clear the latched engagement kill switch for a new authorized window."""
 
     engagement = await db.get(Engagement, engagement_id)
     if engagement is None:

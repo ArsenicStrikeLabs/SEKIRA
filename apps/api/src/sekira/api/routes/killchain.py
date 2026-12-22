@@ -1,4 +1,4 @@
-"""Phase 4 kill-chain event history and ATT&CK coverage-matrix endpoints."""
+"""Kill-chain event history and ATT&CK coverage-matrix endpoints."""
 
 from __future__ import annotations
 

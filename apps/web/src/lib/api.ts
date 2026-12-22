@@ -111,7 +111,7 @@ export function errorMessage(error: unknown): string {
   return "Unexpected error";
 }
 // ---------------------------------------------------------------------------
-// Phase 1: engagements, scope, objectives, LLM profiles, stats, logs
+// Engagements, scope, objectives, LLM profiles, stats, logs
 // ---------------------------------------------------------------------------
 
 export interface Engagement {
@@ -444,7 +444,7 @@ export async function testLLMProfile(profileId: string): Promise<LLMTestResult> 
 }
 
 // ---------------------------------------------------------------------------
-// Phase 2: MCP registry, shell sessions, C2 simulator, kill switch, audit
+// MCP registry, shell sessions, C2 simulator, kill switch, audit
 // ---------------------------------------------------------------------------
 
 export interface McpToolPermission {
@@ -729,7 +729,7 @@ export async function verifyAuditLogs(engagementId: string): Promise<AuditVerifi
 }
 
 // ---------------------------------------------------------------------------
-// Phase 3: chat, skills, playbooks, approvals, findings, traffic, artifacts
+// Chat, skills, playbooks, approvals, findings, traffic, artifacts
 // ---------------------------------------------------------------------------
 
 export interface AgentThread {
@@ -1123,7 +1123,7 @@ export async function cancelRun(runId: string): Promise<AgentRun> {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 4: attack graph, attack paths, kill-chain events, ATT&CK matrix
+// Attack graph, attack paths, kill-chain events, ATT&CK matrix
 // ---------------------------------------------------------------------------
 
 export interface GraphNode {

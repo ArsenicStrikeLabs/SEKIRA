@@ -1,6 +1,6 @@
 """Secret redaction for logs, audit rows, command output, and tool results.
 
-Phase 2 requires secrets to be scrubbed before they reach PostgreSQL or SSE.
+Secrets must be scrubbed before they reach PostgreSQL or SSE.
 The helpers here are intentionally deterministic and dependency-free so they
 can run in the API process, the ARQ worker, and tests without configuration.
 """

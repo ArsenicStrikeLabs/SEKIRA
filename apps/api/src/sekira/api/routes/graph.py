@@ -1,4 +1,4 @@
-"""Phase 4 attack-graph, path, and snapshot endpoints."""
+"""Attack-graph, path, and snapshot endpoints."""
 
 from __future__ import annotations
 

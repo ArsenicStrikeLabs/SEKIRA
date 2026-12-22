@@ -65,13 +65,13 @@ export function DashboardPage() {
           <MetricCard
             label="Active runs"
             value="0"
-            detail="Agent runtime in Phase 1"
+            detail="Planner-executor agent runtime"
             icon={Activity}
           />
           <MetricCard
             label="Findings"
             value="0"
-            detail="Evidence workflow in Phase 3"
+            detail="Evidence workflow"
             icon={ShieldCheck}
           />
           <MetricCard
@@ -93,7 +93,7 @@ export function DashboardPage() {
                     LLM profiles for planner/executor roles.
                   </CardDescription>
                 </div>
-                <Badge variant="outline">Phase 1</Badge>
+                <Badge variant="outline">Scoped</Badge>
               </div>
             </CardHeader>
             <CardContent>
@@ -114,7 +114,7 @@ export function DashboardPage() {
           <Card>
             <CardHeader>
               <CardTitle>Foundation status</CardTitle>
-              <CardDescription>Installed from Phase 0 — Foundations</CardDescription>
+              <CardDescription>Core foundations installed</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               {FOUNDATION_ITEMS.map((item) => {

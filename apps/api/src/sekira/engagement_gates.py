@@ -1,7 +1,7 @@
 """Shared engagement lifecycle and execution-prerequisite gates.
 
 These helpers are used by objectives, shell sessions, C2 sessions, and MCP
-execution so every Phase 2 execution path enforces the same active/period/RoE/
+execution so every execution path enforces the same active/period/RoE/
 scope prerequisites and engagement kill-switch latch.
 """
 

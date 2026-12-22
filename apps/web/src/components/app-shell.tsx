@@ -33,23 +33,22 @@ interface NavItem {
   label: string;
   icon: LucideIcon;
   to?: "/" | "/engagements" | "/settings/llm" | "/settings/mcp" | "/skills" | "/playbooks";
-  phase: string;
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { label: "Overview", icon: LayoutDashboard, to: "/", phase: "Phase 0" },
-  { label: "Engagements", icon: FolderKanban, to: "/engagements", phase: "Phase 1" },
-  { label: "Kill Chain", icon: Waypoints, to: "/engagements", phase: "Phase 4" },
-  { label: "Attack Graph", icon: Network, to: "/engagements", phase: "Phase 4" },
-  { label: "Chat & Runs", icon: SquareTerminal, to: "/engagements", phase: "Phase 3" },
-  { label: "Sessions & C2", icon: RadioTower, to: "/engagements", phase: "Phase 2" },
-  { label: "Traffic", icon: Globe, to: "/engagements", phase: "Phase 3" },
-  { label: "Logs & Audit", icon: ScrollText, phase: "Phase 2" },
-  { label: "Reports", icon: FileText, to: "/engagements", phase: "Phase 5" },
-  { label: "Skills", icon: Wrench, to: "/skills", phase: "Phase 3" },
-  { label: "Playbooks", icon: BookOpen, to: "/playbooks", phase: "Phase 3" },
-  { label: "LLM Settings", icon: Settings, to: "/settings/llm", phase: "Phase 1" },
-  { label: "MCP Registry", icon: RadioTower, to: "/settings/mcp", phase: "Phase 2" },
+  { label: "Overview", icon: LayoutDashboard, to: "/" },
+  { label: "Engagements", icon: FolderKanban, to: "/engagements" },
+  { label: "Kill Chain", icon: Waypoints, to: "/engagements" },
+  { label: "Attack Graph", icon: Network, to: "/engagements" },
+  { label: "Chat & Runs", icon: SquareTerminal, to: "/engagements" },
+  { label: "Sessions & C2", icon: RadioTower, to: "/engagements" },
+  { label: "Traffic", icon: Globe, to: "/engagements" },
+  { label: "Logs & Audit", icon: ScrollText },
+  { label: "Reports", icon: FileText, to: "/engagements" },
+  { label: "Skills", icon: Wrench, to: "/skills" },
+  { label: "Playbooks", icon: BookOpen, to: "/playbooks" },
+  { label: "LLM Settings", icon: Settings, to: "/settings/llm" },
+  { label: "MCP Registry", icon: RadioTower, to: "/settings/mcp" },
 ];
 
 const STREAM_LABEL: Record<StreamStatus, string> = {
@@ -89,9 +88,6 @@ function SidebarContent({ user }: { user: User }) {
                   <Icon className="size-4" aria-hidden="true" />
                   {item.label}
                 </span>
-                <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                  {item.phase}
-                </span>
               </Link>
             );
           }
@@ -99,14 +95,13 @@ function SidebarContent({ user }: { user: User }) {
             <div
               key={item.label}
               className="flex cursor-not-allowed items-center justify-between rounded-lg px-3 py-2 text-sm text-muted-foreground/70"
-              title={`Available in ${item.phase}`}
+              title="Coming soon"
               aria-disabled="true"
             >
               <span className="flex items-center gap-2.5">
                 <Icon className="size-4" aria-hidden="true" />
                 {item.label}
               </span>
-              <span className="text-[10px] uppercase tracking-wide">{item.phase}</span>
             </div>
           );
         })}
@@ -198,7 +193,7 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
             <div>
               <p className="text-sm font-medium">Authorized simulation workspace</p>
               <p className="hidden text-xs text-muted-foreground sm:block">
-                Phase 5 · reports, observability &amp; hardening
+                Reports, observability &amp; hardening
               </p>
             </div>
           </div>

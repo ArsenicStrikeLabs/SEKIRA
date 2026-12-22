@@ -133,7 +133,7 @@ export function RunsPage() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <p className="text-xs font-medium uppercase tracking-[0.2em] text-primary">
-              Phase 3 · runs &amp; playbooks
+              Runs &amp; playbooks
             </p>
             <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
               Runs &amp; Playbooks

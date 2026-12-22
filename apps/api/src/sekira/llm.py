@@ -17,7 +17,7 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 os.environ.setdefault("LITELLM_TELEMETRY", "False")
 
 # Keep error text bounded and remove common credential fragments before it is
-# written to llm_calls/logs. Phase 2 adds the full central redaction pipeline.
+# written to llm_calls/logs; the central redaction pipeline adds full scrubbing.
 _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)\bsk-[A-Za-z0-9_-]{6,}\b"),
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),

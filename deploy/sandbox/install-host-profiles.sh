@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install and verify SEKIRA Phase 2 host-side isolation prerequisites for the
+# Install and verify SEKIRA host-side isolation prerequisites for the
 # rootless Podman daemon: seccomp profile, AppArmor profile, gVisor runsc
 # binary, and containers.conf runtime registration. The daemon reads these
 # paths on the host filesystem, not inside the api/worker containers.

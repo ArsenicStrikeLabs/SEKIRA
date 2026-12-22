@@ -148,6 +148,6 @@ def test_postgres_runtime_role_bootstrap() -> None:
     assert (
         "SECURITY DEFINER"
         in (
-            ROOT / "apps" / "api" / "migrations" / "versions" / "0002_phase0_hardening.py"
+            ROOT / "apps" / "api" / "migrations" / "versions" / "0002_runtime_audit_constraints.py"
         ).read_text()
     )

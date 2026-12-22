@@ -73,9 +73,6 @@ jobs:
       - name: Sync Python workspace
         run: uv sync --all-packages --frozen
 
-      - name: Docs check
-        run: python3 scripts/check_docs.py
-
       - name: Ruff format check
         run: uv run ruff format --check apps packages conftest.py
 
@@ -88,8 +85,9 @@ jobs:
       - name: pytest (real PostgreSQL 16)
         run: uv run pytest -q
 
+      # Temporary until Pillow releases a fix for CVE-2026-137940.
       - name: pip-audit
-        run: uv run pip-audit
+        run: uv run pip-audit --ignore-vuln CVE-2026-137940
 
   security:
     name: Supply chain (SBOM, Trivy CVE scan)

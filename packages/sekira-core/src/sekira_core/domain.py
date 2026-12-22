@@ -1,4 +1,4 @@
-"""Shared Phase 1 domain vocabularies.
+"""Shared domain vocabularies.
 
 These enums are used by the API, worker, database checks, and tests so that
 status values cannot drift between processes. They intentionally mirror the
@@ -300,7 +300,7 @@ TRAFFIC_KIND_VALUES: tuple[str, ...] = tuple(item.value for item in TrafficKind)
 
 
 class ReportFormat(StrEnum):
-    """Supported Phase 5 report formats."""
+    """Supported report formats."""
 
     MARKDOWN = "markdown"
     PDF = "pdf"
@@ -313,7 +313,7 @@ REPORT_FORMAT_VALUES: tuple[str, ...] = tuple(fmt.value for fmt in ReportFormat)
 class ReportStatus(StrEnum):
     """Lifecycle state of one stored report.
 
-    Report generation is synchronous in Phase 5, so a persisted report is
+    Report generation is synchronous, so a persisted report is
     always ``ready``; the column remains explicit for future async generation.
     """
 
@@ -324,7 +324,7 @@ REPORT_STATUS_VALUES: tuple[str, ...] = tuple(status.value for status in ReportS
 
 
 class GraphNodeKind(StrEnum):
-    """Node kinds accepted by the Phase 4 attack graph."""
+    """Node kinds accepted by the attack graph."""
 
     TARGET = "target"
     HOST = "host"
@@ -341,7 +341,7 @@ GRAPH_NODE_KIND_VALUES: tuple[str, ...] = tuple(item.value for item in GraphNode
 
 
 class GraphEdgeKind(StrEnum):
-    """Edge kinds accepted by the Phase 4 attack graph."""
+    """Edge kinds accepted by the attack graph."""
 
     RESOLVES_TO = "resolves_to"
     RUNS_SERVICE = "runs_service"

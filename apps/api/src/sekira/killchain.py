@@ -1,6 +1,6 @@
 """Adaptive kill-chain transitions and persisted kill-chain events.
 
-Phase 4 records every objective stage transition in ``killchain_events`` so the
+Every objective stage transition is recorded in ``killchain_events`` so the
 operator board, ATT&CK coverage matrix, and future reports share one history.
 Critical stages (persistence, exfiltration, impact) require a matching
 single-use approval bound to the exact transition scope.

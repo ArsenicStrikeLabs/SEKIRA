@@ -1,9 +1,9 @@
-"""Phase 5 engagement reports with redaction and S3-compatible artifacts.
+"""Engagement reports with redaction and S3-compatible artifacts.
 
 Report generation is intentionally synchronous and data-driven: one redacted
 context is built from existing engagement, scope, objective, finding, graph,
 kill-chain, ATT&CK, coverage, and artifact services, then rendered as Markdown,
-JSON, or WeasyPrint PDF. The rendered bytes are stored through the Phase 3
+JSON, or WeasyPrint PDF. The rendered bytes are stored through the
 artifact service so SHA-256 verification, RBAC, auditing, and object-store
 failure handling stay in one place.
 """

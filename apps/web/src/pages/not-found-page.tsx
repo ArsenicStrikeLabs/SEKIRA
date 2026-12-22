@@ -11,7 +11,7 @@ export function NotFoundPage() {
         </p>
         <h1 className="text-2xl font-semibold tracking-tight">Page not found</h1>
         <p className="text-sm text-muted-foreground">
-          The requested route is not part of the Phase 0 SPA shell.
+          The requested route is not part of the application shell.
         </p>
         <Button asChild>
           <Link to="/">Return to dashboard</Link>

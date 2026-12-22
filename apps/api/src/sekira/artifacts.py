@@ -1,6 +1,6 @@
 """Artifact storage backed by an S3-compatible object store.
 
-Phase 3 evidence and report inputs live in the object store; PostgreSQL only
+Evidence and report inputs live in the object store; PostgreSQL only
 keeps immutable metadata, hashes, and storage keys. The production backend is
 the S3-compatible store configured in compose (SeaweedFS mini). ``memory`` is a
 deterministic test-only backend and is rejected by production settings.

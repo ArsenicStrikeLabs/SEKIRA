@@ -1,4 +1,4 @@
-"""Worker tasks: heartbeat plumbing and Phase 1 agent run execution."""
+"""Worker tasks: heartbeat plumbing and agent run execution."""
 
 from __future__ import annotations
 
