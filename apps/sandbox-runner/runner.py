@@ -1,10 +1,10 @@
-"""Phase 0 sandbox-runner placeholder (fail-closed execution boundary).
+"""Sandbox-runner placeholder (fail-closed execution boundary).
 
 The execution plane must never receive control-plane secrets, database, Redis,
 object store, or OpenBao credentials. The service is health-only by default; the
 opt-in ``/api/v1/exec`` surface requires a bearer token, per-client rate limiting,
-bounded worker threads, output file limits, and structured audit logs. Phase 2
-replaces it with the real Podman + gVisor sandbox orchestrator.
+bounded worker threads, output file limits, and structured audit logs. The
+production execution plane replaces it with the real Podman + gVisor sandbox orchestrator.
 """
 
 from __future__ import annotations
@@ -134,7 +134,7 @@ class RunnerHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "service": "sekira-sandbox-runner",
-                    "phase": "0",
+                    "implementation": "placeholder",
                     "isolation": "sandbox network only",
                     "exec_enabled": _exec_enabled(),
                 },
@@ -171,11 +171,11 @@ class RunnerHandler(BaseHTTPRequestHandler):
         return bool(expected) and hmac.compare_digest(presented, f"Bearer {expected}")
 
     def _run_command(self, command: list[str], timeout: float) -> tuple[int, bytes, bytes, bool]:
-        # Intentional isolated execution boundary: this is the legacy Phase 0
+        # Intentional isolated execution boundary: this is the legacy
         # sandbox-runner placeholder API. Requests require the bearer token,
         # pass an argv list with shell=False, and run inside the internal-only
-        # sandbox container with rate/worker/time/output limits. Phase 2
-        # execution uses sekira.sandbox (rootless Podman + gVisor runsc).
+        # sandbox container with rate/worker/time/output limits. The production
+        # execution plane uses sekira.sandbox (rootless Podman + gVisor runsc).
         with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
             process = subprocess.Popen(
                 command,

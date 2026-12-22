@@ -1,7 +1,7 @@
-"""Phase 2: sandbox shells, MCP registry, C2 simulator, and kill switch.
+"""Sandbox shells, MCP registry, C2 simulator, and kill switch.
 
-Revision ID: 0005_phase2_sandbox_shell_mcp_c2
-Revises: 0004_phase1_audit_hardening
+Revision ID: 0005_sandbox_shell_mcp_c2
+Revises: 0004_engagement_constraints
 Create Date: 2026-12-20
 """
 
@@ -21,8 +21,8 @@ from sekira_core.domain import (
 )
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0005_phase2_sandbox_shell_mcp_c2"
-down_revision: str | None = "0004_phase1_audit_hardening"
+revision: str = "0005_sandbox_shell_mcp_c2"
+down_revision: str | None = "0004_engagement_constraints"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -34,7 +34,7 @@ def _quoted(values: tuple[str, ...]) -> str:
 
 
 def _uuid_column() -> sa.Column[object]:
-    """Primary-key UUID column matching the Phase 0-1 convention."""
+    """Primary-key UUID column matching the existing schema convention."""
 
     return sa.Column(
         "id",
@@ -242,7 +242,7 @@ def upgrade() -> None:
     op.create_index("ix_c2_events_session_id", "c2_events", ["c2_session_id", "id"])
     op.create_index("ix_c2_events_created_at", "c2_events", ["created_at"])
 
-    # Objective intake can reference a Phase 2 C2 session.
+    # Objective intake can reference a C2 session.
     op.create_foreign_key(
         "fk_objectives_c2_session_id",
         "objectives",

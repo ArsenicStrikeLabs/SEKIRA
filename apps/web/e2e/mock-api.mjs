@@ -27,7 +27,7 @@ const accounts = {
 
 const sessions = new Map();
 
-// Minimal Phase 1 state for local Playwright fallback runs.
+// Minimal engagement state for local Playwright fallback runs.
 const engagements = [];
 const llmProfiles = [];
 const reports = [];
@@ -247,16 +247,16 @@ const server = createServer(async (request, response) => {
     }
     return;
   }
-  const phase4Match = url.pathname.match(
+  const graphKillchainMatch = url.pathname.match(
     /^\/api\/v1\/engagements\/([^/]+)\/(objectives|graph|graph\/paths|graph\/snapshots|killchain|killchain\/events|attack-matrix|stream)$/,
   );
-  if (phase4Match) {
+  if (graphKillchainMatch) {
     const account = currentUser(request);
     if (!account) {
       error(response, 401, "unauthenticated", "a valid session is required");
       return;
     }
-    const resource = phase4Match[2];
+    const resource = graphKillchainMatch[2];
     if (request.method === "GET" && resource === "objectives") {
       sendJson(response, 200, []);
       return;

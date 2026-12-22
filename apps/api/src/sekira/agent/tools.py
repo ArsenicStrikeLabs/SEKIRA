@@ -1,6 +1,6 @@
 """Internal tools available to the planner-executor loop.
 
-Phase 1 read-only tools remain unchanged. Phase 2 adds sandbox shell, C2
+Read-only tools are always available. Execution adds sandbox shell, C2
 simulator, and MCP tools; every execution tool passes through the policy,
 scope guard, kill-switch checks, and audit trail in the service layer. Tool
 arguments are validated with strict Pydantic models (unknown keys rejected),

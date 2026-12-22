@@ -2,7 +2,7 @@
 
 Global RBAC roles (admin/operator/viewer/auditor) are combined with the
 engagement membership role (owner/member/viewer). Admins bypass membership,
-which preserves the Phase 0 SSE ACL behavior; every other resource requires
+which preserves the SSE ACL behavior; every other resource requires
 membership and write operations reject engagement viewers.
 """
 

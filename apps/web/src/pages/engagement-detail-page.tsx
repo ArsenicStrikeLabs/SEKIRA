@@ -628,7 +628,7 @@ export function EngagementDetailPage() {
           <CardHeader>
             <CardTitle>Objectives</CardTitle>
             <CardDescription>
-              The final kill-chain step to prove. Execution uses read-only Phase 1 tools.
+              The final kill-chain step to prove. Execution uses read-only tools.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">

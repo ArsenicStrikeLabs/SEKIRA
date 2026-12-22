@@ -17,7 +17,7 @@ RUN uv sync --frozen --no-dev --package sekira-worker --no-editable
 
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS runtime
 
-# Phase 2 sandbox orchestration: the worker drives the host's rootless Podman 5
+# Sandbox orchestration: the worker drives the host's rootless Podman 5
 # socket (mounted by compose) and uses the pinned gVisor runsc runtime.
 ARG PODMAN_RELEASE=v5.8.11
 ARG PODMAN_X86_64_SHA256=4b9b99490ed13712a00ee2cc643f0cb0f3f580c7066739465c2973024eda524d

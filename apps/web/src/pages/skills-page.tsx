@@ -99,7 +99,7 @@ export function SkillsPage() {
       <div className="mx-auto max-w-6xl space-y-8">
         <div className="space-y-1">
           <p className="text-xs font-medium uppercase tracking-[0.2em] text-primary">
-            Phase 3 · skill library
+            Skill library
           </p>
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Skills</h1>
           <p className="text-sm text-muted-foreground">

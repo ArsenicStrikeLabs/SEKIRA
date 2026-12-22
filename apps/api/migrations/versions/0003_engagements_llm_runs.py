@@ -1,7 +1,7 @@
-"""Phase 1: engagement scope, objectives, LLM profiles, runs, logs, metrics.
+"""Engagement scope, objectives, LLM profiles, runs, logs, and metrics.
 
-Revision ID: 0003_phase1_engagement_llm
-Revises: 0002_phase0_hardening
+Revision ID: 0003_engagements_llm_runs
+Revises: 0002_runtime_audit_constraints
 Create Date: 2026-12-19
 """
 
@@ -22,8 +22,8 @@ from sekira_core.domain import (
 from sekira_core.killchain import KILL_CHAIN_STAGE_VALUES
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0003_phase1_engagement_llm"
-down_revision: str | None = "0002_phase0_hardening"
+revision: str = "0003_engagements_llm_runs"
+down_revision: str | None = "0002_runtime_audit_constraints"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

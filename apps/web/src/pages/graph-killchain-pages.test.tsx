@@ -284,7 +284,7 @@ function authenticatedClient(roles = ["admin"]): QueryClient {
   return queryClient;
 }
 
-describe("Phase 4 pages", () => {
+describe("Attack graph and kill-chain pages", () => {
   it("renders graph truncation, finds paths, and shows edge diffs", async () => {
     const { getGraphPaths, getGraphSnapshotDiff, listGraphSnapshots } =
       await import("@/lib/api");

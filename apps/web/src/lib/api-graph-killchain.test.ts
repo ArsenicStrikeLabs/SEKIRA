@@ -18,7 +18,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-describe("Phase 4 API helpers", () => {
+describe("Attack graph and kill-chain API helpers", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });

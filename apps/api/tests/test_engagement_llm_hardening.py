@@ -1,4 +1,4 @@
-"""Regression tests for Phase 1 audit findings."""
+"""Regression tests for engagement, objective, and LLM hardening."""
 
 from __future__ import annotations
 
@@ -192,7 +192,7 @@ async def _create_profile(
 
 
 @pytest.mark.asyncio
-async def test_phase1_input_validation_scope_targets_nul_and_nulls(
+async def test_input_validation_scope_targets_nul_and_nulls(
     api_client: httpx.AsyncClient,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
@@ -330,7 +330,7 @@ async def test_phase1_input_validation_scope_targets_nul_and_nulls(
 
 
 @pytest.mark.asyncio
-async def test_phase1_global_viewer_cannot_write_and_members_api(
+async def test_global_viewer_cannot_write_and_members_api(
     api_client: httpx.AsyncClient,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
@@ -388,7 +388,7 @@ async def test_phase1_global_viewer_cannot_write_and_members_api(
 
 
 @pytest.mark.asyncio
-async def test_phase1_execution_gates_terminal_state_and_metrics_coverage(
+async def test_execution_gates_terminal_state_and_metrics_coverage(
     api_client: httpx.AsyncClient,
     app: Any,
     database: Database,
@@ -535,7 +535,7 @@ async def test_phase1_execution_gates_terminal_state_and_metrics_coverage(
 
 
 @pytest.mark.asyncio
-async def test_phase1_planner_stage_and_approval_gates(
+async def test_planner_stage_and_approval_gates(
     api_client: httpx.AsyncClient,
     app: Any,
     database: Database,
@@ -615,7 +615,7 @@ async def test_phase1_planner_stage_and_approval_gates(
 
 
 @pytest.mark.asyncio
-async def test_phase1_llm_base_url_secret_refs_fallback_budget_and_retry(
+async def test_llm_base_url_secret_refs_fallback_budget_and_retry(
     api_client: httpx.AsyncClient,
     app: Any,
     database: Database,
@@ -773,7 +773,7 @@ async def test_phase1_llm_base_url_secret_refs_fallback_budget_and_retry(
 
 
 @pytest.mark.asyncio
-async def test_phase1_active_run_unique_index_and_stale_retry(
+async def test_active_run_unique_index_and_stale_retry(
     api_client: httpx.AsyncClient,
     app: Any,
     database: Database,
@@ -858,7 +858,7 @@ async def test_phase1_active_run_unique_index_and_stale_retry(
 
 
 @pytest.mark.asyncio
-async def test_phase1_followup_validation_edges(
+async def test_followup_validation_edges(
     api_client: httpx.AsyncClient,
     app: Any,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
@@ -962,7 +962,7 @@ async def test_phase1_followup_validation_edges(
 
 
 @pytest.mark.asyncio
-async def test_phase1_followup_lifecycle_gates_and_terminal_states(
+async def test_followup_lifecycle_gates_and_terminal_states(
     api_client: httpx.AsyncClient,
     app: Any,
     database: Database,
@@ -1115,7 +1115,7 @@ async def test_phase1_followup_lifecycle_gates_and_terminal_states(
 
 
 @pytest.mark.asyncio
-async def test_phase1_nul_llm_output_does_not_wedge_run(
+async def test_nul_llm_output_does_not_wedge_run(
     api_client: httpx.AsyncClient,
     app: Any,
     database: Database,
@@ -1176,7 +1176,7 @@ async def test_phase1_nul_llm_output_does_not_wedge_run(
 
 
 @pytest.mark.asyncio
-async def test_phase1_cancel_interrupts_inflight_llm_call(
+async def test_cancel_interrupts_inflight_llm_call(
     api_client: httpx.AsyncClient,
     app: Any,
     database: Database,

@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 async def run_event_maintenance(database: Database, settings: Settings) -> tuple[int, int]:
     """Ensure future event/log partitions and drop expired partitions.
 
-    The return value keeps the Phase 0 contract ``(months_ahead, dropped_event
+    The return value keeps the existing contract ``(months_ahead, dropped_event
     _partitions)``; log partitions use the same schedule with a longer
     retention window.
     """
@@ -44,7 +44,7 @@ async def run_event_maintenance(database: Database, settings: Settings) -> tuple
             text("SELECT sekira_drop_expired_log_partitions(:retention_days)"),
             {"retention_days": settings.log_retention_days},
         )
-        # Phase 3 traffic_records is also monthly range-partitioned; expired
+        # traffic_records is also monthly range-partitioned; expired
         # partitions are dropped whole, preserving the append-only contract for
         # rows that remain in retention.
         await session.execute(

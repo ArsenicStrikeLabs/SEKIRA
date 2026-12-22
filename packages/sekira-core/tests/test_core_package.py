@@ -29,7 +29,7 @@ def test_event_and_role_enums() -> None:
     assert Role.ADMIN.value == "admin"
 
 
-def test_phase1_domain_enums_and_model_ref() -> None:
+def test_domain_enums_and_model_ref() -> None:
     import pytest
     from sekira_core.domain import AgentRole, ObjectiveStatus, RunStatus
     from sekira_core.model_ref import parse_model_ref

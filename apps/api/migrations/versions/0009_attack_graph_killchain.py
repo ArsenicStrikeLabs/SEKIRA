@@ -1,7 +1,7 @@
-"""Phase 4: attack graph, snapshots, and kill-chain events.
+"""Attack graph, snapshots, and kill-chain events.
 
-Revision ID: 0009_phase4_graph_killchain
-Revises: 0008_phase3_audit_fixes
+Revision ID: 0009_attack_graph_killchain
+Revises: 0008_workflow_constraints
 Create Date: 2026-12-21
 """
 
@@ -19,8 +19,8 @@ from sekira_core.domain import (
 )
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0009_phase4_graph_killchain"
-down_revision: str | None = "0008_phase3_audit_fixes"
+revision: str = "0009_attack_graph_killchain"
+down_revision: str | None = "0008_workflow_constraints"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

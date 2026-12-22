@@ -1,4 +1,4 @@
-"""Shared input validation helpers for Phase 1 API boundaries.
+"""Shared input validation helpers for API boundaries.
 
 These helpers keep validation deterministic and independent from PostgreSQL
 error handling so malformed text (NUL bytes, non-finite JSON), scope patterns,

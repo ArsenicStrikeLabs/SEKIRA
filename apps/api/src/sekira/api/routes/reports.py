@@ -1,4 +1,4 @@
-"""Phase 5 engagement report generation, listing, and audited download."""
+"""Engagement report generation, listing, and audited download."""
 
 from __future__ import annotations
 

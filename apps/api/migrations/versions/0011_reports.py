@@ -1,7 +1,7 @@
-"""Phase 5: generated report metadata.
+"""Generated report metadata.
 
-Revision ID: 0011_phase5_reports
-Revises: 0010_phase4_audit_fixes
+Revision ID: 0011_reports
+Revises: 0010_graph_integrity_grants
 Create Date: 2026-12-21
 """
 
@@ -14,8 +14,8 @@ from alembic import op
 from sekira_core.domain import REPORT_FORMAT_VALUES, REPORT_STATUS_VALUES
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0011_phase5_reports"
-down_revision: str | None = "0010_phase4_audit_fixes"
+revision: str = "0011_reports"
+down_revision: str | None = "0010_graph_integrity_grants"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

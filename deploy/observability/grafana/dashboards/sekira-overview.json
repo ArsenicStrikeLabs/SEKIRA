@@ -74,7 +74,7 @@
     }
   ],
   "schemaVersion": 39,
-  "tags": ["sekira", "phase-5"],
+  "tags": ["sekira", "observability"],
   "templating": { "list": [] },
   "time": { "from": "now-24h", "to": "now" },
   "title": "SEKIRA Overview",

@@ -1,7 +1,7 @@
-"""Phase 0 security hardening: least-privilege runtime, audit, events constraints.
+"""Security hardening: least-privilege runtime, audit, and events constraints.
 
-Revision ID: 0002_phase0_hardening
-Revises: 0001_phase0_foundations
+Revision ID: 0002_runtime_audit_constraints
+Revises: 0001_identity_access_events
 Create Date: 2026-12-19
 """
 
@@ -14,8 +14,8 @@ from alembic import op
 from sekira_core.events import PERSISTABLE_EVENT_TYPES
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0002_phase0_hardening"
-down_revision: str | None = "0001_phase0_foundations"
+revision: str = "0002_runtime_audit_constraints"
+down_revision: str | None = "0001_identity_access_events"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

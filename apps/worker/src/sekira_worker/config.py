@@ -46,7 +46,7 @@ class WorkerConfig(BaseSettings):
     agent_default_max_tool_calls: int = 10
     agent_default_max_duration_seconds: int = 300
     agent_max_observation_chars: int = 4_000
-    # Phase 2 sandbox/shell/MCP execution settings used by worker tool calls.
+    # Sandbox/shell/MCP execution settings used by worker tool calls.
     sandbox_backend: Literal["podman", "simulated"] = "podman"
     sandbox_podman_binary: str = "podman"
     sandbox_runtime: str = "runsc"
@@ -79,7 +79,7 @@ class WorkerConfig(BaseSettings):
     )
     mcp_health_timeout_seconds: float = 10.0
     c2_max_sessions_per_engagement: int = 10
-    # Phase 3 artifact store and approval defaults used by worker-side tools.
+    # Artifact store and approval defaults used by worker-side tools.
     minio_endpoint: str = "http://minio:9000"
     artifact_store_backend: Literal["s3", "memory"] = "s3"
     objectstore_access_key: str = ""

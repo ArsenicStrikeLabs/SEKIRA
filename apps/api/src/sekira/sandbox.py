@@ -1,4 +1,4 @@
-"""Sandbox execution backends for Phase 2 shell sessions.
+"""Sandbox execution backends for shell sessions.
 
 The production backend runs rootless Podman with the gVisor ``runsc`` runtime,
 dropped capabilities, no-new-privileges, a read-only root filesystem, and an

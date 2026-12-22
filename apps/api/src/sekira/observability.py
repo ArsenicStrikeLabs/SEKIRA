@@ -1,4 +1,4 @@
-"""Phase 5 OpenTelemetry tracing and Prometheus metrics.
+"""OpenTelemetry tracing and Prometheus metrics.
 
 Tracing is enabled only when ``SEKIRA_OTEL_EXPORTER_OTLP_ENDPOINT`` is set, so
 tests and local development pay no exporter cost. Metrics always live in a

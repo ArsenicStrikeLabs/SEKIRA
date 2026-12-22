@@ -1,4 +1,4 @@
-"""Phase 5 tests: reports, audit archive, observability, and hardening gates."""
+"""Tests: reports, audit archive, observability, and hardening gates."""
 
 from __future__ import annotations
 
@@ -100,7 +100,7 @@ async def _create_engagement(
         "/api/v1/engagements",
         headers=ORIGIN,
         json={
-            "name": f"Phase5 Lab {uuid.uuid4().hex[:6]}",
+            "name": f"Reporting Lab {uuid.uuid4().hex[:6]}",
             "client_name": "Acme Lab",
             "status": "active",
             "starts_at": "2026-12-01T00:00:00Z",
@@ -138,13 +138,13 @@ async def _create_engagement(
 
 
 @pytest.mark.asyncio
-async def test_phase5_reports_formats_redaction_rbac_and_events(
+async def test_reports_formats_redaction_rbac_and_events(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase5-report-admin@example.com", roles=["admin"])
-    viewer = await create_account(email="phase5-report-viewer@example.com", roles=["viewer"])
+    admin = await create_account(email="reporting-report-admin@example.com", roles=["admin"])
+    viewer = await create_account(email="reporting-report-viewer@example.com", roles=["viewer"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -275,13 +275,13 @@ async def test_phase5_reports_formats_redaction_rbac_and_events(
 
 
 @pytest.mark.asyncio
-async def test_phase5_prompt_injection_cannot_escalate_scope(
+async def test_prompt_injection_cannot_escalate_scope(
     api_client: httpx.AsyncClient,
     app: Any,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase5-injection-admin@example.com", roles=["admin"])
+    admin = await create_account(email="reporting-injection-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -329,7 +329,7 @@ async def test_phase5_prompt_injection_cannot_escalate_scope(
         "/api/v1/llm-profiles",
         headers=ORIGIN,
         json={
-            "name": "phase5-injection",
+            "name": "reporting-injection",
             "model": "ollama/qwen3:14b",
             "roles": ["planner", "executor"],
             "is_default": True,
@@ -375,12 +375,12 @@ async def test_phase5_prompt_injection_cannot_escalate_scope(
 
 
 @pytest.mark.asyncio
-async def test_phase5_audit_archive_verifies_chain_and_fails_closed(
+async def test_audit_archive_verifies_chain_and_fails_closed(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase5-archive-admin@example.com", roles=["admin"])
+    admin = await create_account(email="reporting-archive-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -437,7 +437,7 @@ async def test_phase5_audit_archive_verifies_chain_and_fails_closed(
 
 
 @pytest.mark.asyncio
-async def test_phase5_metrics_endpoint_and_tracing(
+async def test_metrics_endpoint_and_tracing(
     settings: Settings,
 ) -> None:
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
@@ -463,20 +463,20 @@ async def test_phase5_metrics_endpoint_and_tracing(
         exporter = InMemorySpanExporter()
         provider = configure_observability(
             settings.model_copy(update={"otel_exporter_otlp_endpoint": "http://collector:4317"}),
-            service_name="sekira-phase5-test",
+            service_name="sekira-reporting-test",
             span_exporter=exporter,
         )
         assert provider is not None
-        with get_tracer("phase5").start_as_current_span("phase5.test") as span:
+        with get_tracer("reporting").start_as_current_span("reporting.test") as span:
             span.set_attribute("test", "yes")
         provider.force_flush()
         spans = exporter.get_finished_spans()
         assert len(spans) == 1
-        assert spans[0].name == "phase5.test"
+        assert spans[0].name == "reporting.test"
         shutdown_observability()
 
 
-def test_phase5_budget_guard_and_plan_validation() -> None:
+def test_budget_guard_and_plan_validation() -> None:
     guard = BudgetGuard(
         budget=RunBudget(
             max_iterations=1,
@@ -524,7 +524,7 @@ def test_phase5_budget_guard_and_plan_validation() -> None:
         )
 
 
-def test_phase5_sandbox_and_scope_escape_regressions(settings: Settings) -> None:
+def test_sandbox_and_scope_escape_regressions(settings: Settings) -> None:
     runtime = PodmanSandboxRuntime(settings)
     runtime._binary = "/usr/bin/podman"  # deterministic without a host Podman
     captured: list[list[str]] = []
@@ -598,7 +598,7 @@ def test_phase5_sandbox_and_scope_escape_regressions(settings: Settings) -> None
     )
 
 
-def test_phase5_deployment_observability_and_backup_assets() -> None:
+def test_deployment_observability_and_backup_assets() -> None:
     compose = (ROOT / "deploy" / "compose" / "compose.yaml").read_text()
     for service in ("prometheus", "grafana", "loki", "otel-collector"):
         assert f"\n  {service}:" in compose
@@ -634,7 +634,7 @@ def test_phase5_deployment_observability_and_backup_assets() -> None:
         assert key in env_example
 
 
-def test_phase5_report_render_and_html_escaping() -> None:
+def test_report_render_and_html_escaping() -> None:
     context = {
         "engagement": {
             "name": "<script>alert(1)</script>",
@@ -673,7 +673,7 @@ def test_phase5_report_render_and_html_escaping() -> None:
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in rendered
 
 
-def test_phase5_settings_are_validated() -> None:
+def test_settings_are_validated() -> None:
     settings = get_settings()
     assert settings.report_max_bytes > 0
     with pytest.raises(ValidationError):

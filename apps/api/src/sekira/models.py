@@ -1,4 +1,4 @@
-"""SQLAlchemy models for the foundation and Phase 1 tables."""
+"""SQLAlchemy models for the foundation and core tables."""
 
 from __future__ import annotations
 
@@ -221,7 +221,7 @@ class Engagement(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'active'"))
     starts_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # Artifacts (RoE documents) arrive in Phase 3; the id is a forward
+    # Artifacts (RoE documents) are stored separately; the id is a forward
     # reference so the engagement contract can be fixed now.
     roe_artifact_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
@@ -447,7 +447,7 @@ class Objective(Base):
     company_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"), nullable=True
     )
-    # Findings arrive in Phase 3; the identifier is a nullable FK to findings.
+    # Findings are stored separately; the identifier is a nullable FK to findings.
     finding_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("findings.id", ondelete="SET NULL"), nullable=True
     )
@@ -616,7 +616,7 @@ class AgentRun(Base):
     objective_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("objectives.id", ondelete="SET NULL"), nullable=True
     )
-    # Phase 3 chat threads and playbook runs are linked explicitly.
+    # Chat threads and playbook runs are linked explicitly.
     thread_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("agent_threads.id", ondelete="SET NULL"), nullable=True
     )
@@ -690,7 +690,7 @@ class AgentMessage(Base):
 
 
 class ToolCall(Base):
-    """A read-only (Phase 1) or execution (later) tool invocation."""
+    """A read-only or execution tool invocation."""
 
     __tablename__ = "tool_calls"
 
@@ -905,8 +905,8 @@ class CommandLog(Base):
     cwd: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'/workspace'"))
     exit_code: Mapped[int | None] = mapped_column(Integer(), nullable=True)
     duration_ms: Mapped[int] = mapped_column(Integer(), nullable=False, server_default=text("0"))
-    # Redacted stdout/stderr are stored inline in Phase 2 because the artifact
-    # store download flow arrives in Phase 3; artifact ids stay forward refs.
+    # Redacted stdout/stderr are stored inline; the artifact store download
+    # flow uses artifact ids that stay as forward references.
     stdout: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     stderr: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     stdout_artifact_id: Mapped[uuid.UUID | None] = mapped_column(

@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     # S3-compatible artifact store endpoint (base URL) and optional health URL.
     minio_endpoint: str = "http://minio:9000"
     minio_health_url: str = ""
-    # Phase 3 artifact storage. ``memory`` is a test-only deterministic store
+    # Artifact storage. ``memory`` is a test-only deterministic store
     # and is rejected in production; production uses the S3-compatible store.
     artifact_store_backend: Literal["s3", "memory"] = "s3"
     objectstore_access_key: str = ""
@@ -135,7 +135,7 @@ class Settings(BaseSettings):
     # metadata endpoints remain blocked regardless of this flag.
     llm_allow_private_base_urls: bool = False
 
-    # Phase 2 execution plane. Production uses rootless Podman with gVisor
+    # Execution plane. Production uses rootless Podman with gVisor
     # (`runsc`); `simulated` is a deterministic non-executing backend for tests
     # and local UI development and is rejected in production.
     sandbox_backend: Literal["podman", "simulated"] = "podman"
@@ -181,7 +181,7 @@ class Settings(BaseSettings):
     c2_event_retention_days: int = 90
     audit_retention_days: int = 365
 
-    # Phase 3 approvals, traffic retention, and playbook/chat bounds.
+    # Approvals, traffic retention, and playbook/chat bounds.
     approval_ttl_seconds: int = 3600
     traffic_retention_days: int = 90
     traffic_partition_months_ahead: int = 12
@@ -189,12 +189,12 @@ class Settings(BaseSettings):
     playbook_max_steps: int = 50
     chat_max_history_messages: int = 40
 
-    # Phase 5 generated artifacts (reports and audit archives) are bounded
+    # Generated artifacts (reports and audit archives) are bounded
     # independently from evidence uploads because rendered PDFs can legitimately
     # exceed the evidence limit.
     report_max_bytes: int = 5_242_880
 
-    # Phase 5 observability. Prometheus scrapes /metrics with this bearer token
+    # Observability. Prometheus scrapes /metrics with this bearer token
     # (or an authenticated admin/auditor session); tracing is disabled when the
     # OTLP endpoint is empty.
     metrics_token: str = ""

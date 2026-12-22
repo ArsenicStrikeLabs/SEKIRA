@@ -386,9 +386,9 @@ async def run_audit_retention_check(db: AsyncSession, *, retention_days: int) ->
     """Verify the chain and report rows older than the retention horizon.
 
     ``audit_logs`` is intentionally append-only with triggers rejecting
-    DELETE/UPDATE, so Phase 2 records retention metadata and chain health
+    DELETE/UPDATE, so retention checks record metadata and chain health
     without mutating the immutable chain. Archival to hash-verified object
-    store artifacts is completed in Phase 5.
+    store artifacts is handled by the archive workflow.
     """
 
     verification = await verify_audit_chain(db)

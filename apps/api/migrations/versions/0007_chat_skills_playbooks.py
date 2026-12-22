@@ -1,7 +1,7 @@
-"""Phase 3: agent chat, approvals, skills, playbooks, findings, artifacts, traffic.
+"""Agent chat, approvals, skills, playbooks, findings, artifacts, and traffic.
 
-Revision ID: 0007_phase3_chat_skill_playbook
-Revises: 0006_phase2_audit_chain_anchor
+Revision ID: 0007_chat_skills_playbooks
+Revises: 0006_audit_chain_anchor
 Create Date: 2026-12-21
 """
 
@@ -24,8 +24,8 @@ from sekira_core.domain import (
 from sekira_core.events import PERSISTABLE_EVENT_TYPES
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0007_phase3_chat_skill_playbook"
-down_revision: str | None = "0006_phase2_audit_chain_anchor"
+revision: str = "0007_chat_skills_playbooks"
+down_revision: str | None = "0006_audit_chain_anchor"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -640,7 +640,7 @@ def upgrade() -> None:
     )
     op.execute("SELECT sekira_ensure_traffic_partitions(12)")
 
-    # --- Phase 3 forward-reference foreign keys -----------------------------
+    # --- Forward-reference foreign keys -------------------------------------
     op.create_foreign_key(
         "fk_objectives_finding_id",
         "objectives",
@@ -682,7 +682,7 @@ def upgrade() -> None:
         ondelete="SET NULL",
     )
 
-    # --- Event type check constraint includes Phase 3 playbook events --------
+    # --- Event type check constraint includes playbook events ---------------
     allowed_types = ", ".join(
         f"'{item.value}'"
         for item in sorted(PERSISTABLE_EVENT_TYPES, key=lambda event_type: event_type.value)

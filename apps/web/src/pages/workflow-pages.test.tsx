@@ -130,7 +130,7 @@ function authenticatedClient(): QueryClient {
   return queryClient;
 }
 
-describe("Phase 3 pages", () => {
+describe("Workflow pages", () => {
   it("autoloads versions for the first skill", async () => {
     const { listSkillVersions } = await import("@/lib/api");
     render(<SkillsPage />, { wrapper: wrapperFor(authenticatedClient()) });

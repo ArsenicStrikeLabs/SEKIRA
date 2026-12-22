@@ -1,4 +1,4 @@
-"""Phase 2 integration tests: scope guard, shell, MCP, C2, kill switch, audit."""
+"""Integration tests: scope guard, shell, MCP, C2, kill switch, and audit."""
 
 from __future__ import annotations
 
@@ -78,7 +78,7 @@ async def _create_engagement(
         "/api/v1/engagements",
         headers=ORIGIN,
         json={
-            "name": f"Phase2 Lab {uuid.uuid4().hex[:6]}",
+            "name": f"Execution Lab {uuid.uuid4().hex[:6]}",
             "client_name": "Acme Lab",
             "status": "active",
             "starts_at": "2026-12-01T00:00:00Z",
@@ -215,9 +215,9 @@ async def test_redaction_persisted_and_audit_verification_endpoint(
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase2-admin@example.com", roles=["admin"])
-    auditor = await create_account(email="phase2-auditor@example.com", roles=["auditor"])
-    viewer = await create_account(email="phase2-viewer@example.com", roles=["viewer"])
+    admin = await create_account(email="execution-admin@example.com", roles=["admin"])
+    auditor = await create_account(email="execution-auditor@example.com", roles=["auditor"])
+    viewer = await create_account(email="execution-viewer@example.com", roles=["viewer"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -301,8 +301,8 @@ async def test_shell_sessions_policy_exec_redaction_pty_and_killswitch(
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase2-shell-admin@example.com", roles=["admin"])
-    viewer = await create_account(email="phase2-shell-viewer@example.com", roles=["viewer"])
+    admin = await create_account(email="execution-shell-admin@example.com", roles=["admin"])
+    viewer = await create_account(email="execution-shell-viewer@example.com", roles=["viewer"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -517,7 +517,7 @@ async def test_mcp_registry_permissions_health_and_tool_call(
     settings: Settings,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase2-mcp-admin@example.com", roles=["admin"])
+    admin = await create_account(email="execution-mcp-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -688,7 +688,7 @@ async def test_c2_simulator_lifecycle_shell_and_objective_intake(
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase2-c2-admin@example.com", roles=["admin"])
+    admin = await create_account(email="execution-c2-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -866,7 +866,7 @@ async def test_agent_loop_shell_and_mcp_tools_with_middleware(
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase2-agent-admin@example.com", roles=["admin"])
+    admin = await create_account(email="execution-agent-admin@example.com", roles=["admin"])
     app.state.secret_store = _FakeSecretStore()
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
@@ -889,7 +889,7 @@ async def test_agent_loop_shell_and_mcp_tools_with_middleware(
         "/api/v1/llm-profiles",
         headers=ORIGIN,
         json={
-            "name": "phase2-agent-default",
+            "name": "execution-agent-default",
             "model": "openai/gpt-4.1-mini",
             "roles": ["planner", "executor"],
             "is_default": True,
@@ -983,8 +983,8 @@ async def test_agent_loop_shell_and_mcp_tools_with_middleware(
 
 
 @pytest.mark.asyncio
-async def test_phase2_worker_and_core_wiring() -> None:
-    """Smoke-check worker config and domain vocabulary used by Phase 2."""
+async def test_worker_and_core_wiring() -> None:
+    """Smoke-check worker config and domain vocabulary used by the execution plane."""
 
     from sekira_worker.config import WorkerConfig
 

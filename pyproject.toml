@@ -1,7 +1,7 @@
 [project]
 name = "sekira-workspace"
 version = "0.1.0"
-description = "SEKIRA monorepo (Phase 0 foundations + Phase 1 engagement/objective/LLM)"
+description = "SEKIRA monorepo (engagement, objective, LLM, and execution platform)"
 requires-python = ">=3.12,<3.13"
 dependencies = []
 

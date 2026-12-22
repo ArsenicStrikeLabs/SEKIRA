@@ -1,4 +1,4 @@
-"""Phase 3 audit regression tests for gaps fixed after the initial merge."""
+"""Workflow audit regression tests for gaps fixed after the initial merge."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ async def _create_engagement(
     roe: bool = True,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "name": f"Phase3 Audit {uuid.uuid4().hex[:6]}",
+        "name": f"Workflow Audit {uuid.uuid4().hex[:6]}",
         "client_name": "Audit Lab",
         "status": "active",
         "starts_at": "2026-12-01T00:00:00Z",
@@ -119,12 +119,12 @@ steps:
 
 
 @pytest.mark.asyncio
-async def test_phase3_audit_database_grants_and_constraints(
+async def test_database_grants_and_constraints(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-audit-db@example.com", roles=["admin"])
+    admin = await create_account(email="workflow-audit-db@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = UUID(created["engagement"]["id"])
@@ -232,12 +232,12 @@ async def test_phase3_audit_database_grants_and_constraints(
 
 
 @pytest.mark.asyncio
-async def test_phase3_audit_traffic_refs_previews_and_partitions(
+async def test_traffic_refs_previews_and_partitions(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-audit-traffic@example.com", roles=["admin"])
+    admin = await create_account(email="workflow-audit-traffic@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     other = await _create_engagement(api_client)
@@ -309,12 +309,12 @@ async def test_phase3_audit_traffic_refs_previews_and_partitions(
 
 
 @pytest.mark.asyncio
-async def test_phase3_audit_approval_redaction_lock_and_expiry(
+async def test_approval_redaction_lock_and_expiry(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-audit-approval@example.com", roles=["admin"])
+    admin = await create_account(email="workflow-audit-approval@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -391,11 +391,11 @@ async def test_phase3_audit_approval_redaction_lock_and_expiry(
 
 
 @pytest.mark.asyncio
-async def test_phase3_audit_playbook_validation_snapshot_and_gates(
+async def test_playbook_validation_snapshot_and_gates(
     api_client: httpx.AsyncClient,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-audit-playbook@example.com", roles=["admin"])
+    admin = await create_account(email="workflow-audit-playbook@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -574,11 +574,11 @@ async def test_phase3_audit_playbook_validation_snapshot_and_gates(
 
 
 @pytest.mark.asyncio
-async def test_phase3_audit_finding_rules_owner_and_delete(
+async def test_finding_rules_owner_and_delete(
     api_client: httpx.AsyncClient,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-audit-findings@example.com", roles=["admin"])
+    admin = await create_account(email="workflow-audit-findings@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -642,11 +642,11 @@ async def test_phase3_audit_finding_rules_owner_and_delete(
 
 
 @pytest.mark.asyncio
-async def test_phase3_audit_chat_roles_history_and_run_link(
+async def test_chat_roles_history_and_run_link(
     api_client: httpx.AsyncClient,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-audit-chat@example.com", roles=["admin"])
+    admin = await create_account(email="workflow-audit-chat@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -712,12 +712,12 @@ async def test_phase3_audit_chat_roles_history_and_run_link(
 
 
 @pytest.mark.asyncio
-async def test_phase3_audit_artifacts_config_and_skill_manifest(
+async def test_artifacts_config_and_skill_manifest(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-audit-artifacts@example.com", roles=["admin"])
+    admin = await create_account(email="workflow-audit-artifacts@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -866,12 +866,12 @@ class _FakeGateway:
 
 
 @pytest.mark.asyncio
-async def test_phase3_audit_run_chat_mirroring(
+async def test_run_chat_mirroring(
     api_client: httpx.AsyncClient,
     app: Any,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-audit-mirror@example.com", roles=["admin"])
+    admin = await create_account(email="workflow-audit-mirror@example.com", roles=["admin"])
     app.state.secret_store = _FakeSecretStore()
     app.state.llm_gateway = _FakeGateway(
         planner_content=json.dumps(
@@ -897,7 +897,7 @@ async def test_phase3_audit_run_chat_mirroring(
         "/api/v1/llm-profiles",
         headers=ORIGIN,
         json={
-            "name": "phase3-audit-mirror",
+            "name": "workflow-audit-mirror",
             "model": "openai/gpt-4.1-mini",
             "roles": ["planner", "executor"],
             "is_default": True,
@@ -932,12 +932,12 @@ async def test_phase3_audit_run_chat_mirroring(
 
 
 @pytest.mark.asyncio
-async def test_phase3_audit_playbook_tool_links_agent_run(
+async def test_playbook_tool_links_agent_run(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-audit-tool@example.com", roles=["admin"])
+    admin = await create_account(email="workflow-audit-tool@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = UUID(created["engagement"]["id"])

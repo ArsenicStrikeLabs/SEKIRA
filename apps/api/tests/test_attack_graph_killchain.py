@@ -1,4 +1,4 @@
-"""Phase 4 integration tests: attack graph, attack paths, kill-chain events."""
+"""Integration tests: attack graph, attack paths, and kill-chain events."""
 
 from __future__ import annotations
 
@@ -78,7 +78,7 @@ async def _create_engagement(
         "/api/v1/engagements",
         headers=ORIGIN,
         json={
-            "name": f"Phase4 Lab {uuid.uuid4().hex[:6]}",
+            "name": f"Graph Lab {uuid.uuid4().hex[:6]}",
             "client_name": "Acme Lab",
             "status": "active",
             "starts_at": "2026-12-01T00:00:00Z",
@@ -116,13 +116,13 @@ async def _create_engagement(
 
 
 @pytest.mark.asyncio
-async def test_phase4_graph_paths_snapshots_and_rbac(
+async def test_graph_paths_snapshots_and_rbac(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase4-graph-admin@example.com", roles=["admin"])
-    viewer = await create_account(email="phase4-graph-viewer@example.com", roles=["viewer"])
+    admin = await create_account(email="graph-admin@example.com", roles=["admin"])
+    viewer = await create_account(email="graph-viewer@example.com", roles=["viewer"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -277,12 +277,12 @@ async def test_phase4_graph_paths_snapshots_and_rbac(
 
 
 @pytest.mark.asyncio
-async def test_phase4_killchain_events_critical_approval_and_attack_matrix(
+async def test_killchain_events_critical_approval_and_attack_matrix(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase4-killchain-admin@example.com", roles=["admin"])
+    admin = await create_account(email="killchain-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -496,12 +496,12 @@ async def test_phase4_killchain_events_critical_approval_and_attack_matrix(
 
 
 @pytest.mark.asyncio
-async def test_phase4_c2_finding_and_shell_graph_integration(
+async def test_c2_finding_and_shell_graph_integration(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase4-sync-admin@example.com", roles=["admin"])
+    admin = await create_account(email="sync-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -574,12 +574,12 @@ async def test_phase4_c2_finding_and_shell_graph_integration(
 
 
 @pytest.mark.asyncio
-async def test_phase4_audit_objective_patch_scope_and_operator_transition(
+async def test_audit_objective_patch_scope_and_operator_transition(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase4-audit-admin@example.com", roles=["admin"])
+    admin = await create_account(email="audit-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -767,13 +767,13 @@ async def test_phase4_audit_objective_patch_scope_and_operator_transition(
 
 
 @pytest.mark.asyncio
-async def test_phase4_audit_paths_snapshots_killchain_validation_and_coverage(
+async def test_audit_paths_snapshots_killchain_validation_and_coverage(
     api_client: httpx.AsyncClient,
     database: Database,
     monkeypatch: pytest.MonkeyPatch,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase4-path-admin@example.com", roles=["admin"])
+    admin = await create_account(email="path-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -994,12 +994,12 @@ async def test_phase4_audit_paths_snapshots_killchain_validation_and_coverage(
 
 
 @pytest.mark.asyncio
-async def test_phase4_audit_concurrent_upserts_and_graph_cleanup(
+async def test_audit_concurrent_upserts_and_graph_cleanup(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase4-race-admin@example.com", roles=["admin"])
+    admin = await create_account(email="race-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = UUID(created["engagement"]["id"])
@@ -1165,12 +1165,12 @@ async def test_phase4_audit_concurrent_upserts_and_graph_cleanup(
 
 
 @pytest.mark.asyncio
-async def test_phase4_audit_database_triggers_and_role_grants(
+async def test_audit_database_triggers_and_role_grants(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase4-grants-admin@example.com", roles=["admin"])
+    admin = await create_account(email="grants-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -1240,7 +1240,7 @@ async def test_phase4_audit_database_triggers_and_role_grants(
         assert remaining is None
 
 
-def test_phase4_audit_planner_allows_critical_stage_and_cost_fallback() -> None:
+def test_audit_planner_allows_critical_stage_and_cost_fallback() -> None:
     technique = _technique_for("TA0040")
     plan = Plan.model_validate(
         {

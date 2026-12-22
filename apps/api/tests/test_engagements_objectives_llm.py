@@ -1,4 +1,4 @@
-"""Phase 1 integration tests: engagement scope, objectives, LLM, agent runs."""
+"""Integration tests: engagement scope, objectives, LLM, and agent runs."""
 
 from __future__ import annotations
 
@@ -606,7 +606,7 @@ async def test_minimal_planner_executor_loop_stats_logs_and_sse(
         "/api/v1/llm-profiles",
         headers=ORIGIN,
         json={
-            "name": "phase1-default",
+            "name": "engagement-default",
             "model": "openai/gpt-4.1-mini",
             "roles": ["planner", "executor"],
             "is_default": True,
@@ -1082,7 +1082,7 @@ async def test_live_logs_over_engagement_sse_stream(
 
 
 @pytest.mark.asyncio
-async def test_phase1_logs_partition_append_only_and_runtime_grants(
+async def test_logs_partition_append_only_and_runtime_grants(
     database: Database,
 ) -> None:
     from sqlalchemy.exc import DBAPIError

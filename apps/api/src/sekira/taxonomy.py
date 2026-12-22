@@ -1,4 +1,4 @@
-"""Kill-chain stage and ATT&CK catalog validation shared by Phase 1-3 services.
+"""Kill-chain stage and ATT&CK catalog validation shared by API services.
 
 This module is intentionally dependency-light (only ``sekira_core`` and
 ``sekira.validation``) so services such as findings and playbooks can validate

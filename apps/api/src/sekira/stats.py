@@ -1,4 +1,4 @@
-"""LLM statistics and company coverage queries for Phase 1."""
+"""LLM statistics and company coverage queries."""
 
 from __future__ import annotations
 

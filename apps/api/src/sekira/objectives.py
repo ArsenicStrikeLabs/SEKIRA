@@ -260,7 +260,7 @@ async def create_objective(
         id=uuid.uuid4(),
         engagement_id=engagement_id,
         company_id=company_id,
-        # Forward references to findings/c2_sessions (later phases); ownership
+        # Forward references to findings/c2_sessions; ownership
         # validation is added when those tables and their APIs land.
         finding_id=finding_id,
         c2_session_id=c2_session_id,

@@ -1,4 +1,4 @@
-"""Operator CLI for Phase 0 bootstrap tasks.
+"""Operator CLI for bootstrap tasks.
 
 Usage:
     sekira create-user --email admin@example.com --role admin

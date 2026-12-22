@@ -1,4 +1,4 @@
-"""Phase 4 attack graph, attack paths, and snapshot diffs.
+"""Attack graph, attack paths, and snapshot diffs.
 
 The graph is relational PostgreSQL state: ``graph_nodes`` and ``graph_edges``
 hold the current engagement view, ``graph_snapshots`` stores immutable

@@ -83,7 +83,7 @@ function authenticatedClient(): QueryClient {
   return queryClient;
 }
 
-describe("Phase 5 reports page", () => {
+describe("Reports page", () => {
   it("renders stored reports with an audited download link", async () => {
     render(<ReportsPage />, { wrapper: wrapperFor(authenticatedClient()) });
 

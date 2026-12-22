@@ -126,7 +126,7 @@ export function KillchainPage() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <p className="text-xs font-medium uppercase tracking-[0.2em] text-primary">
-              Phase 4 · kill chain &amp; ATT&amp;CK
+              Kill chain &amp; ATT&amp;CK
             </p>
             <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
               Adaptive Kill Chain &amp; ATT&amp;CK Coverage

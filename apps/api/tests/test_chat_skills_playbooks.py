@@ -1,4 +1,4 @@
-"""Phase 3 integration tests: chat, skills, playbooks, approvals, findings, traffic, artifacts."""
+"""Integration tests: chat, skills, playbooks, approvals, findings, traffic, and artifacts."""
 
 from __future__ import annotations
 
@@ -85,7 +85,7 @@ async def _create_engagement(
         "/api/v1/engagements",
         headers=ORIGIN,
         json={
-            "name": f"Phase3 Lab {uuid.uuid4().hex[:6]}",
+            "name": f"Workflow Lab {uuid.uuid4().hex[:6]}",
             "client_name": "Acme Lab",
             "status": "active",
             "starts_at": "2026-12-01T00:00:00Z",
@@ -131,12 +131,12 @@ async def _event_types(database: Database, engagement_id: str) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_phase3_chat_skills_findings_and_events(
+async def test_chat_skills_findings_and_events(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-chat-admin@example.com", roles=["admin"])
+    admin = await create_account(email="workflow-chat-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -307,12 +307,12 @@ async def test_phase3_chat_skills_findings_and_events(
 
 
 @pytest.mark.asyncio
-async def test_phase3_approval_shell_and_mcp_flow(
+async def test_approval_shell_and_mcp_flow(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-approval-admin@example.com", roles=["admin"])
+    admin = await create_account(email="workflow-approval-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -414,7 +414,7 @@ async def test_phase3_approval_shell_and_mcp_flow(
         "/api/v1/mcp-servers",
         headers=ORIGIN,
         json={
-            "name": "phase3-mcp",
+            "name": "workflow-mcp",
             "transport": "stdio",
             "config": {"command": ["echo", "mcp"]},
             "image": "sekira-sandbox:local",
@@ -484,12 +484,12 @@ async def test_phase3_approval_shell_and_mcp_flow(
 
 
 @pytest.mark.asyncio
-async def test_phase3_playbooks_validation_gates_and_skills(
+async def test_playbooks_validation_gates_and_skills(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-playbook-admin@example.com", roles=["admin"])
+    admin = await create_account(email="workflow-playbook-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -704,12 +704,12 @@ steps:
 
 
 @pytest.mark.asyncio
-async def test_phase3_traffic_artifacts_and_append_only(
+async def test_traffic_artifacts_and_append_only(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-traffic-admin@example.com", roles=["admin"])
+    admin = await create_account(email="workflow-traffic-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -854,13 +854,13 @@ async def test_phase3_traffic_artifacts_and_append_only(
 
 
 @pytest.mark.asyncio
-async def test_phase3_agent_tools_and_rbac(
+async def test_agent_tools_and_rbac(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-tools-admin@example.com", roles=["admin"])
-    viewer = await create_account(email="phase3-tools-viewer@example.com", roles=["viewer"])
+    admin = await create_account(email="workflow-tools-admin@example.com", roles=["admin"])
+    viewer = await create_account(email="workflow-tools-viewer@example.com", roles=["viewer"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = UUID(created["engagement"]["id"])
@@ -868,7 +868,7 @@ async def test_phase3_agent_tools_and_rbac(
     objective_response = await api_client.post(
         f"/api/v1/engagements/{engagement_id}/objectives",
         headers=ORIGIN,
-        json={"title": "Phase 3 tools objective", "target_stage": "reconnaissance"},
+        json={"title": "Workflow tools objective", "target_stage": "reconnaissance"},
     )
     assert objective_response.status_code == 201, objective_response.text
     objective_id = UUID(objective_response.json()["id"])
@@ -948,7 +948,7 @@ async def test_phase3_agent_tools_and_rbac(
             "approval.request",
             {
                 "subject_type": "agent_action",
-                "subject_id": "phase3-tool-test",
+                "subject_id": "workflow-tool-test",
                 "action": "shell.exec",
                 "target": "rm",
                 "arguments": {"command": "rm -rf /workspace"},
@@ -989,7 +989,7 @@ async def test_phase3_agent_tools_and_rbac(
         finding_row = await session.get(Finding, UUID(finding_id))
         assert finding_row is not None and finding_row.status == "confirmed"
         approval_rows = list((await session.execute(select(Approval))).scalars())
-        assert any(row.subject_id == "phase3-tool-test" for row in approval_rows)
+        assert any(row.subject_id == "workflow-tool-test" for row in approval_rows)
 
     # --- Viewer RBAC: reads allowed, writes denied ---------------------------
     member = await api_client.post(
@@ -1062,12 +1062,12 @@ async def test_phase3_agent_tools_and_rbac(
 
 
 @pytest.mark.asyncio
-async def test_phase3_traffic_partition_retention(
+async def test_traffic_partition_retention(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-partition-admin@example.com", roles=["admin"])
+    admin = await create_account(email="workflow-partition-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -1108,12 +1108,12 @@ async def test_phase3_traffic_partition_retention(
 
 
 @pytest.mark.asyncio
-async def test_phase3_approval_expiry_and_artifact_limits(
+async def test_approval_expiry_and_artifact_limits(
     api_client: httpx.AsyncClient,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
-    admin = await create_account(email="phase3-expiry-admin@example.com", roles=["admin"])
+    admin = await create_account(email="workflow-expiry-admin@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = UUID(created["engagement"]["id"])

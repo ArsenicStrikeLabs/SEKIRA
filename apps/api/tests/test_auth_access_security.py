@@ -1,4 +1,4 @@
-"""Regression tests for Phase 0 audit findings."""
+"""Regression tests for authentication, access, and security hardening."""
 
 from __future__ import annotations
 

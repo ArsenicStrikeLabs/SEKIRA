@@ -288,7 +288,7 @@ async def _finish_run(
         RunStatus.COMPLETED: 1.0,
         RunStatus.BUDGET_EXHAUSTED: 0.5,
     }.get(status, 0.0)
-    # Phase 1 has no separate criteria judge: a completed executor loop closes
+    # There is no separate criteria judge: a completed executor loop closes
     # the objective as achieved, budget exhaustion as partial, and failures as
     # not achieved so objective status, events, and run outcome stay aligned.
     objective_status = {
@@ -488,7 +488,7 @@ async def execute_agent_run(
 ) -> None:
     """Execute one queued agent run to a terminal state.
 
-    The loop intentionally only exposes read-only tools in Phase 1. Every LLM
+    The loop intentionally only exposes read-only tools. Every LLM
     attempt, tool call, message, log, and event is persisted in PostgreSQL.
     """
 

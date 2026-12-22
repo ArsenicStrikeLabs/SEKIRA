@@ -1,7 +1,7 @@
-"""Phase 1 audit hardening: unique scope rules and active run index.
+"""Engagement hardening: unique scope rules and active run index.
 
-Revision ID: 0004_phase1_audit_hardening
-Revises: 0003_phase1_engagement_llm
+Revision ID: 0004_engagement_constraints
+Revises: 0003_engagements_llm_runs
 Create Date: 2026-12-20
 """
 
@@ -12,8 +12,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0004_phase1_audit_hardening"
-down_revision: str | None = "0003_phase1_engagement_llm"
+revision: str = "0004_engagement_constraints"
+down_revision: str | None = "0003_engagements_llm_runs"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

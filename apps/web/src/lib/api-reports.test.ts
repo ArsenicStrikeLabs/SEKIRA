@@ -13,7 +13,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-describe("Phase 5 report API helpers", () => {
+describe("Report API helpers", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });

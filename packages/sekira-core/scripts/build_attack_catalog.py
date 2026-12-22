@@ -56,15 +56,15 @@ def build(stix_path: Path) -> dict[str, object]:
             ref.get("url") or f"https://attack.mitre.org/techniques/{technique.replace('.', '/')}/"
         )
         parent = technique.split(".")[0] if "." in technique else None
-        phases = [
-            phase["phase_name"]
-            for phase in obj.get("kill_chain_phases", [])
-            if phase.get("kill_chain_name") == "mitre-attack"
+        tactic_names = [
+            entry["phase_name"]
+            for entry in obj.get("kill_chain_phases", [])
+            if entry.get("kill_chain_name") == "mitre-attack"
         ]
-        for phase in sorted(set(phases)):
-            if phase not in TACTIC_MAP:
+        for tactic_name in sorted(set(tactic_names)):
+            if tactic_name not in TACTIC_MAP:
                 continue
-            tactic_id, _ = TACTIC_MAP[phase]
+            tactic_id, _ = TACTIC_MAP[tactic_name]
             key = (tactic_id, technique)
             rows[key] = {
                 "tactic": tactic_id,

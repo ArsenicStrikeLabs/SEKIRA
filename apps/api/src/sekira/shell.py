@@ -54,7 +54,7 @@ from sekira.scope import (
 )
 
 # Destructive or control-plane-facing utilities always require a future
-# approval workflow and are rejected in Phase 2 even if configured in the
+# approval workflow and are always rejected even if configured in the
 # allowlist by mistake.
 HIGH_IMPACT_EXECUTABLES = frozenset(
     {
@@ -320,7 +320,7 @@ def _validate_command_list(
     high_impact = executable in HIGH_IMPACT_EXECUTABLES
     if high_impact and not allow_high_impact:
         # High-impact utilities are never auto-approved: they need a matching,
-        # unexpired, single-use approval record (Phase 3 HITL workflow).
+        # unexpired, single-use approval record (human-in-the-loop workflow).
         return None, "approval_required", "approval_required"
     allowlist = settings.shell_allowlist_set
     # An approved high-impact command is authorized by the approval record, so
@@ -811,7 +811,7 @@ async def execute_shell_command(
         extra_details: dict[str, Any] | None = None
         if decision.code == "approval_required" and approval_id is None:
             # Open a single-use approval request bound to this exact command so
-            # an operator can approve it via the Phase 3 workflow.
+            # an operator can approve it via the approval workflow.
             scope = shell_approval_scope(command, cwd=decision.cwd)
             approval = await create_approval(
                 db,

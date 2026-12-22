@@ -1,6 +1,6 @@
-"""Phase 0 foundations: identity/access, ATT&CK catalog, events log.
+"""Identity/access, ATT&CK catalog, and events log foundations.
 
-Revision ID: 0001_phase0_foundations
+Revision ID: 0001_identity_access_events
 Revises:
 Create Date: 2026-12-18
 """
@@ -17,7 +17,7 @@ from sekira_core.killchain import KILL_CHAIN_STAGE_VALUES
 from sekira_core.roles import ROLE_VALUES
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0001_phase0_foundations"
+revision: str = "0001_identity_access_events"
 down_revision: str | None = None
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

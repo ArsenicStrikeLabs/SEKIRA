@@ -1,4 +1,4 @@
-# WireGuard egress gateway example for SEKIRA Phase 2.
+# WireGuard egress gateway example for SEKIRA.
 #
 # The gateway is the only route out of the internal `sandbox` network. Per-
 # engagement peers are rendered by sekira.egress from scope allow rules and

@@ -1,7 +1,7 @@
-"""Phase 4 audit fixes: append-only triggers, integrity checks, delete grants.
+"""Graph integrity: append-only triggers, integrity checks, and delete grants.
 
-Revision ID: 0010_phase4_audit_fixes
-Revises: 0009_phase4_graph_killchain
+Revision ID: 0010_graph_integrity_grants
+Revises: 0009_attack_graph_killchain
 Create Date: 2026-12-21
 """
 
@@ -11,8 +11,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0010_phase4_audit_fixes"
-down_revision: str | None = "0009_phase4_graph_killchain"
+revision: str = "0010_graph_integrity_grants"
+down_revision: str | None = "0009_attack_graph_killchain"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
