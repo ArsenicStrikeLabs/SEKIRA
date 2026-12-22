@@ -528,7 +528,7 @@ services:
       start_period: 10s
 
   grafana:
-    image: grafana/grafana:12.0.2@sha256:fe89b739a264c78f2111d68221a1d51db67135ec50885dc93b59a981a7a5d4d5
+    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
     restart: unless-stopped
     read_only: true
     tmpfs:
