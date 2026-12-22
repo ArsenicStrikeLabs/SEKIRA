@@ -170,27 +170,26 @@ def test_scope_argument_extraction_ignores_entity_ids_and_metadata() -> None:
             "target_asset_id": "f59b4d26-27c9-4ac7-946b-2ac355b8f05d",
             "source": "shell.exec",
             "evidence": [{"source": "graph.upsert_node", "stdout": "simulated probe"}],
-            "target": "pentest-ground.com",
+            "target": "target.local",
             "command": "curl http://203.0.113.10/",
         }
     )
     targets = {entry["target"] for entry in extracted}
-    assert "pentest-ground.com" in targets
-    assert "http://203.0.113.10/" in targets
+    assert targets == {"target.local", "http://203.0.113.10/"}
     assert "shell.exec" not in targets
     assert "graph.upsert_node" not in targets
     assert "f59b4d26-27c9-4ac7-946b-2ac355b8f05d" not in targets
     # DNS record types and curl header-value flags are not network targets.
-    dns_targets = extract_targets_from_arguments({"command": "dig pentest-ground.com ANY +short"})
-    assert [entry["target"] for entry in dns_targets] == ["pentest-ground.com"]
+    dns_targets = extract_targets_from_arguments({"command": "dig target.local ANY +short"})
+    assert [entry["target"] for entry in dns_targets] == ["target.local"]
     curl_targets = extract_targets_from_arguments(
-        {"command": "curl -sS -D - https://pentest-ground.com:81/"}
+        {"command": "curl -sS -D - https://target.local:81/"}
     )
-    assert [entry["target"] for entry in curl_targets] == ["https://pentest-ground.com:81/"]
+    assert [entry["target"] for entry in curl_targets] == ["https://target.local:81/"]
     redis_targets = extract_targets_from_arguments(
-        {"command": "redis-cli -h pentest-ground.com -p 6379 INFO"}
+        {"command": "redis-cli -h target.local -p 6379 INFO"}
     )
-    assert [entry["target"] for entry in redis_targets] == ["pentest-ground.com"]
+    assert [entry["target"] for entry in redis_targets] == ["target.local"]
     redis_uri_targets = extract_targets_from_arguments(
         {"command": "redis-cli -u redis://evil.example:6379 INFO"}
     )
@@ -203,12 +202,12 @@ def test_scope_argument_extraction_ignores_entity_ids_and_metadata() -> None:
     payload_targets = extract_targets_from_arguments(
         {
             "command": (
-                "curl -s https://pentest-ground.com:7001/ -H 'Content-Type: text/xml' "
+                "curl -s https://target.local:7001/ -H 'Content-Type: text/xml' "
                 "-d '<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">'"
             )
         }
     )
-    assert [entry["target"] for entry in payload_targets] == ["https://pentest-ground.com:7001/"]
+    assert [entry["target"] for entry in payload_targets] == ["https://target.local:7001/"]
 
 
 def test_graph_derive_key_covers_required_identity_properties() -> None:

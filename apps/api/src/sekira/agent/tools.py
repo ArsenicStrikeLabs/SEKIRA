@@ -1,11 +1,14 @@
 """Internal tools available to the planner-executor loop.
 
-Read-only tools are always available. Execution adds sandbox shell, real
-approval-gated C2/persistence, and MCP tools; every execution tool passes through the policy,
-scope guard, kill-switch checks, and audit trail in the service layer. Tool
-arguments are validated with strict Pydantic models (unknown keys rejected),
-and the runtime records the call in ``tool_calls`` plus SSE
-``tool.call``/``tool.result`` events before and after execution.
+Read-only tools and internal workflow tools are exposed without approval,
+except where the action itself is approval-gated (for example critical
+kill-chain transitions or playbook steps). Sandbox shell, MCP, and real
+C2/persistence execution tools are policy-guarded: they run inside isolated
+sandbox containers, enforce scope and command policy, and C2/persistence
+deployment requires explicit human approval. Every tool call passes through
+kill-switch checks and is recorded in ``tool_calls``, the audit log, and SSE
+``tool.call``/``tool.result`` events; arguments are validated with strict
+Pydantic models (unknown keys rejected).
 """
 
 from __future__ import annotations

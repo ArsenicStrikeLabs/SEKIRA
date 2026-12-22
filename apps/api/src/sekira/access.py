@@ -20,8 +20,9 @@ from sekira.errors import AppError
 from sekira.models import Engagement, EngagementMember
 
 ENGAGEMENT_WRITE_ROLES: frozenset[str] = frozenset({"owner", "member"})
-# Global viewer/auditor accounts are read-only regardless of what membership
-# role a database row happens to grant, matching the SPA permission check.
+# Global viewer/auditor accounts are read-only for engagement data regardless
+# of what membership role a database row happens to grant, matching the SPA
+# permission check.
 GLOBAL_WRITE_ROLES: frozenset[Role] = frozenset({Role.ADMIN, Role.OPERATOR})
 
 

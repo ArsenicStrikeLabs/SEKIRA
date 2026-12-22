@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-22
-- Context: Real E2E verification against `pentest-ground.com` requires real
+- Context: Real E2E verification against local Docker lab targets requires real
   command execution, but the verification host has no Podman/gVisor. Reasoning
   models on OpenAI-compatible endpoints can also exhaust `max_tokens` on hidden
   reasoning, and the agent hit scope false positives on graph/command metadata
@@ -45,8 +45,8 @@
 
 ## Consequences
 
-- Positive: the unguided agent found real critical vulnerabilities on
-  `pentest-ground.com` (RestFlaw `/eval`, DVWA Command Injection, WebLogic
+- Positive: the unguided agent found real critical vulnerabilities on local
+  Docker lab targets (RestFlaw `/eval`, DVWA Command Injection, WebLogic
   CVE-2023-21839/CVE-2020-14882) and built a complete graph chain
   `target -> host -> service -> vulnerability -> objective` that appears in
   reports.

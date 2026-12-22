@@ -501,9 +501,10 @@ async def execute_agent_run(
 ) -> None:
     """Execute one queued agent run to a terminal state.
 
-    The loop exposes read-only, policy-guarded execution, and approval-gated
-    C2/persistence tools. Every LLM attempt, tool call, message, log, and event
-    is persisted in PostgreSQL.
+    The loop exposes read-only and internal workflow tools, policy-guarded
+    sandbox shell/MCP execution tools, and approval-gated C2/persistence tools.
+    Every LLM attempt, tool call, message, log, and event is persisted in
+    PostgreSQL.
     """
 
     async with database.sessionmaker() as session:
