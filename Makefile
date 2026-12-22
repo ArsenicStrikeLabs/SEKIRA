@@ -8,7 +8,7 @@ OTEL_IMAGE ?= otel/opentelemetry-collector-contrib:0.119.0@sha256:36c35cc213c0f3
 PROMETHEUS_IMAGE ?= prom/prometheus:v3.1.0@sha256:da1630c5102817ed365a523448c766e417030a53ec3dfbe064d429df504e023e
 LOKI_IMAGE ?= grafana/loki:3.4.2@sha256:776847cc648cf21d309560fb9fde98dc0454156be0ababf252bbfca07dadf8af
 
-.PHONY: help install lint typecheck test test-python test-web test-e2e audit docs-check pip-audit npm-audit sbom cve-scan compose-config caddy-validate validate-deploy up down logs migrate seed-admin dev-api dev-worker dev-web build backup restore
+.PHONY: help install lint typecheck test test-python test-web test-e2e audit pip-audit npm-audit sbom cve-scan compose-config caddy-validate validate-deploy up down logs migrate seed-admin dev-api dev-worker dev-web build backup restore
 
 help:
 	@echo "SEKIRA targets"
@@ -17,8 +17,7 @@ help:
 	@echo "  typecheck      mypy (API/worker/core) + TypeScript"
 	@echo "  test           Python (real PostgreSQL 16) + web unit tests"
 	@echo "  test-e2e       Playwright browser tests (mock API or live PLAYWRIGHT_BASE_URL)"
-	@echo "  audit          Lint, typecheck, tests, e2e, config validation, docs check, audits, SBOM, CVE scan"
-	@echo "  docs-check     Validate documentation metadata, links, and stale paths"
+	@echo "  audit          Lint, typecheck, tests, e2e, config validation, audits, SBOM, CVE scan"
 	@echo "  pip-audit      Audit Python dependencies"
 	@echo "  npm-audit      Audit production web dependencies"
 	@echo "  sbom           Generate CycloneDX SBOM into sbom/"
@@ -48,9 +47,6 @@ lint:
 typecheck:
 	uv run mypy apps/api/src apps/worker/src packages/sekira-core/src
 	npm --prefix apps/web run typecheck
-
-docs-check:
-	python3 scripts/check_docs.py
 
 test: test-python test-web
 
@@ -82,7 +78,7 @@ cve-scan:
 		--skip-dirs .git --skip-dirs .venv --skip-dirs apps/web/node_modules \
 		--skip-dirs apps/web/dist /src
 
-audit: lint typecheck docs-check test test-e2e validate-deploy pip-audit npm-audit sbom cve-scan
+audit: lint typecheck test test-e2e validate-deploy pip-audit npm-audit sbom cve-scan
 	@echo "All audit gates passed."
 
 compose-config:

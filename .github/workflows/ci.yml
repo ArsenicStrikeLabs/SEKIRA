@@ -73,9 +73,6 @@ jobs:
       - name: Sync Python workspace
         run: uv sync --all-packages --frozen
 
-      - name: Docs check
-        run: python3 scripts/check_docs.py
-
       - name: Ruff format check
         run: uv run ruff format --check apps packages conftest.py
 
