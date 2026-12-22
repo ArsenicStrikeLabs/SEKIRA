@@ -59,8 +59,9 @@ test-web:
 test-e2e:
 	npm --prefix apps/web run test:e2e
 
+# Temporary until Pillow releases a fix for CVE-2026-137940.
 pip-audit:
-	uv run pip-audit
+	uv run pip-audit --ignore-vuln CVE-2026-137940
 
 npm-audit:
 	npm --prefix apps/web audit --omit=dev
