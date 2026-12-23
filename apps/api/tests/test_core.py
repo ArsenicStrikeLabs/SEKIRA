@@ -153,6 +153,24 @@ def test_stream_scope_matching() -> None:
     )
     assert global_scope.matches(global_event) is True
 
+    viewer_scope = StreamScope(engagement_id=None, allow_global_notifications=False)
+    resource_event = EventRecord(
+        id=4,
+        engagement_id=None,
+        run_id=None,
+        type=EventType.RESOURCE_CHANGED,
+        data={"resource": "findings", "action": "delete", "resource_id": None},
+        created_at=datetime.now(UTC),
+        envelope=record.model_copy(
+            update={
+                "type": EventType.RESOURCE_CHANGED,
+                "engagement_id": None,
+                "data": {"resource": "findings", "action": "delete", "resource_id": None},
+            }
+        ),
+    )
+    assert viewer_scope.matches(resource_event) is True
+
 
 def test_parse_stream_filters() -> None:
     assert parse_last_event_id(None) is None

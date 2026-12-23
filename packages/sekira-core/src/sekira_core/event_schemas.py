@@ -139,6 +139,12 @@ class SystemKillswitchData(_EventData):
     target_id: str | None = None
 
 
+class ResourceChangedData(_EventData):
+    resource: str = Field(min_length=1, max_length=200)
+    action: str = Field(min_length=1, max_length=32)
+    resource_id: str | None = None
+
+
 PAYLOAD_MODELS: dict[EventType, type[BaseModel]] = {
     EventType.RUN_STARTED: RunStartedData,
     EventType.RUN_FINISHED: RunFinishedData,
@@ -161,6 +167,7 @@ PAYLOAD_MODELS: dict[EventType, type[BaseModel]] = {
     EventType.APPROVAL_DECIDED: ApprovalDecidedData,
     EventType.REPORT_READY: ReportReadyData,
     EventType.SYSTEM_KILLSWITCH: SystemKillswitchData,
+    EventType.RESOURCE_CHANGED: ResourceChangedData,
 }
 
 
