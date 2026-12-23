@@ -5,8 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from sekira_core.events import ME_STREAM_EVENT_TYPES, EventType
-from sqlalchemy import ColumnElement, and_, false, or_
+from sekira_core.events import (
+    ALL_USER_STREAM_EVENT_TYPES,
+    ME_STREAM_EVENT_TYPES,
+    EventType,
+)
+from sqlalchemy import ColumnElement, and_, or_
 from sqlalchemy.sql.elements import ColumnElement as SqlColumnElement
 
 from sekira.events.service import EventRecord
@@ -28,15 +32,16 @@ class StreamScope:
 
     def _global_acl(self) -> ColumnElement[bool]:
         me_types = [event.value for event in ME_STREAM_EVENT_TYPES]
-        clauses: list[SqlColumnElement[bool]] = []
+        all_user_types = [event.value for event in ALL_USER_STREAM_EVENT_TYPES]
+        clauses: list[SqlColumnElement[bool]] = [
+            and_(Event.engagement_id.is_(None), Event.type.in_(all_user_types))
+        ]
         if self.allow_global_notifications:
             clauses.append(and_(Event.engagement_id.is_(None), Event.type.in_(me_types)))
         if self.engagement_ids:
             clauses.append(
                 and_(Event.engagement_id.in_(self.engagement_ids), Event.type.in_(me_types))
             )
-        if not clauses:
-            return false()
         return or_(*clauses)
 
     def sql_conditions(self) -> list[ColumnElement[bool]]:
@@ -54,6 +59,8 @@ class StreamScope:
             return False
         if self.engagement_id is not None:
             return record.engagement_id == self.engagement_id
+        if record.type in ALL_USER_STREAM_EVENT_TYPES and record.engagement_id is None:
+            return True
         if record.type not in ME_STREAM_EVENT_TYPES:
             return False
         if record.engagement_id is None:

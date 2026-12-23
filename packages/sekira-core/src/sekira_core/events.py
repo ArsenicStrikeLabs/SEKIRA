@@ -34,6 +34,7 @@ class EventType(StrEnum):
     PLAYBOOK_STEP_UPDATED = "playbook.step.updated"
     REPORT_READY = "report.ready"
     SYSTEM_KILLSWITCH = "system.killswitch"
+    RESOURCE_CHANGED = "resource.changed"
     # Server-generated stream control event; never persisted to ``events``.
     RESYNC = "resync"
 
@@ -47,8 +48,13 @@ ME_STREAM_EVENT_TYPES: frozenset[EventType] = frozenset(
         EventType.APPROVAL_DECIDED,
         EventType.REPORT_READY,
         EventType.SYSTEM_KILLSWITCH,
+        EventType.RESOURCE_CHANGED,
     }
 )
+
+# Cross-role data-change notifications are visible to every authenticated
+# session, including viewers/auditors that are not members of an engagement.
+ALL_USER_STREAM_EVENT_TYPES: frozenset[EventType] = frozenset({EventType.RESOURCE_CHANGED})
 
 
 class EventEnvelope(BaseModel):

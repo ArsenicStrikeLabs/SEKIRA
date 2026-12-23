@@ -87,14 +87,82 @@ opener = urllib.request.build_opener(NoRedirect)
 try:
     with opener.open(request, timeout=config.get("timeout", 10.0)) as response:
         body = response.read().decode("utf-8", "replace")
-        print(json.dumps({"status": response.status, "body": body}))
+        print(json.dumps({
+            "status": response.status,
+            "content_type": response.headers.get("Content-Type", ""),
+            "body": body,
+        }))
 except urllib.error.HTTPError as exc:
     body = exc.read().decode("utf-8", "replace")
-    print(json.dumps({"status": exc.code, "body": body}))
+    content_type = exc.headers.get("Content-Type", "") if exc.headers else ""
+    print(json.dumps({
+        "status": exc.code,
+        "content_type": content_type,
+        "body": body,
+    }))
 except Exception as exc:
     print(str(exc), file=sys.stderr)
     raise SystemExit(2)
 """.strip()
+
+
+def _parse_mcp_http_response(
+    body: Any, content_type: Any = "", *, request_id: int | None = None
+) -> dict[str, Any]:
+    """Parse a JSON or MCP streamable-HTTP SSE response body."""
+
+    if not isinstance(body, str):
+        raise ValueError("response body is not text")
+    media_type = str(content_type or "").lower()
+    stripped = body.lstrip()
+    if (
+        "text/event-stream" in media_type
+        or stripped.startswith("event:")
+        or stripped.startswith("data:")
+        or stripped.startswith("id:")
+    ):
+        messages: list[dict[str, Any]] = []
+        data_lines: list[str] = []
+
+        def flush_event() -> None:
+            if not data_lines:
+                return
+            payload = "\n".join(data_lines).strip()
+            data_lines.clear()
+            if not payload or payload == "[DONE]":
+                return
+            try:
+                parsed = json.loads(payload)
+            except ValueError:
+                return
+            if isinstance(parsed, dict):
+                messages.append(parsed)
+
+        for line in body.splitlines():
+            if not line.strip():
+                flush_event()
+                continue
+            if line.startswith(":"):
+                continue
+            if line.startswith("data:"):
+                data_lines.append(line[5:].lstrip())
+            elif line.startswith("event:") or line.startswith("id:") or line.startswith("retry:"):
+                continue
+        flush_event()
+        if not messages:
+            raise ValueError("SSE response did not contain a JSON-RPC message")
+        if request_id is not None:
+            for message in messages:
+                if message.get("id") == request_id:
+                    return message
+        for message in messages:
+            if "result" in message or "error" in message:
+                return message
+        return messages[-1]
+    parsed = json.loads(body)
+    if not isinstance(parsed, dict):
+        raise ValueError("response JSON is not an object")
+    return parsed
 
 
 def _clean_text(value: str, field: str, *, max_length: int) -> str:
@@ -666,6 +734,7 @@ async def _mcp_rpc(
             envelope = json.loads(exec_result.stdout.strip())
             status_code = int(envelope["status"])
             body = envelope["body"]
+            content_type = envelope.get("content_type", "")
         except (ValueError, KeyError, TypeError) as exc:
             raise AppError(
                 "mcp_protocol_error", "MCP HTTP response envelope is invalid", status_code=502
@@ -679,15 +748,13 @@ async def _mcp_rpc(
                 status_code=502,
             )
         try:
-            parsed_response = json.loads(body) if isinstance(body, str) else None
-        except ValueError as exc:
+            parsed_response = _parse_mcp_http_response(body, content_type, request_id=request_id)
+        except (ValueError, TypeError) as exc:
             raise AppError(
-                "mcp_protocol_error", "MCP HTTP response is not JSON", status_code=502
+                "mcp_protocol_error",
+                "MCP HTTP response is not valid JSON or SSE JSON-RPC",
+                status_code=502,
             ) from exc
-        if not isinstance(parsed_response, dict):
-            raise AppError(
-                "mcp_protocol_error", "MCP HTTP response must be an object", status_code=502
-            )
         response = parsed_response
     if "error" in response:
         error = response["error"]

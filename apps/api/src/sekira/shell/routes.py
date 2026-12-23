@@ -466,5 +466,5 @@ async def pty_websocket(websocket: WebSocket) -> None:
                 pending_task.cancel()
         if registry is not None:
             registry.unregister(session_id, queue)
-        with contextlib.suppress(RuntimeError):
+        with contextlib.suppress(RuntimeError, WebSocketDisconnect):
             await websocket.close()

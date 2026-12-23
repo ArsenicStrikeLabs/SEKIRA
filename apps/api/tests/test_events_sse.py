@@ -306,6 +306,44 @@ async def test_heartbeat_is_emitted_on_idle_stream(
 
 
 @pytest.mark.asyncio
+async def test_mutations_notify_every_authenticated_role(
+    live_server: tuple[str, Any],
+    create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
+) -> None:
+    base_url, app = live_server
+    await wait_broadcaster(app)
+    admin = await create_account(email="admin@example.com", roles=["admin"])
+    viewer = await create_account(email="viewer@example.com", roles=["viewer"])
+    async with (
+        httpx.AsyncClient(
+            base_url=base_url, headers={"origin": "http://testserver"}
+        ) as admin_client,
+        httpx.AsyncClient(
+            base_url=base_url, headers={"origin": "http://testserver"}
+        ) as viewer_client,
+    ):
+        await _login(admin_client, admin)
+        await _login(viewer_client, viewer)
+        async with viewer_client.stream("GET", "/api/v1/me/stream") as response:
+            assert response.status_code == 200
+            lines = response.aiter_lines()
+            await asyncio.sleep(0.25)
+            created = await admin_client.post(
+                "/api/v1/engagements", json={"name": "Realtime engagement"}
+            )
+            assert created.status_code == 201
+            event, data, _event_id, _ = await _next_sse_frame(lines)
+            assert event == "resource.changed"
+            payload = json.loads(data or "{}")
+            assert payload["engagement_id"] is None
+            assert payload["data"] == {
+                "resource": "engagements",
+                "action": "create",
+                "resource_id": None,
+            }
+
+
+@pytest.mark.asyncio
 async def test_overflow_closes_slow_subscription(database: Database, settings: Settings) -> None:
     broadcaster = EventBroadcaster(database, settings, queue_size=2)
     scope = StreamScope(engagement_id=uuid4())

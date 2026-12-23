@@ -6,11 +6,14 @@ import asyncio
 import logging
 import secrets
 import time
+import uuid
 from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from typing import Any
 
 from fastapi import FastAPI, Request, Response
+from sekira_core.events import EventType
 from sekira_core.roles import Role
 from starlette.middleware.base import RequestResponseEndpoint
 
@@ -24,6 +27,7 @@ from sekira.config import Settings, get_settings
 from sekira.db import create_database
 from sekira.errors import error_response, register_error_handlers
 from sekira.events.broadcaster import EventBroadcaster
+from sekira.events.service import publish_event
 from sekira.llm import LiteLLMGateway
 from sekira.maintenance import event_maintenance_loop
 from sekira.observability import (
@@ -53,6 +57,54 @@ def _configure_logging(settings: Settings) -> None:
 def _origin_allowed(origin: str, trusted_origins: frozenset[str]) -> bool:
     normalized = origin.strip().rstrip("/")
     return bool(normalized) and normalized in trusted_origins
+
+
+def _looks_like_uuid(segment: str) -> bool:
+    try:
+        uuid.UUID(segment)
+    except ValueError:
+        return False
+    return True
+
+
+def _resource_change_payload(request: Request, api_prefix: str) -> dict[str, Any] | None:
+    """Build a non-sensitive invalidation payload for a successful mutation."""
+
+    prefix = f"{api_prefix.rstrip('/')}/"
+    path = request.url.path
+    if not path.startswith(prefix) or path.startswith(f"{prefix}auth/"):
+        return None
+    # High-frequency execution/check-in endpoints already have dedicated
+    # engagement streams; do not fan them out to every authenticated session.
+    if path.endswith(("/exec", "/checkin")):
+        return None
+    parts = [part for part in path[len(prefix) :].strip("/").split("/") if part]
+    if not parts:
+        return None
+    resource_id = next((part for part in reversed(parts) if _looks_like_uuid(part)), None)
+    name_parts = [part for part in parts if not _looks_like_uuid(part)]
+    resource = "/".join(name_parts[:3]) or parts[0]
+    action = {
+        "POST": "create",
+        "PUT": "update",
+        "PATCH": "update",
+        "DELETE": "delete",
+    }.get(request.method, "change")
+    return {"resource": resource[:200], "action": action, "resource_id": resource_id}
+
+
+async def _broadcast_resource_change(app: FastAPI, payload: dict[str, Any]) -> None:
+    """Persist a global invalidation event after a successful mutation commits."""
+
+    database = app.state.db
+    if database is None:
+        return
+    try:
+        async with database.sessionmaker() as session:
+            await publish_event(session, EventType.RESOURCE_CHANGED, payload)
+            await session.commit()
+    except Exception:
+        logger.warning("failed to publish resource.changed invalidation event", exc_info=True)
 
 
 class _RateLimiter:
@@ -190,6 +242,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
 
             response = await call_next(request)
+            if (
+                request.method in UNSAFE_METHODS
+                and 200 <= response.status_code < 300
+                and (payload := _resource_change_payload(request, resolved.api_prefix)) is not None
+            ):
+                await _broadcast_resource_change(request.app, payload)
             response.headers.setdefault("X-Content-Type-Options", "nosniff")
             response.headers.setdefault("X-Frame-Options", "DENY")
             response.headers.setdefault("Referrer-Policy", "no-referrer")
