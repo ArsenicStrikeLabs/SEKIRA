@@ -664,7 +664,7 @@ def test_compact_tool_catalog_and_html_observation_are_token_aware() -> None:
         "<html><head><style>.x{color:red}</style></head><body>"
         + "<div>intro filler</div>" * 200
         + "<table><tr><td>Damn Vulnerable Web Application</td>"
-        + "<td>https://pentest-ground.com:4280</td>"
+        + "<td>http://dummy.lab.test:4280</td>"
         + "<td>SQLi</td></tr></table></body></html>"
     )
     compact = _compact_observation(
@@ -673,7 +673,7 @@ def test_compact_tool_catalog_and_html_observation_are_token_aware() -> None:
         {"exit_code": 0, "stdout": html_body, "stderr": "", "untrusted": True},
         4_000,
     )
-    assert "pentest-ground" in compact
+    assert "dummy.lab.test" in compact
     assert "4280" in compact
     assert "Damn Vulnerable Web Application" in compact
     assert "<html" not in compact
