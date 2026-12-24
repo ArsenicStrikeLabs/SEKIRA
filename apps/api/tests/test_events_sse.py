@@ -385,19 +385,25 @@ async def test_resource_changed_is_engagement_scoped_and_anonymized(
                 json={"name": "Scoped Company"},
             )
             assert company.status_code == 201, company.text
-            event, data, _, _ = await _next_sse_frame(operator_lines)
-            assert event == "resource.changed"
-            payload = json.loads(data or "{}")
+            payload: dict[str, Any] | None = None
+            # Earlier mutations (e.g. adding the member) may still be in flight
+            # on the broadcaster; skip them until the companies invalidation.
+            for _ in range(5):
+                event, data, _, _ = await _next_sse_frame(operator_lines)
+                assert event == "resource.changed"
+                candidate = json.loads(data or "{}")
+                if candidate["data"]["resource"] == "engagements/companies":
+                    payload = candidate
+                    break
+            assert payload is not None
             assert payload["engagement_id"] == engagement_id
-            assert payload["data"]["resource"] == "engagements/companies"
             assert payload["data"]["action"] == "create"
 
             async with viewer_client.stream("GET", "/api/v1/me/stream") as viewer_stream:
                 assert viewer_stream.status_code == 200
                 viewer_lines = viewer_stream.aiter_lines()
                 await asyncio.sleep(0.25)
-                # A non-member never receives engagement-scoped invalidations;
-                # the next frame it observes is the later global mutation.
+                # A non-member never receives engagement-scoped invalidations.
                 scoped_again = await admin_client.post(
                     f"/api/v1/engagements/{engagement_id}/companies",
                     headers=ORIGIN,
@@ -414,9 +420,16 @@ async def test_resource_changed_is_engagement_scoped_and_anonymized(
                     },
                 )
                 assert created_user.status_code == 201, created_user.text
-                viewer_event, viewer_data, _, _ = await _next_sse_frame(viewer_lines)
-                assert viewer_event == "resource.changed"
-                viewer_payload = json.loads(viewer_data or "{}")
+                viewer_payload: dict[str, Any] | None = None
+                for _ in range(5):
+                    viewer_event, viewer_data, _, _ = await _next_sse_frame(viewer_lines)
+                    assert viewer_event == "resource.changed"
+                    candidate = json.loads(viewer_data or "{}")
+                    assert candidate["engagement_id"] != engagement_id
+                    if candidate["data"]["resource"] == "users":
+                        viewer_payload = candidate
+                        break
+                assert viewer_payload is not None
                 assert viewer_payload["engagement_id"] is None
                 assert viewer_payload["data"] == {
                     "resource": "users",
