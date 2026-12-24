@@ -28,8 +28,12 @@ from sekira.audit.schemas import (
     AuditVerificationOut,
 )
 from sekira.auth.schemas import (
+    ChangePasswordRequest,
     LoginRequest,
     LoginResponse,
+    SessionOut,
+    TotpRotateRequest,
+    TotpRotateResponse,
 )
 from sekira.c2.schemas import (
     C2EventOut,
@@ -164,6 +168,7 @@ from sekira.users.schemas import (
     UpdateUserRequest,
     UserCreatedResponse,
     UserOut,
+    UserTotpResetResponse,
 )
 
 __all__ = [
@@ -189,6 +194,7 @@ __all__ = [
     "C2PersistenceRequest",
     "C2SessionCreateRequest",
     "C2SessionOut",
+    "ChangePasswordRequest",
     "ChatMessageCreateRequest",
     "ChatMessageOut",
     "CommandLogOut",
@@ -260,6 +266,7 @@ __all__ = [
     "ScopeRuleCreateRequest",
     "ScopeRuleOut",
     "ScopeRuleUpdateRequest",
+    "SessionOut",
     "ShellExecOut",
     "ShellExecRequest",
     "ShellSessionCreateRequest",
@@ -274,9 +281,12 @@ __all__ = [
     "ThreadCreateRequest",
     "ThreadOut",
     "ToolCallOut",
+    "TotpRotateRequest",
+    "TotpRotateResponse",
     "TrafficRecordCreateRequest",
     "TrafficRecordOut",
     "UpdateUserRequest",
     "UserCreatedResponse",
     "UserOut",
+    "UserTotpResetResponse",
 ]

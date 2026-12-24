@@ -360,3 +360,156 @@ async def test_login_validation_error_shape(api_client: httpx.AsyncClient) -> No
     assert body["error"]["code"] == "validation_error"
     assert isinstance(body["error"]["details"], list)
     assert any(entry["loc"][-1] == "password" for entry in body["error"]["details"])
+
+
+@pytest.mark.asyncio
+async def test_self_service_password_change_and_session_revocation(
+    api_client: httpx.AsyncClient,
+    app: Any,
+    create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
+) -> None:
+    account = await create_account(email="self-service@example.com", roles=["operator"])
+    other = await create_account(email="other-user@example.com", roles=["viewer"])
+
+    assert (await _login(api_client, account)).status_code == 200
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+            headers={"origin": "http://testserver"},
+        ) as second_client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+            headers={"origin": "http://testserver"},
+        ) as other_client,
+    ):
+        assert (await _login(second_client, account, step_offset=1)).status_code == 200
+        assert (await _login(other_client, other)).status_code == 200
+
+        sessions = await api_client.get("/api/v1/me/sessions")
+        assert sessions.status_code == 200
+        assert len(sessions.json()) == 2
+        assert sum(item["is_current"] for item in sessions.json()) == 1
+
+        other_session = (await other_client.get("/api/v1/me/sessions")).json()[0]
+        foreign_revoke = await api_client.delete(f"/api/v1/me/sessions/{other_session['id']}")
+        assert foreign_revoke.status_code == 404
+
+        wrong_current = await api_client.patch(
+            "/api/v1/me/password",
+            json={"current_password": "not-the-password", "new_password": "a-new-password-123"},
+        )
+        assert wrong_current.status_code == 401
+        weak = await api_client.patch(
+            "/api/v1/me/password",
+            json={"current_password": "correct-horse-battery", "new_password": "short"},
+        )
+        assert weak.status_code == 422
+        same = await api_client.patch(
+            "/api/v1/me/password",
+            json={
+                "current_password": "correct-horse-battery",
+                "new_password": "correct-horse-battery",
+            },
+        )
+        assert same.status_code == 422
+
+        changed = await api_client.patch(
+            "/api/v1/me/password",
+            json={
+                "current_password": "correct-horse-battery",
+                "new_password": "a-new-password-123",
+            },
+        )
+        assert changed.status_code == 200, changed.text
+        # Other sessions are revoked, the current session remains usable.
+        assert (await second_client.get("/api/v1/me")).status_code == 401
+        assert (await api_client.get("/api/v1/me")).status_code == 200
+        remaining = await api_client.get("/api/v1/me/sessions")
+        assert [item["is_current"] for item in remaining.json()] == [True]
+
+        # Revoking the current session clears the cookie and invalidates auth.
+        current_id = remaining.json()[0]["id"]
+        revoked = await api_client.delete(f"/api/v1/me/sessions/{current_id}")
+        assert revoked.status_code == 204
+        assert (await api_client.get("/api/v1/me")).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_self_totp_rotation_and_admin_recovery(
+    api_client: httpx.AsyncClient,
+    app: Any,
+    create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
+) -> None:
+    user = await create_account(email="totp-user@example.com", roles=["operator"])
+    admin = await create_account(email="totp-admin@example.com", roles=["admin"])
+    assert (await _login(api_client, user)).status_code == 200
+
+    wrong_code = "000000" if _totp_at(user.totp_secret, 0) != "000000" else "111111"
+    bad_rotate = await api_client.post("/api/v1/me/totp/rotate", json={"code": wrong_code})
+    assert bad_rotate.status_code == 401
+
+    rotated = await api_client.post(
+        "/api/v1/me/totp/rotate", json={"code": _totp_at(user.totp_secret, 1)}
+    )
+    assert rotated.status_code == 200, rotated.text
+    new_secret = rotated.json()["totp_secret"]
+    assert new_secret != user.totp_secret
+    assert rotated.json()["otpauth_uri"].startswith("otpauth://totp/")
+    # The rotating session remains valid; a new login uses the rotated secret.
+    assert (await api_client.get("/api/v1/me")).status_code == 200
+
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+            headers={"origin": "http://testserver"},
+        ) as user_client,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+            headers={"origin": "http://testserver"},
+        ) as admin_client,
+    ):
+        assert (await _login(admin_client, admin)).status_code == 200
+        assert (
+            await user_client.post(
+                "/api/v1/auth/login",
+                json={
+                    "email": user.user.email,
+                    "password": "correct-horse-battery",
+                    "totp_code": _totp_at(new_secret, 0),
+                },
+            )
+        ).status_code == 200
+
+        forbidden = await user_client.post(f"/api/v1/users/{user.user.id}/totp-reset")
+        assert forbidden.status_code == 403
+        forbidden_sessions = await user_client.delete(f"/api/v1/users/{user.user.id}/sessions")
+        assert forbidden_sessions.status_code == 403
+
+        reset = await admin_client.post(f"/api/v1/users/{user.user.id}/totp-reset")
+        assert reset.status_code == 200, reset.text
+        assert reset.json()["totp_secret"] not in {user.totp_secret, new_secret}
+        # Resetting TOTP revokes all existing sessions for that user.
+        assert (await api_client.get("/api/v1/me")).status_code == 401
+        assert (await user_client.get("/api/v1/me")).status_code == 401
+
+        reset_secret = reset.json()["totp_secret"]
+        assert (
+            await user_client.post(
+                "/api/v1/auth/login",
+                json={
+                    "email": user.user.email,
+                    "password": "correct-horse-battery",
+                    "totp_code": _totp_at(reset_secret, 0),
+                },
+            )
+        ).status_code == 200
+        revoke_all = await admin_client.delete(f"/api/v1/users/{user.user.id}/sessions")
+        assert revoke_all.status_code == 204
+        assert (await user_client.get("/api/v1/me")).status_code == 401
+        assert (
+            await admin_client.delete("/api/v1/users/00000000-0000-0000-0000-000000000000/sessions")
+        ).status_code == 404

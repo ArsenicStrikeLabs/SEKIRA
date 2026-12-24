@@ -7,7 +7,7 @@ import uuid
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from sekira.access import require_engagement_read, require_engagement_write
+from sekira.access import require_engagement_read, require_engagement_write, require_operator
 from sekira.api.deps import get_current_auth, get_db, get_settings
 from sekira.api.routing_helpers import client_ip, require_object_store
 from sekira.artifacts import (
@@ -53,6 +53,8 @@ async def post_report(
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> ReportOut:
+    # Auditors/viewers are read-only; report generation is an operator action.
+    require_operator(context)
     access = await require_engagement_write(db, engagement_id, context)
     report = await create_report(
         db,

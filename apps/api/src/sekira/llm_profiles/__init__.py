@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 from sekira_core.domain import AGENT_ROLE_VALUES, AgentRole
 from sekira_core.model_ref import parse_model_ref
-from sqlalchemy import select, update
+from sqlalchemy import false, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -229,26 +229,26 @@ async def list_profiles(
     *,
     engagement_id: uuid.UUID | None = None,
     engagement_ids: frozenset[uuid.UUID] | None = None,
+    include_global: bool = True,
 ) -> list[LlmProfile]:
     """List profiles ordered by scope, default flag, and creation time.
 
     ``engagement_ids=None`` means the caller is an admin and may see every
-    profile; otherwise only global profiles and profiles in the supplied
-    engagements are returned.
+    profile; otherwise profiles in the supplied engagements are returned, plus
+    global profiles when ``include_global`` is enabled (admin-managed settings).
     """
 
     statement = select(LlmProfile)
     if engagement_id is not None:
-        statement = statement.where(
-            (LlmProfile.engagement_id == engagement_id) | (LlmProfile.engagement_id.is_(None))
-        )
+        scoped = LlmProfile.engagement_id == engagement_id
     elif engagement_ids is not None:
-        if engagement_ids:
-            statement = statement.where(
-                LlmProfile.engagement_id.is_(None) | LlmProfile.engagement_id.in_(engagement_ids)
-            )
-        else:
-            statement = statement.where(LlmProfile.engagement_id.is_(None))
+        scoped = LlmProfile.engagement_id.in_(engagement_ids) if engagement_ids else false()
+    else:
+        scoped = None
+    if scoped is not None:
+        statement = statement.where(
+            scoped | LlmProfile.engagement_id.is_(None) if include_global else scoped
+        )
     statement = statement.order_by(
         LlmProfile.engagement_id.is_(None).asc(),
         LlmProfile.is_default.desc(),

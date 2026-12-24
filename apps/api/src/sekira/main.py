@@ -67,8 +67,16 @@ def _looks_like_uuid(segment: str) -> bool:
     return True
 
 
-def _resource_change_payload(request: Request, api_prefix: str) -> dict[str, Any] | None:
-    """Build a non-sensitive invalidation payload for a successful mutation."""
+def _resource_change_payload(
+    request: Request, api_prefix: str
+) -> tuple[dict[str, Any], uuid.UUID | None] | None:
+    """Build a non-sensitive invalidation payload for a successful mutation.
+
+    Engagement-scoped mutations are published with ``engagement_id`` so the SSE
+    ACL restricts them to that engagement's members. Global mutations have no
+    safe audience filter, so ``resource_id`` is omitted to avoid leaking UUIDs
+    of resources the recipient cannot access.
+    """
 
     prefix = f"{api_prefix.rstrip('/')}/"
     path = request.url.path
@@ -81,7 +89,16 @@ def _resource_change_payload(request: Request, api_prefix: str) -> dict[str, Any
     parts = [part for part in path[len(prefix) :].strip("/").split("/") if part]
     if not parts:
         return None
-    resource_id = next((part for part in reversed(parts) if _looks_like_uuid(part)), None)
+    engagement_id: uuid.UUID | None = None
+    for index, part in enumerate(parts[:-1]):
+        if part == "engagements" and _looks_like_uuid(parts[index + 1]):
+            engagement_id = uuid.UUID(parts[index + 1])
+            break
+    resource_id = (
+        next((part for part in reversed(parts) if _looks_like_uuid(part)), None)
+        if engagement_id is not None
+        else None
+    )
     name_parts = [part for part in parts if not _looks_like_uuid(part)]
     resource = "/".join(name_parts[:3]) or parts[0]
     action = {
@@ -90,18 +107,22 @@ def _resource_change_payload(request: Request, api_prefix: str) -> dict[str, Any
         "PATCH": "update",
         "DELETE": "delete",
     }.get(request.method, "change")
-    return {"resource": resource[:200], "action": action, "resource_id": resource_id}
+    return {"resource": resource[:200], "action": action, "resource_id": resource_id}, engagement_id
 
 
-async def _broadcast_resource_change(app: FastAPI, payload: dict[str, Any]) -> None:
-    """Persist a global invalidation event after a successful mutation commits."""
+async def _broadcast_resource_change(
+    app: FastAPI, payload: dict[str, Any], *, engagement_id: uuid.UUID | None = None
+) -> None:
+    """Persist an ACL-scoped invalidation event after a successful mutation commits."""
 
     database = app.state.db
     if database is None:
         return
     try:
         async with database.sessionmaker() as session:
-            await publish_event(session, EventType.RESOURCE_CHANGED, payload)
+            await publish_event(
+                session, EventType.RESOURCE_CHANGED, payload, engagement_id=engagement_id
+            )
             await session.commit()
     except Exception:
         logger.warning("failed to publish resource.changed invalidation event", exc_info=True)
@@ -245,9 +266,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if (
                 request.method in UNSAFE_METHODS
                 and 200 <= response.status_code < 300
-                and (payload := _resource_change_payload(request, resolved.api_prefix)) is not None
+                and (change := _resource_change_payload(request, resolved.api_prefix)) is not None
             ):
-                await _broadcast_resource_change(request.app, payload)
+                payload, engagement_id = change
+                await _broadcast_resource_change(request.app, payload, engagement_id=engagement_id)
             response.headers.setdefault("X-Content-Type-Options", "nosniff")
             response.headers.setdefault("X-Frame-Options", "DENY")
             response.headers.setdefault("Referrer-Policy", "no-referrer")

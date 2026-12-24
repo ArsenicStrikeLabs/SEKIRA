@@ -63,6 +63,11 @@ class UserCreatedResponse(BaseModel):
     otpauth_uri: str
 
 
+class UserTotpResetResponse(BaseModel):
+    totp_secret: str
+    otpauth_uri: str
+
+
 class UpdateUserRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

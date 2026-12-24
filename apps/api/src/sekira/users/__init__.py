@@ -34,6 +34,13 @@ class CreatedUser:
     otpauth_uri: str
 
 
+@dataclass(frozen=True, slots=True)
+class TotpReset:
+    user: User
+    totp_secret: str
+    otpauth_uri: str
+
+
 def validate_email_address(email: str) -> str:
     try:
         normalized = validate_email(email, check_deliverability=False).normalized
@@ -184,6 +191,26 @@ async def update_user(
     await db.flush()
     await db.refresh(user, attribute_names=["roles"])
     return user
+
+
+async def reset_user_totp(db: AsyncSession, settings: Settings, *, user_id: uuid.UUID) -> TotpReset:
+    """Provision a fresh TOTP secret and invalidate previously used time steps."""
+
+    result = await db.execute(
+        select(User).options(selectinload(User.roles)).where(User.id == user_id).with_for_update()
+    )
+    user = result.scalar_one_or_none()
+    if user is None:
+        raise AppError("not_found", "user not found", status_code=404)
+    secret = generate_totp_secret()
+    user.totp_secret_enc = encrypt_totp_secret(secret, settings.totp_encryption_key)
+    user.last_totp_step = None
+    await db.flush()
+    return TotpReset(
+        user=user,
+        totp_secret=secret,
+        otpauth_uri=totp_provisioning_uri(secret, user.email, settings.totp_issuer),
+    )
 
 
 async def reencrypt_totp_secrets(db: AsyncSession, settings: Settings) -> int:

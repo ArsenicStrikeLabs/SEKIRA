@@ -25,6 +25,7 @@ class StreamScope:
     event_types: frozenset[EventType] | None = None
     engagement_ids: frozenset[UUID] = frozenset()
     allow_global_notifications: bool = False
+    all_engagements: bool = False
 
     @property
     def is_global(self) -> bool:
@@ -38,7 +39,9 @@ class StreamScope:
         ]
         if self.allow_global_notifications:
             clauses.append(and_(Event.engagement_id.is_(None), Event.type.in_(me_types)))
-        if self.engagement_ids:
+        if self.all_engagements:
+            clauses.append(and_(Event.engagement_id.is_not(None), Event.type.in_(me_types)))
+        elif self.engagement_ids:
             clauses.append(
                 and_(Event.engagement_id.in_(self.engagement_ids), Event.type.in_(me_types))
             )
@@ -65,4 +68,4 @@ class StreamScope:
             return False
         if record.engagement_id is None:
             return self.allow_global_notifications
-        return record.engagement_id in self.engagement_ids
+        return self.all_engagements or record.engagement_id in self.engagement_ids
