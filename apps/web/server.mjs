@@ -181,9 +181,7 @@ export function createStaticServer(options = {}) {
     }
 
     const isAssetRoute =
-      pathname.startsWith("/assets/") ||
-      pathname === "/favicon.svg" ||
-      path.posix.extname(pathname) !== "";
+      pathname.startsWith("/assets/") || path.posix.extname(pathname) !== "";
     const candidateFile = resolveContainedFile(resolved.candidate, resolved.root);
     if (candidateFile.kind === "forbidden") {
       sendText(response, 404, "Not found");

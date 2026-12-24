@@ -1,21 +1,24 @@
 import { Link } from "@tanstack/react-router";
-
-import { Button } from "@/components/ui/button";
+import { ShieldAlert } from "lucide-react";
 
 export function NotFoundPage() {
   return (
-    <main className="flex min-h-screen items-center justify-center p-6">
-      <div className="max-w-md space-y-4 text-center">
-        <p className="text-xs font-medium uppercase tracking-[0.25em] text-primary">
-          404
+    <main className="flex h-full min-h-screen items-center justify-center bg-[var(--bg)] p-6 text-[var(--text)]">
+      <div className="w-full max-w-sm rounded-[10px] border border-[var(--line)] bg-[var(--panel)] p-6 text-center">
+        <div className="mx-auto flex size-10 items-center justify-center rounded-[8px] border border-[var(--red-border)] bg-[var(--red-dim)]">
+          <ShieldAlert className="size-5 text-[var(--red-text)]" aria-hidden="true" />
+        </div>
+        <p className="mono mt-4 text-[11px] tracking-[0.2em] text-[var(--red-text)]">404</p>
+        <h1 className="mt-1 text-[18px] font-bold tracking-tight">Page not found</h1>
+        <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--sub)]">
+          This route is not part of the SEKIRA operator console.
         </p>
-        <h1 className="text-2xl font-semibold tracking-tight">Page not found</h1>
-        <p className="text-sm text-muted-foreground">
-          The requested route is not part of the application shell.
-        </p>
-        <Button asChild>
-          <Link to="/">Return to dashboard</Link>
-        </Button>
+        <Link
+          to="/"
+          className="mt-4 inline-flex h-8 items-center rounded-[7px] bg-[var(--red)] px-3 text-[12px] font-semibold text-white hover:brightness-110"
+        >
+          Return to dashboard
+        </Link>
       </div>
     </main>
   );

@@ -52,7 +52,7 @@ describe("static SPA server", () => {
     writeFileSync(path.join(dir, "index.html"), "<!doctype html><title>SEKIRA</title>");
     mkdirSync(path.join(dir, "assets"));
     writeFileSync(path.join(dir, "assets", "app.js"), "console.log('ok');");
-    writeFileSync(path.join(dir, "favicon.svg"), "<svg></svg>");
+    writeFileSync(path.join(dir, "favicon.ico"), "ico");
     symlinkSync("/etc/hostname", path.join(dir, "leak"));
     symlinkSync("/etc/hostname", path.join(dir, "assets", "leak.js"));
   });
