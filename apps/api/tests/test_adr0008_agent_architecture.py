@@ -653,7 +653,7 @@ async def test_concrete_finding_normalization_and_report_reproduction(
 def test_compact_tool_catalog_and_html_observation_are_token_aware() -> None:
     prompt = build_executor_system_prompt()
     assert "arguments_schema" not in prompt
-    assert len(prompt) < 15_000
+    assert len(prompt) < 16_000
     catalog = tool_catalog_summary()
     assert len(catalog) == len(TOOLS)
     for item in catalog:

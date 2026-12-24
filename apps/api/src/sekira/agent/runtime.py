@@ -52,7 +52,7 @@ from sekira.config import Settings
 from sekira.db import Database
 from sekira.errors import AppError
 from sekira.events.service import publish_event
-from sekira.graph import build_lag_context
+from sekira.graph import build_lag_context, sync_objective_node
 from sekira.llm import LLMGateway, LLMMessage, LLMProviderError, sanitize_error_text
 from sekira.llm_profiles import resolve_profile_for_role
 from sekira.llm_runtime import (
@@ -195,6 +195,7 @@ async def _fail_stale_run(
     if objective is not None and objective.status not in terminal_statuses:
         objective.status = ObjectiveStatus.NOT_ACHIEVED.value
         objective.updated_at = now
+        await sync_objective_node(session, objective, source="agent")
         await publish_event(
             session,
             EventType.OBJECTIVE_UPDATED,
@@ -309,6 +310,7 @@ async def _finish_run(
     }:
         objective.status = objective_status.value
         objective.updated_at = datetime.now(UTC)
+        await sync_objective_node(session, objective, source="agent")
     await publish_event(
         session,
         EventType.OBJECTIVE_UPDATED,
@@ -1466,8 +1468,10 @@ async def execute_agent_run(
                 for note in control_notes:
                     observations.append(note)
                     observation_summaries.append(note)
-                replan_trigger = lag_changed or (
-                    status == AgentDecisionOutcome.ERROR.value and active_task is not None
+                replan_trigger = (
+                    lag_changed
+                    or (status == AgentDecisionOutcome.ERROR.value and active_task is not None)
+                    or (status == AgentDecisionOutcome.DENIED.value and active_task is not None)
                 )
                 if (
                     settings.agent_htn_enabled

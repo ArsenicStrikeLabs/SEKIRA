@@ -201,7 +201,9 @@ flowchart LR
 ## Implementation Notes
 
 - Migration `0014_agent_lag_htn_ast` adds LAG lifecycle/verification columns,
-  `objective_tasks`, and the append-only `agent_decisions` trace.
+  `objective_tasks`, and the append-only `agent_decisions` trace; migration
+  `0015_graph_scope_tagging` adds `scope_status`/`scope_reason` plus indexes
+  and check constraints on `graph_nodes` and `graph_edges`.
 - LAG lifecycle and edge verification are maintained by graph sync paths,
   target-asset CRUD, finding confirmation, objective/kill-chain updates, and
   shell/C2 session sync; bounded frontier/neighborhood queries and graph tools

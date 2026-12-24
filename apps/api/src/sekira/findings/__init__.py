@@ -192,7 +192,7 @@ async def _validate_graph_node(
 
 
 async def _sync_finding_graph(
-    db: AsyncSession, finding: Finding, *, explicit_node_id: bool
+    db: AsyncSession, finding: Finding, *, explicit_node_id: bool, source: str = "manual"
 ) -> None:
     """Keep an auto-created finding node in sync without overwriting manual links."""
 
@@ -206,7 +206,7 @@ async def _sync_finding_graph(
         properties = linked.properties or {}
         if properties.get("finding_id") != str(finding.id):
             return
-    node = await sync_finding_node(db, finding)
+    node = await sync_finding_node(db, finding, source=source)
     finding.node_id = node.id
     # Setting node_id triggers an UPDATE; stamp updated_at explicitly so the
     # onupdate server expression does not expire the attribute for the caller.
@@ -325,6 +325,7 @@ async def create_finding(
     false_positive_reason: str | None = None,
     created_by: uuid.UUID | None = None,
     verified_by: uuid.UUID | None = None,
+    source: str = "manual",
 ) -> Finding:
     """Create one finding and publish ``finding.updated``."""
 
@@ -405,7 +406,7 @@ async def create_finding(
     )
     db.add(finding)
     await db.flush()
-    await _sync_finding_graph(db, finding, explicit_node_id=node_id is not None)
+    await _sync_finding_graph(db, finding, explicit_node_id=node_id is not None, source=source)
     await publish_finding_updated(db, finding)
     return finding
 
@@ -492,6 +493,7 @@ async def update_finding(
     verified_by: uuid.UUID | None = None,
     false_positive_reason: str | None = None,
     false_positive_reason_provided: bool = False,
+    source: str = "manual",
 ) -> Finding:
     """Apply a partial update and publish ``finding.updated``."""
 
@@ -601,7 +603,7 @@ async def update_finding(
         )
     finding.updated_at = now
     await db.flush()
-    await _sync_finding_graph(db, finding, explicit_node_id=node_id_provided)
+    await _sync_finding_graph(db, finding, explicit_node_id=node_id_provided, source=source)
     await publish_finding_updated(db, finding)
     return finding
 

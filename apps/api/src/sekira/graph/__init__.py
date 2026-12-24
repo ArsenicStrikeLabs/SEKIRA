@@ -34,7 +34,7 @@ from sekira_core.domain import (
 )
 from sekira_core.events import EventType
 from sekira_core.killchain import KillChainStage
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -78,6 +78,15 @@ MAX_PATH_DEPTH = 10
 MAX_PATHS = 100
 MAX_PATH_EXPLORATIONS = 20_000
 MAX_PATH_CANDIDATES = 500
+
+
+class _UnsetType:
+    """Sentinel distinguishing an omitted freshness field from explicit null."""
+
+    __slots__ = ()
+
+
+_UNSET = _UnsetType()
 _SCOPE_NODE_KINDS = frozenset(
     {
         GraphNodeKind.TARGET.value,
@@ -529,8 +538,8 @@ async def upsert_node(
     company_id: uuid.UUID | None = None,
     evidence_artifact_id: uuid.UUID | None = None,
     lifecycle_status: str | None = None,
-    last_verified_at: datetime | None = None,
-    valid_until: datetime | None = None,
+    last_verified_at: datetime | None | _UnsetType = _UNSET,
+    valid_until: datetime | None | _UnsetType = _UNSET,
     settings: Settings | None = None,
     enforce_scope: bool = False,
     actor_type: str | None = None,
@@ -544,8 +553,16 @@ async def upsert_node(
     normalized_lifecycle = (
         _validate_lifecycle_status(lifecycle_status) if lifecycle_status is not None else None
     )
-    normalized_verified = _normalize_optional_timestamp(last_verified_at)
-    normalized_valid_until = _normalize_optional_timestamp(valid_until)
+    verified_provided = not isinstance(last_verified_at, _UnsetType)
+    valid_until_provided = not isinstance(valid_until, _UnsetType)
+    normalized_verified = (
+        None
+        if isinstance(last_verified_at, _UnsetType)
+        else _normalize_optional_timestamp(last_verified_at)
+    )
+    normalized_valid_until = (
+        None if isinstance(valid_until, _UnsetType) else _normalize_optional_timestamp(valid_until)
+    )
     clean_properties = _clean_properties(properties, "properties")
     normalized_label = _clean_text(label, "label", limit=MAX_LABEL_LENGTH)
     key = _derive_key(normalized_kind, clean_properties, normalized_label)
@@ -649,9 +666,9 @@ async def upsert_node(
             node.scope_reason = scope_reason
             if normalized_lifecycle is not None:
                 node.lifecycle_status = normalized_lifecycle
-            if normalized_verified is not None:
+            if verified_provided:
                 node.last_verified_at = normalized_verified
-            if normalized_valid_until is not None:
+            if valid_until_provided:
                 node.valid_until = normalized_valid_until
     else:
         node = existing
@@ -666,9 +683,9 @@ async def upsert_node(
         node.scope_reason = scope_reason
         if normalized_lifecycle is not None:
             node.lifecycle_status = normalized_lifecycle
-        if normalized_verified is not None:
+        if verified_provided:
             node.last_verified_at = normalized_verified
-        if normalized_valid_until is not None:
+        if valid_until_provided:
             node.valid_until = normalized_valid_until
     await db.flush()
     await publish_event(
@@ -708,7 +725,7 @@ async def upsert_edge(
     source: str = GraphSource.MANUAL.value,
     evidence_artifact_id: uuid.UUID | None = None,
     status: str | None = None,
-    last_verified_at: datetime | None = None,
+    last_verified_at: datetime | None | _UnsetType = _UNSET,
     settings: Settings | None = None,
     enforce_scope: bool = False,
     actor_type: str | None = None,
@@ -720,7 +737,12 @@ async def upsert_edge(
     normalized_source = _validate_source(source)
     normalized_confidence = _validate_confidence(confidence)
     normalized_status = _validate_edge_status(status) if status is not None else None
-    normalized_verified = _normalize_optional_timestamp(last_verified_at)
+    verified_provided = not isinstance(last_verified_at, _UnsetType)
+    normalized_verified = (
+        None
+        if isinstance(last_verified_at, _UnsetType)
+        else _normalize_optional_timestamp(last_verified_at)
+    )
     if src_node_id == dst_node_id:
         raise AppError("validation_error", "graph edge endpoints must differ", status_code=422)
     clean_properties = _clean_properties(properties, "properties")
@@ -808,7 +830,7 @@ async def upsert_edge(
             edge.scope_reason = scope_reason
             if normalized_status is not None:
                 edge.status = normalized_status
-            if normalized_verified is not None:
+            if verified_provided:
                 edge.last_verified_at = normalized_verified
     else:
         edge = existing
@@ -821,7 +843,7 @@ async def upsert_edge(
         edge.scope_reason = scope_reason
         if normalized_status is not None:
             edge.status = normalized_status
-        if normalized_verified is not None:
+        if verified_provided:
             edge.last_verified_at = normalized_verified
     await db.flush()
     await publish_event(
@@ -1332,6 +1354,7 @@ async def find_paths(
         if edge.src_node_id in allowed_ids
         and edge.dst_node_id in allowed_ids
         and edge.status != GraphEdgeStatus.STALE.value
+        and edge.scope_status != "out_of_scope"
     ]
     edge_by_id = {edge.id: edge for edge in edges}
     adjacency: dict[uuid.UUID, list[GraphEdge]] = {}
@@ -1510,7 +1533,8 @@ async def build_lag_context(db: AsyncSession, engagement_id: uuid.UUID) -> dict[
     frontier_nodes = [
         node
         for node in nodes
-        if node.lifecycle_status
+        if node.scope_status != "out_of_scope"
+        and node.lifecycle_status
         in {
             GraphLifecycleStatus.DISCOVERED.value,
             GraphLifecycleStatus.TARGETED.value,
@@ -1524,13 +1548,7 @@ async def build_lag_context(db: AsyncSession, engagement_id: uuid.UUID) -> dict[
             GraphNodeKind.ENTRY_POINT.value,
         }
     ]
-    frontier_nodes.sort(
-        key=lambda item: (
-            item.scope_status == "out_of_scope",
-            -item.confidence,
-            -item.last_seen.timestamp(),
-        )
-    )
+    frontier_nodes.sort(key=lambda item: (-item.confidence, -item.last_seen.timestamp()))
     frontier = [
         {
             "id": str(node.id),
@@ -1638,21 +1656,33 @@ async def graph_frontier(
 ) -> dict[str, Any]:
     """Return bounded frontier nodes and their incident edges."""
 
-    del objective_id
     limit = max(1, min(limit, 200))
+    conditions = [
+        GraphNode.engagement_id == engagement_id,
+        GraphNode.lifecycle_status.in_(
+            [
+                GraphLifecycleStatus.DISCOVERED.value,
+                GraphLifecycleStatus.TARGETED.value,
+            ]
+        ),
+        GraphNode.scope_status != "out_of_scope",
+    ]
+    if objective_id is not None:
+        objective = await db.get(Objective, objective_id)
+        if objective is None or objective.engagement_id != engagement_id:
+            raise AppError("not_found", "objective not found in this engagement", status_code=404)
+        if objective.company_id is not None:
+            conditions.append(
+                or_(
+                    GraphNode.company_id == objective.company_id,
+                    GraphNode.company_id.is_(None),
+                )
+            )
     nodes = list(
         (
             await db.execute(
                 select(GraphNode)
-                .where(
-                    GraphNode.engagement_id == engagement_id,
-                    GraphNode.lifecycle_status.in_(
-                        [
-                            GraphLifecycleStatus.DISCOVERED.value,
-                            GraphLifecycleStatus.TARGETED.value,
-                        ]
-                    ),
-                )
+                .where(*conditions)
                 .order_by(GraphNode.confidence.desc(), GraphNode.last_seen.desc())
                 .limit(limit)
             )
@@ -1668,6 +1698,7 @@ async def graph_frontier(
                     .where(
                         GraphEdge.engagement_id == engagement_id,
                         GraphEdge.status != GraphEdgeStatus.STALE.value,
+                        GraphEdge.scope_status != "out_of_scope",
                         (GraphEdge.src_node_id.in_(node_ids))
                         | (GraphEdge.dst_node_id.in_(node_ids)),
                     )
@@ -1693,7 +1724,20 @@ async def graph_neighbors(
 
     if depth < 1 or depth > 3:
         raise AppError("validation_error", "depth must be between 1 and 3", status_code=422)
-    await load_node(db, node_id, engagement_id=engagement_id)
+    start_node = await load_node(db, node_id, engagement_id=engagement_id)
+    all_nodes = list(
+        (
+            await db.execute(
+                select(GraphNode).where(
+                    GraphNode.engagement_id == engagement_id,
+                    GraphNode.scope_status != "out_of_scope",
+                )
+            )
+        ).scalars()
+    )
+    allowed_by_id = {node.id: node for node in all_nodes}
+    if start_node.scope_status == "out_of_scope" or node_id not in allowed_by_id:
+        return {"nodes": [], "edges": []}
     limit = max(1, min(limit, 200))
     visited = {node_id}
     frontier = {node_id}
@@ -1706,6 +1750,7 @@ async def graph_neighbors(
                     select(GraphEdge).where(
                         GraphEdge.engagement_id == engagement_id,
                         GraphEdge.status != GraphEdgeStatus.STALE.value,
+                        GraphEdge.scope_status != "out_of_scope",
                         (GraphEdge.src_node_id.in_(frontier))
                         | (GraphEdge.dst_node_id.in_(frontier)),
                     )
@@ -1714,29 +1759,24 @@ async def graph_neighbors(
         )
         next_frontier: set[uuid.UUID] = set()
         for edge in edges:
+            if edge.src_node_id not in allowed_by_id or edge.dst_node_id not in allowed_by_id:
+                continue
             for endpoint in (edge.src_node_id, edge.dst_node_id):
                 if endpoint not in visited and len(visited) < limit:
                     visited.add(endpoint)
                     next_frontier.add(endpoint)
         frontier = next_frontier
-    nodes = list(
-        (
-            await db.execute(
-                select(GraphNode).where(
-                    GraphNode.engagement_id == engagement_id,
-                    GraphNode.id.in_(visited),
-                )
-            )
-        ).scalars()
-    )
+    node_ids = visited
+    nodes = [allowed_by_id[id_] for id_ in node_ids if id_ in allowed_by_id]
     edges = list(
         (
             await db.execute(
                 select(GraphEdge).where(
                     GraphEdge.engagement_id == engagement_id,
                     GraphEdge.status != GraphEdgeStatus.STALE.value,
-                    GraphEdge.src_node_id.in_(visited),
-                    GraphEdge.dst_node_id.in_(visited),
+                    GraphEdge.scope_status != "out_of_scope",
+                    GraphEdge.src_node_id.in_(node_ids),
+                    GraphEdge.dst_node_id.in_(node_ids),
                 )
             )
         ).scalars()

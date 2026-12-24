@@ -139,6 +139,14 @@ class GraphNeighborhoodOut(BaseModel):
     edges: list[GraphEdgeOut]
 
 
+class GraphSubgraphRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    node_ids: list[uuid.UUID] = Field(min_length=1, max_length=20)
+    depth: int = Field(default=1, ge=1, le=3)
+    limit: int = Field(default=100, ge=1, le=200)
+
+
 class GraphPathOut(BaseModel):
     start_node_id: str
     objective_node_id: str

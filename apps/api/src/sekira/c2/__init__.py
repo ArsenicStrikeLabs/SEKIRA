@@ -7,8 +7,9 @@ real detached process, records real start/check-in/stop events, and keeps the
 container kill-switchable. No fake beacons or synthetic check-ins are emitted.
 
 Agent access is approval-gated: the agent may request planting/connecting a C2
-session or planting persistence/backdoor via human-approved tools, but once a
-shell/terminal is spawned only the human operator operates it.
+session, planting persistence/backdoor, and running bounded post-exploitation
+commands via human-approved tools; interactive C2-linked PTY sessions remain
+operator-only.
 """
 
 from __future__ import annotations
@@ -391,7 +392,15 @@ async def create_c2_session(
             "real": True,
         },
     )
-    await sync_c2_session_node(db, session)
+    await sync_c2_session_node(
+        db,
+        session,
+        source="agent"
+        if actor_type == "agent"
+        else "playbook"
+        if actor_type == "playbook"
+        else "manual",
+    )
     await _emit_session_updated(db, session, now=now)
     return session
 
@@ -738,7 +747,11 @@ async def terminate_c2_session(
     previous_status = session.status
     session.status = "killed" if kill else "stopped"
     session.updated_at = now
-    await sync_c2_session_node(db, session)
+    await sync_c2_session_node(
+        db,
+        session,
+        source="agent" if actor_type == "agent" else "manual",
+    )
     await _add_event(
         db,
         session,

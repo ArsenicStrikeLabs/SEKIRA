@@ -97,4 +97,3 @@ class C2PersistenceOut(BaseModel):
     stdout: str
     stderr: str
     duration_ms: int
-    approval_id: uuid.UUID | None = None

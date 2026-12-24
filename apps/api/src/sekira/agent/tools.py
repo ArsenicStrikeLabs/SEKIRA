@@ -52,6 +52,8 @@ from sekira.graph import (
     find_paths,
     graph_frontier,
     graph_neighbors,
+    graph_subgraph,
+    sync_objective_node,
     upsert_edge,
     upsert_node,
 )
@@ -367,6 +369,14 @@ class GraphNeighborsArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     node_id: uuid.UUID
+    depth: int = Field(default=1, ge=1, le=3)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class GraphSubgraphArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    node_ids: list[uuid.UUID] = Field(min_length=1, max_length=20)
     depth: int = Field(default=1, ge=1, le=3)
     limit: int = Field(default=50, ge=1, le=200)
 
@@ -694,7 +704,8 @@ async def _c2_deploy(db: AsyncSession, context: ToolContext, args: C2DeployArgs)
                 "C2/backdoor tool command"
             ),
             impact=(
-                "agent may plant/connect C2 but the operator performs all post-exploit operations"
+                "agent may plant/connect C2 and run approval-gated c2.exec / persistence "
+                "actions; interactive C2-linked PTY remains operator-only"
             ),
             risk_level=RiskLevel.CRITICAL.value,
             ttl_seconds=context.settings.approval_ttl_seconds,
@@ -777,8 +788,9 @@ async def _persistence_plant(
             target=asset.value,
             arguments=scope_arguments,
             rationale=(
-                "real persistence/backdoor deployment requires human approval; only the "
-                "operator may perform post-exploitation operations afterwards"
+                "real persistence/backdoor deployment requires human approval; subsequent "
+                "agent post-exploitation actions each remain approval-gated and interactive "
+                "PTY sessions remain operator-only"
             ),
             impact="persistence/backdoor planting on the target via the active C2 session",
             risk_level=RiskLevel.CRITICAL.value,
@@ -1032,6 +1044,7 @@ async def _finding_create(
         remediation=args.remediation,
         reproduction_steps=args.reproduction_steps,
         evidence=args.evidence,
+        source="agent",
     )
     return {
         "finding_id": str(finding.id),
@@ -1067,6 +1080,7 @@ async def _finding_update(
         evidence_provided="evidence" in fields,
         false_positive_reason=args.false_positive_reason,
         false_positive_reason_provided="false_positive_reason" in fields,
+        source="agent",
     )
     return {
         "finding_id": str(updated.id),
@@ -1232,6 +1246,11 @@ async def _graph_upsert_node(
                 if asset is not None and asset.engagement_id == context.engagement_id:
                     properties["value"] = asset.value
                     properties.setdefault("asset_id", str(asset.id))
+    freshness: dict[str, Any] = {}
+    if "last_verified_at" in args.model_fields_set:
+        freshness["last_verified_at"] = args.last_verified_at
+    if "valid_until" in args.model_fields_set:
+        freshness["valid_until"] = args.valid_until
     node = await upsert_node(
         db,
         engagement_id=context.engagement_id,
@@ -1243,12 +1262,11 @@ async def _graph_upsert_node(
         company_id=args.company_id,
         evidence_artifact_id=args.evidence_artifact_id,
         lifecycle_status=args.lifecycle_status,
-        last_verified_at=args.last_verified_at,
-        valid_until=args.valid_until,
         settings=context.settings,
         enforce_scope=True,
         actor_type="agent",
         actor_id=str(context.run_id),
+        **freshness,
     )
     return {
         "node_id": str(node.id),
@@ -1264,6 +1282,9 @@ async def _graph_upsert_node(
 async def _graph_upsert_edge(
     db: AsyncSession, context: ToolContext, args: GraphUpsertEdgeArgs
 ) -> dict[str, Any]:
+    freshness: dict[str, Any] = {}
+    if "last_verified_at" in args.model_fields_set:
+        freshness["last_verified_at"] = args.last_verified_at
     edge = await upsert_edge(
         db,
         engagement_id=context.engagement_id,
@@ -1275,11 +1296,11 @@ async def _graph_upsert_edge(
         source="agent",
         evidence_artifact_id=args.evidence_artifact_id,
         status=args.status,
-        last_verified_at=args.last_verified_at,
         settings=context.settings,
         enforce_scope=True,
         actor_type="agent",
         actor_id=str(context.run_id),
+        **freshness,
     )
     return {
         "edge_id": str(edge.id),
@@ -1334,6 +1355,19 @@ async def _graph_neighbors(
     return {**result, "untrusted": False}
 
 
+async def _graph_subgraph(
+    db: AsyncSession, context: ToolContext, args: GraphSubgraphArgs
+) -> dict[str, Any]:
+    result = await graph_subgraph(
+        db,
+        engagement_id=context.engagement_id,
+        node_ids=list(args.node_ids),
+        depth=args.depth,
+        limit=args.limit,
+    )
+    return {**result, "untrusted": False}
+
+
 async def _objective_update_progress(
     db: AsyncSession, context: ToolContext, args: ObjectiveProgressArgs
 ) -> dict[str, Any]:
@@ -1360,6 +1394,7 @@ async def _objective_update_progress(
                 details={"allowed": list(OBJECTIVE_STATUS_VALUES)},
             ) from exc
     await db.flush()
+    await sync_objective_node(db, objective, source="agent")
     await publish_objective_updated(db, objective, progress=args.progress)
     return {
         "objective_id": str(objective.id),
@@ -1472,6 +1507,17 @@ TOOLS: dict[str, ToolDefinition] = {
             ),
             args_model=GraphNeighborsArgs,
             handler=_graph_neighbors,
+            source="internal",
+            scope_middleware=False,
+        ),
+        ToolDefinition(
+            name="graph.subgraph",
+            description=(
+                "Return a bounded union subgraph around selected node ids using non-stale, "
+                "in-scope nodes/edges. Read-only."
+            ),
+            args_model=GraphSubgraphArgs,
+            handler=_graph_subgraph,
             source="internal",
             scope_middleware=False,
         ),

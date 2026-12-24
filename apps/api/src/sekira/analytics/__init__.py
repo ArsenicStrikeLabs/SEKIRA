@@ -39,6 +39,7 @@ async def attack_path_dag(
                 .where(
                     GraphNode.engagement_id == engagement_id,
                     GraphNode.lifecycle_status.in_(allowed_statuses),
+                    GraphNode.scope_status != "out_of_scope",
                 )
                 .order_by(GraphNode.first_seen.asc(), GraphNode.id.asc())
             )
@@ -52,6 +53,7 @@ async def attack_path_dag(
                 .where(
                     GraphEdge.engagement_id == engagement_id,
                     GraphEdge.status != "stale",
+                    GraphEdge.scope_status != "out_of_scope",
                     GraphEdge.src_node_id.in_(node_ids),
                     GraphEdge.dst_node_id.in_(node_ids),
                 )
@@ -450,6 +452,7 @@ async def agent_performance_metrics(
                 select(func.count(GraphNode.id)).where(
                     GraphNode.engagement_id == engagement_id,
                     GraphNode.lifecycle_status == GraphLifecycleStatus.COMPROMISED.value,
+                    GraphNode.scope_status != "out_of_scope",
                 )
             )
         ).scalar_one()

@@ -51,7 +51,7 @@ class RuntimeConfigMixin(BaseModel):
 
     # PostgreSQL is the only source of truth for both API and worker.
     database_url: str = "postgresql+asyncpg://sekira:sekira@postgres:5432/sekira"
-    # Redis 7 is the ARQ queue/cache and readiness dependency.
+    # Redis 8 is the ARQ queue/cache and readiness dependency.
     redis_url: str = "redis://redis:6379/0"
 
     # S3-compatible artifact store endpoint.
@@ -196,6 +196,15 @@ class RuntimeConfigMixin(BaseModel):
     def _validate_ast_retries(cls, value: int) -> int:
         if value < 0 or value > 3:
             raise ValueError("agent_invalid_response_retries must be between 0 and 3")
+        return value
+
+    @field_validator("database_url", "redis_url", "minio_endpoint", "openbao_addr")
+    @classmethod
+    def _validate_shared_endpoint(cls, value: str) -> str:
+        """Reject blank connection endpoints in both API and worker settings."""
+
+        if not value.strip():
+            raise ValueError("must not be empty")
         return value
 
     def validate_shared_production(self) -> None:

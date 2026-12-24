@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +22,7 @@ from sekira.graph import (
     find_paths,
     graph_frontier,
     graph_neighbors,
+    graph_subgraph,
     list_graph,
     list_snapshots,
     load_snapshot,
@@ -38,6 +40,7 @@ from sekira.graph.schemas import (
     GraphSnapshotCreateRequest,
     GraphSnapshotDiffOut,
     GraphSnapshotOut,
+    GraphSubgraphRequest,
 )
 
 router = APIRouter(tags=["graph"])
@@ -94,6 +97,11 @@ async def post_graph_node(
     settings: Settings = Depends(get_settings),
 ) -> GraphNodeOut:
     await require_engagement_write(db, engagement_id, context)
+    freshness: dict[str, Any] = {}
+    if "last_verified_at" in payload.model_fields_set:
+        freshness["last_verified_at"] = payload.last_verified_at
+    if "valid_until" in payload.model_fields_set:
+        freshness["valid_until"] = payload.valid_until
     node = await upsert_node(
         db,
         engagement_id=engagement_id,
@@ -105,12 +113,11 @@ async def post_graph_node(
         company_id=payload.company_id,
         evidence_artifact_id=payload.evidence_artifact_id,
         lifecycle_status=payload.lifecycle_status,
-        last_verified_at=payload.last_verified_at,
-        valid_until=payload.valid_until,
         settings=settings,
         enforce_scope=True,
         actor_type="user",
         actor_id=context.user.id,
+        **freshness,
     )
     await db.commit()
     return GraphNodeOut.from_node(node)
@@ -129,6 +136,9 @@ async def post_graph_edge(
     settings: Settings = Depends(get_settings),
 ) -> GraphEdgeOut:
     await require_engagement_write(db, engagement_id, context)
+    freshness: dict[str, Any] = {}
+    if "last_verified_at" in payload.model_fields_set:
+        freshness["last_verified_at"] = payload.last_verified_at
     edge = await upsert_edge(
         db,
         engagement_id=engagement_id,
@@ -140,11 +150,11 @@ async def post_graph_edge(
         source=payload.source,
         evidence_artifact_id=payload.evidence_artifact_id,
         status=payload.status,
-        last_verified_at=payload.last_verified_at,
         settings=settings,
         enforce_scope=True,
         actor_type="user",
         actor_id=context.user.id,
+        **freshness,
     )
     await db.commit()
     return GraphEdgeOut.from_edge(edge)
@@ -222,6 +232,30 @@ async def get_graph_neighbors(
         node_id=node_id,
         depth=depth,
         limit=limit,
+    )
+    return GraphNeighborhoodOut(
+        nodes=[GraphNodeOut.model_validate(node) for node in result["nodes"]],
+        edges=[GraphEdgeOut.model_validate(edge) for edge in result["edges"]],
+    )
+
+
+@router.post(
+    "/engagements/{engagement_id}/graph/subgraph",
+    response_model=GraphNeighborhoodOut,
+)
+async def post_graph_subgraph(
+    engagement_id: uuid.UUID,
+    payload: GraphSubgraphRequest,
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> GraphNeighborhoodOut:
+    await require_engagement_read(db, engagement_id, context)
+    result = await graph_subgraph(
+        db,
+        engagement_id=engagement_id,
+        node_ids=list(payload.node_ids),
+        depth=payload.depth,
+        limit=payload.limit,
     )
     return GraphNeighborhoodOut(
         nodes=[GraphNodeOut.model_validate(node) for node in result["nodes"]],

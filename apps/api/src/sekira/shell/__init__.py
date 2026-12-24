@@ -708,7 +708,9 @@ async def create_shell_session(
     # Graph; ordinary LLM/operator sandbox activity must not look like a
     # spawned target terminal.
     if c2_session_id is not None:
-        await sync_shell_session_node(db, session)
+        await sync_shell_session_node(
+            db, session, source="agent" if actor_type == "agent" else "manual"
+        )
     await write_log(
         db,
         engagement_id=engagement_id,
@@ -1136,6 +1138,10 @@ async def close_shell_session(
             "reason": reason,
         },
     )
+    if session.c2_session_id is not None:
+        await sync_shell_session_node(
+            db, session, source="agent" if actor_type == "agent" else "manual"
+        )
     await db.flush()
     return session
 

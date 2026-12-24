@@ -750,6 +750,77 @@ async def test_audit_objective_patch_scope_and_operator_transition(
     assert denied_edge.json()["scope_status"] == "out_of_scope"
     assert denied_edge.json()["scope_reason"] == "deny_rule"
 
+    # Traversal/read models hide out-of-scope nodes and edges.
+    neighbors = await api_client.get(
+        f"/api/v1/engagements/{engagement_id}/graph/nodes/{host.json()['id']}/neighbors",
+        headers=ORIGIN,
+    )
+    assert neighbors.status_code == 200, neighbors.text
+    assert all(item["scope_status"] != "out_of_scope" for item in neighbors.json()["nodes"])
+    assert all(item["scope_status"] != "out_of_scope" for item in neighbors.json()["edges"])
+    assert neighbors.json()["edges"] == []
+    subgraph = await api_client.post(
+        f"/api/v1/engagements/{engagement_id}/graph/subgraph",
+        headers=ORIGIN,
+        json={"node_ids": [host.json()["id"]], "depth": 1},
+    )
+    assert subgraph.status_code == 200, subgraph.text
+    assert all(item["scope_status"] != "out_of_scope" for item in subgraph.json()["nodes"])
+    assert all(item["scope_status"] != "out_of_scope" for item in subgraph.json()["edges"])
+
+    # Explicit null clears freshness fields on update; omitted fields preserve.
+    verified = await api_client.post(
+        f"/api/v1/engagements/{engagement_id}/graph/nodes",
+        headers=ORIGIN,
+        json={
+            "kind": "host",
+            "label": "Allowed host",
+            "properties": {
+                "key": "allowed:host",
+                "host": "dummy.lab.test",
+                "os": "Ubuntu-22.04",
+            },
+            "last_verified_at": "2026-01-01T00:00:00Z",
+            "valid_until": "2026-02-01T00:00:00Z",
+        },
+    )
+    assert verified.status_code == 201, verified.text
+    assert verified.json()["last_verified_at"] is not None
+    preserved = await api_client.post(
+        f"/api/v1/engagements/{engagement_id}/graph/nodes",
+        headers=ORIGIN,
+        json={
+            "kind": "host",
+            "label": "Allowed host",
+            "properties": {
+                "key": "allowed:host",
+                "host": "dummy.lab.test",
+                "os": "Ubuntu-22.04",
+            },
+        },
+    )
+    assert preserved.status_code == 201, preserved.text
+    assert preserved.json()["last_verified_at"] is not None
+    assert preserved.json()["valid_until"] is not None
+    cleared = await api_client.post(
+        f"/api/v1/engagements/{engagement_id}/graph/nodes",
+        headers=ORIGIN,
+        json={
+            "kind": "host",
+            "label": "Allowed host",
+            "properties": {
+                "key": "allowed:host",
+                "host": "dummy.lab.test",
+                "os": "Ubuntu-22.04",
+            },
+            "last_verified_at": None,
+            "valid_until": None,
+        },
+    )
+    assert cleared.status_code == 201, cleared.text
+    assert cleared.json()["last_verified_at"] is None
+    assert cleared.json()["valid_until"] is None
+
     async with database.sessionmaker() as session:
         node_audit = (
             await session.execute(

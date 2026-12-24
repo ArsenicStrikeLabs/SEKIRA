@@ -16,6 +16,7 @@ from sekira.c2 import list_c2_sessions, terminate_c2_session
 from sekira.config import Settings
 from sekira.errors import AppError
 from sekira.events.service import publish_event
+from sekira.graph import sync_objective_node
 from sekira.logs import write_log
 from sekira.models import AgentRun, C2Session, Engagement, Objective, ShellSession
 from sekira.objectives import cancel_run_record, publish_objective_updated
@@ -93,6 +94,7 @@ async def kill_engagement(
             continue
         objective.status = ObjectiveStatus.CANCELLED.value
         objective.updated_at = now
+        await sync_objective_node(db, objective)
         await publish_objective_updated(db, objective, progress=0.0)
         cancelled_objectives += 1
 
