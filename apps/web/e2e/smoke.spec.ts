@@ -33,14 +33,10 @@ test("anonymous visitors are redirected to the login page", async ({ page }) => 
   await expect(page.getByRole("heading", { name: "Sign in to SEKIRA" })).toBeVisible();
 });
 
-test("unknown routes render the not found page after login", async ({ page }) => {
+test("real login creates an authenticated session", async ({ page }) => {
   await login(page, ADMIN_EMAIL, ADMIN_SECRET);
   await page.goto("/unknown-route");
   await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
-});
-
-test("real login creates an authenticated session", async ({ page }) => {
-  await login(page, ADMIN_EMAIL, ADMIN_SECRET);
   const users = await page.request.get("/api/v1/users");
   expect(users.status()).toBe(200);
   const me = await page.request.get("/api/v1/me");
