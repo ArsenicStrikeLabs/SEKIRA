@@ -104,9 +104,13 @@ async def archive_engagement_audit_logs(
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> AuditArchiveOut:
-    """Export a hash-verified engagement audit projection as an artifact."""
+    """Export a hash-verified engagement audit projection as an artifact.
 
-    require_roles(context, Role.ADMIN, Role.AUDITOR)
+    Auditors are read-only (list/verify); creating the archive artifact is an
+    administrative write operation.
+    """
+
+    require_roles(context, Role.ADMIN)
     await _require_engagement(db, engagement_id)
     archive = await export_audit_archive(
         db,

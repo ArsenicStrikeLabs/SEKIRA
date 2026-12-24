@@ -77,6 +77,28 @@ def validate_action_text(value: str, field: str, *, limit: int = 128) -> str:
     return normalized
 
 
+def _parse_actor_uuid(value: str | None) -> uuid.UUID | None:
+    """Extract a user UUID from ``<uuid>`` or ``actor:<uuid>`` actor markers."""
+
+    if value is None:
+        return None
+    candidate = value.removeprefix("actor:")
+    try:
+        return uuid.UUID(candidate)
+    except ValueError:
+        return None
+
+
+def is_self_decision(approval: Approval, actor_id: uuid.UUID) -> bool:
+    """Return True when ``actor_id`` requested (or authorised) this approval."""
+
+    actor_text = str(actor_id)
+    return approval.requested_by == actor_id or approval.requested_by_actor in {
+        actor_text,
+        f"actor:{actor_text}",
+    }
+
+
 def _normalize_arguments(value: dict[str, Any] | None) -> dict[str, Any]:
     arguments = value or {}
     if not isinstance(arguments, dict):
@@ -155,7 +177,7 @@ async def create_approval(
         risk_level=normalized_risk,
         status=ApprovalStatus.PENDING.value,
         fingerprint=fingerprint,
-        requested_by=requested_by,
+        requested_by=requested_by or _parse_actor_uuid(requested_by_actor),
         requested_by_actor=requested_by_actor,
         expires_at=expires_at,
         created_at=now,
@@ -324,6 +346,12 @@ async def decide_approval(
             status_code=409,
             details={"status": approval.status},
         )
+    if is_self_decision(approval, actor_id):
+        raise AppError(
+            "self_approval_forbidden",
+            "the requester cannot decide their own approval",
+            status_code=403,
+        )
     normalized_reason = (
         ensure_no_nul(reason, "reason").strip()[:4_000] if reason is not None else None
     )
@@ -416,6 +444,7 @@ __all__ = [
     "create_approval",
     "decide_approval",
     "expire_stale_approvals",
+    "is_self_decision",
     "list_approvals",
     "load_approval",
     "normalize_target",

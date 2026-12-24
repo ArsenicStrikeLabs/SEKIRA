@@ -19,6 +19,7 @@ from sekira_core.domain import (
     TargetAssetStatus,
 )
 
+from sekira.access import ENGAGEMENT_WRITE_ROLES, EngagementAccess
 from sekira.api.schema_utils import _reject_explicit_nulls
 from sekira.models import (
     Company,
@@ -74,9 +75,24 @@ class EngagementOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     membership_role: str | None = None
+    effective_role: str | None = None
+    can_write: bool = False
 
     @classmethod
-    def from_engagement(cls, engagement: Engagement, *, membership_role: str | None = None) -> Self:
+    def from_engagement(
+        cls,
+        engagement: Engagement,
+        *,
+        access: EngagementAccess | None = None,
+        membership_role: str | None = None,
+    ) -> Self:
+        if access is not None:
+            membership_role = access.membership_role
+            effective_role = access.effective_role
+            can_write = access.can_write
+        else:
+            effective_role = membership_role
+            can_write = membership_role in ENGAGEMENT_WRITE_ROLES
         return cls(
             id=engagement.id,
             name=engagement.name,
@@ -92,6 +108,8 @@ class EngagementOut(BaseModel):
             created_at=engagement.created_at,
             updated_at=engagement.updated_at,
             membership_role=membership_role,
+            effective_role=effective_role,
+            can_write=can_write,
         )
 
 

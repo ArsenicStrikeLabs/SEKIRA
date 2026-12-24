@@ -55,4 +55,4 @@ async def post_engagement_killswitch_reset(
     engagement = await reset_engagement_killswitch(db, engagement_id=engagement_id, context=context)
     await db.commit()
     await db.refresh(engagement)
-    return EngagementOut.from_engagement(engagement, membership_role=access.membership_role)
+    return EngagementOut.from_engagement(engagement, access=access)

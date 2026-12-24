@@ -21,6 +21,7 @@ from sekira.api.deps import get_current_auth, get_db
 from sekira.api.routing_helpers import client_ip
 from sekira.audit import write_audit_log
 from sekira.auth import AuthContext, load_auth_context
+from sekira.engagement_gates import engagement_for_activity, ensure_engagement_ready_for_execution
 from sekira.errors import AppError
 from sekira.killswitch import kill_shell_session
 from sekira.models import AgentRun, CommandLog, Engagement, ShellSession
@@ -240,7 +241,9 @@ async def _pty_authenticate(
             return None
         try:
             shell_session = await load_shell_session(session, websocket.path_params["session_id"])
-            await require_engagement_write(session, shell_session.engagement_id, context)
+            access = await require_engagement_write(session, shell_session.engagement_id, context)
+            engagement = await engagement_for_activity(session, access.engagement.id)
+            await ensure_engagement_ready_for_execution(session, engagement)
         except AppError:
             await websocket.close(code=4403)
             return None

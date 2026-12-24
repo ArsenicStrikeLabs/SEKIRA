@@ -40,7 +40,6 @@ from sekira.models import (
     C2Event,
     C2Session,
     CommandLog,
-    Engagement,
     ShellSession,
     TargetAsset,
 )
@@ -763,11 +762,8 @@ async def execute_shell_command(
             "C2-linked shell operations are restricted to the human operator",
             status_code=403,
         )
-    engagement = await db.get(Engagement, session.engagement_id)
-    if engagement is None:
-        raise AppError("not_found", "engagement not found", status_code=404)
-    if engagement.kill_switched_at is not None:
-        raise AppError("killswitch_active", "engagement kill switch is active", status_code=409)
+    engagement = await engagement_for_activity(db, session.engagement_id)
+    await ensure_engagement_ready_for_execution(db, engagement)
     if session.status == "killed":
         raise AppError("session_killed", "shell session was killed", status_code=409)
     if session.status != "active":
@@ -838,7 +834,14 @@ async def execute_shell_command(
                 rationale="high-impact shell executable requires operator approval",
                 risk_level="high",
                 ttl_seconds=settings.approval_ttl_seconds,
-                requested_by_actor=actor_type,
+                requested_by=(
+                    actor_id if actor_type == "user" and isinstance(actor_id, uuid.UUID) else None
+                ),
+                requested_by_actor=(
+                    f"actor:{actor_id}"
+                    if actor_type == "user" and actor_id is not None
+                    else actor_type
+                ),
             )
             extra_details = {
                 "approval_id": str(approval.id),

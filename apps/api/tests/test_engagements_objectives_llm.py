@@ -547,7 +547,9 @@ async def test_llm_profile_crud_secrets_test_and_validation(
 
     await _logout(api_client)
     await _login(api_client, viewer)
-    assert len((await api_client.get("/api/v1/llm-profiles")).json()) == 1
+    # Global LLM profiles are admin-managed and hidden from non-admin roles.
+    assert (await api_client.get("/api/v1/llm-profiles")).json() == []
+    assert (await api_client.get(f"/api/v1/llm-profiles/{profile_id}")).status_code == 403
     denied = await api_client.post(
         "/api/v1/llm-profiles",
         headers=ORIGIN,

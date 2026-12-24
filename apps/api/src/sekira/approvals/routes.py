@@ -71,7 +71,14 @@ async def post_approval_decision(
     settings: Settings = Depends(get_settings),
 ) -> ApprovalOut:
     approval = await load_approval(db, approval_id)
-    await require_engagement_write(db, approval.engagement_id, context)
+    access = await require_engagement_write(db, approval.engagement_id, context)
+    if not access.can_decide_approval:
+        raise AppError(
+            "forbidden",
+            "only an engagement owner or global admin can decide approvals",
+            status_code=403,
+            details={"required": "engagement owner or admin"},
+        )
     decided = await decide_approval(
         db,
         approval=approval,

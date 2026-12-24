@@ -36,6 +36,12 @@ class EngagementAccess:
     global_roles: frozenset[Role] = frozenset()
 
     @property
+    def effective_role(self) -> str | None:
+        """Role that determines this caller's effective engagement permissions."""
+
+        return "admin" if self.is_admin else self.membership_role
+
+    @property
     def can_write(self) -> bool:
         # Admin bypasses membership; everyone else needs a global write role
         # AND a writable engagement membership role.
@@ -45,6 +51,12 @@ class EngagementAccess:
             self.global_roles.intersection(GLOBAL_WRITE_ROLES)
             and self.membership_role in ENGAGEMENT_WRITE_ROLES
         )
+
+    @property
+    def can_decide_approval(self) -> bool:
+        """Approval decisions are reserved for engagement owners and global admins."""
+
+        return self.is_admin or self.membership_role == "owner"
 
 
 async def get_engagement_access(

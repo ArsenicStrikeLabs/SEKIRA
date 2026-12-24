@@ -311,10 +311,12 @@ async def test_traffic_refs_previews_and_partitions(
 @pytest.mark.asyncio
 async def test_approval_redaction_lock_and_expiry(
     api_client: httpx.AsyncClient,
+    app: Any,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
     admin = await create_account(email="workflow-audit-approval@example.com", roles=["admin"])
+    approver = await create_account(email="workflow-audit-approver@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -337,11 +339,26 @@ async def test_approval_redaction_lock_and_expiry(
     assert "hunter2" not in json.dumps(detail.json())
     assert "[REDACTED]" in detail.json()["target"]
 
-    approved = await api_client.post(
+    # Separation of duties: the requester cannot approve their own action.
+    self_approval = await api_client.post(
         f"/api/v1/approvals/{approval_id}/decide",
         headers=ORIGIN,
         json={"decision": "approved"},
     )
+    assert self_approval.status_code == 403
+    assert self_approval.json()["error"]["code"] == "self_approval_forbidden"
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"origin": "http://testserver"},
+    ) as approver_client:
+        await _login(approver_client, approver)
+        approved = await approver_client.post(
+            f"/api/v1/approvals/{approval_id}/decide",
+            headers=ORIGIN,
+            json={"decision": "approved"},
+        )
     assert approved.status_code == 200, approved.text
 
     # Two stale session reads cannot both consume the same approval.

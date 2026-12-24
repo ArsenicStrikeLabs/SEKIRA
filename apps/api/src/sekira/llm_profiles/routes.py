@@ -48,8 +48,12 @@ async def _load_profile(db: AsyncSession, profile_id: uuid.UUID) -> LlmProfile:
 async def _ensure_profile_visible(
     db: AsyncSession, profile: LlmProfile, context: AuthContext
 ) -> None:
-    if profile.engagement_id is None or Role.ADMIN in context.roles:
+    if Role.ADMIN in context.roles:
         return
+    if profile.engagement_id is None:
+        # Global LLM profiles (model config, credential refs) are admin-only,
+        # matching the visibility policy for global MCP server configs.
+        raise AppError("forbidden", "global LLM profiles require admin access", status_code=403)
     await require_engagement_read(db, profile.engagement_id, context)
 
 
@@ -59,12 +63,13 @@ async def get_llm_profiles(
     context: AuthContext = Depends(get_current_auth),
     db: AsyncSession = Depends(get_db),
 ) -> list[LLMProfileOut]:
+    is_admin = Role.ADMIN in context.roles
     if engagement_id is not None:
         await require_engagement_read(db, engagement_id, context)
-        profiles = await list_profiles(db, engagement_id=engagement_id)
+        profiles = await list_profiles(db, engagement_id=engagement_id, include_global=is_admin)
     else:
         visible = await visible_engagement_ids(db, context)
-        profiles = await list_profiles(db, engagement_ids=visible)
+        profiles = await list_profiles(db, engagement_ids=visible, include_global=is_admin)
     return [LLMProfileOut.from_profile(profile) for profile in profiles]
 
 

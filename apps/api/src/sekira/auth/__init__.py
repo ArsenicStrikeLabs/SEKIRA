@@ -285,3 +285,29 @@ async def revoke_session_for_token(
     if result.scalar_one_or_none() is None:
         return None
     return user_id, session_id
+
+
+async def revoke_sessions_for_user(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    except_session_id: uuid.UUID | None = None,
+) -> int:
+    """Revoke one user's sessions, optionally keeping the current session."""
+
+    statement = delete(DbSession).where(DbSession.user_id == user_id)
+    if except_session_id is not None:
+        statement = statement.where(DbSession.id != except_session_id)
+    result = await db.execute(statement)
+    return int(getattr(result, "rowcount", 0))
+
+
+async def revoke_user_session(
+    db: AsyncSession, *, user_id: uuid.UUID, session_id: uuid.UUID
+) -> bool:
+    """Revoke a single session belonging to ``user_id``."""
+
+    result = await db.execute(
+        delete(DbSession).where(DbSession.id == session_id, DbSession.user_id == user_id)
+    )
+    return int(getattr(result, "rowcount", 0)) > 0

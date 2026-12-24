@@ -309,11 +309,20 @@ async def test_chat_skills_findings_and_events(
 @pytest.mark.asyncio
 async def test_approval_shell_and_mcp_flow(
     api_client: httpx.AsyncClient,
+    app: Any,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
     admin = await create_account(email="workflow-approval-admin@example.com", roles=["admin"])
+    approver = await create_account(email="workflow-approval-approver@example.com", roles=["admin"])
     await _login(api_client, admin)
+    approver_client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"origin": "http://testserver"},
+    )
+    await approver_client.__aenter__()
+    await _login(approver_client, approver)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
 
@@ -349,22 +358,30 @@ async def test_approval_shell_and_mcp_flow(
     assert approvals.status_code == 200
     assert [item["id"] for item in approvals.json()] == [approval_id]
 
-    deny_without_reason = await api_client.post(
+    self_approval = await api_client.post(
+        f"/api/v1/approvals/{approval_id}/decide",
+        headers=ORIGIN,
+        json={"decision": "approved", "reason": "self approval"},
+    )
+    assert self_approval.status_code == 403
+    assert self_approval.json()["error"]["code"] == "self_approval_forbidden"
+
+    deny_without_reason = await approver_client.post(
         f"/api/v1/approvals/{approval_id}/decide",
         headers=ORIGIN,
         json={"decision": "denied"},
     )
     assert deny_without_reason.status_code == 422
 
-    approved = await api_client.post(
+    approved = await approver_client.post(
         f"/api/v1/approvals/{approval_id}/decide",
         headers=ORIGIN,
         json={"decision": "approved", "reason": "authorized cleanup"},
     )
     assert approved.status_code == 200, approved.text
     assert approved.json()["status"] == "approved"
-    assert approved.json()["decided_by"] == str(admin.user.id)
-    decide_again = await api_client.post(
+    assert approved.json()["decided_by"] == str(approver.user.id)
+    decide_again = await approver_client.post(
         f"/api/v1/approvals/{approval_id}/decide",
         headers=ORIGIN,
         json={"decision": "denied", "reason": "late change"},
@@ -394,7 +411,7 @@ async def test_approval_shell_and_mcp_flow(
     )
     assert mismatch_request.status_code == 403
     mismatch_approval = mismatch_request.json()["error"]["details"]["approval_id"]
-    approved_mismatch = await api_client.post(
+    approved_mismatch = await approver_client.post(
         f"/api/v1/approvals/{mismatch_approval}/decide",
         headers=ORIGIN,
         json={"decision": "approved"},
@@ -455,7 +472,7 @@ async def test_approval_shell_and_mcp_flow(
             approval=approval,
             decision="approved",
             reason=None,
-            actor_id=admin.user.id,
+            actor_id=approver.user.id,
         )
         await session.commit()
     async with database.sessionmaker() as session:
@@ -478,6 +495,7 @@ async def test_approval_shell_and_mcp_flow(
         approval_row = await load_approval(session, mcp_approval_id)
         assert approval_row.consumed_at is not None
 
+    await approver_client.aclose()
     event_types = await _event_types(database, engagement_id)
     assert "approval.requested" in event_types
     assert "approval.decided" in event_types

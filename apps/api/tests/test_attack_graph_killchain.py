@@ -582,10 +582,12 @@ async def test_c2_finding_and_shell_graph_integration(
 @pytest.mark.asyncio
 async def test_audit_objective_patch_scope_and_operator_transition(
     api_client: httpx.AsyncClient,
+    app: Any,
     database: Database,
     create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
 ) -> None:
     admin = await create_account(email="audit-admin@example.com", roles=["admin"])
+    approver = await create_account(email="audit-admin-approver@example.com", roles=["admin"])
     await _login(api_client, admin)
     created = await _create_engagement(api_client)
     engagement_id = created["engagement"]["id"]
@@ -626,11 +628,25 @@ async def test_audit_objective_patch_scope_and_operator_transition(
     pending = await api_client.get(f"/api/v1/engagements/{engagement_id}/approvals?status=pending")
     assert any(item["id"] == approval_id for item in pending.json())
 
-    decided = await api_client.post(
+    self_decision = await api_client.post(
         f"/api/v1/approvals/{approval_id}/decide",
         headers=ORIGIN,
-        json={"decision": "approved", "reason": "lab impact approval"},
+        json={"decision": "approved", "reason": "self approval"},
     )
+    assert self_decision.status_code == 403
+    assert self_decision.json()["error"]["code"] == "self_approval_forbidden"
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"origin": "http://testserver"},
+    ) as approver_client:
+        await _login(approver_client, approver)
+        decided = await approver_client.post(
+            f"/api/v1/approvals/{approval_id}/decide",
+            headers=ORIGIN,
+            json={"decision": "approved", "reason": "lab impact approval"},
+        )
     assert decided.status_code == 200, decided.text
     applied = await api_client.patch(
         f"/api/v1/objectives/{objective_id}",

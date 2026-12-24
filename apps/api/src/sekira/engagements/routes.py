@@ -8,11 +8,13 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from sekira_core.killchain import KillChainStage
+from sekira_core.roles import Role
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
 from sekira.access import (
+    EngagementAccess,
     require_engagement_read,
     require_engagement_write,
     require_operator,
@@ -159,8 +161,17 @@ async def get_engagements(
     ).all()
     for membership_engagement_id, membership_role in membership_rows:
         memberships[membership_engagement_id] = membership_role
+    is_admin = Role.ADMIN in context.roles
     return [
-        EngagementOut.from_engagement(engagement, membership_role=memberships.get(engagement.id))
+        EngagementOut.from_engagement(
+            engagement,
+            access=EngagementAccess(
+                engagement=engagement,
+                membership_role=memberships.get(engagement.id),
+                is_admin=is_admin,
+                global_roles=context.roles,
+            ),
+        )
         for engagement in engagements
     ]
 
@@ -196,7 +207,13 @@ async def post_engagement(
         ip=client_ip(request),
     )
     await db.commit()
-    return EngagementOut.from_engagement(engagement, membership_role="owner")
+    access = EngagementAccess(
+        engagement=engagement,
+        membership_role="owner",
+        is_admin=Role.ADMIN in context.roles,
+        global_roles=context.roles,
+    )
+    return EngagementOut.from_engagement(engagement, access=access)
 
 
 @router.get("/{engagement_id}", response_model=EngagementOut)
@@ -206,7 +223,7 @@ async def get_engagement(
     db: AsyncSession = Depends(get_db),
 ) -> EngagementOut:
     access = await require_engagement_read(db, engagement_id, context)
-    return EngagementOut.from_engagement(access.engagement, membership_role=access.membership_role)
+    return EngagementOut.from_engagement(access.engagement, access=access)
 
 
 @router.patch("/{engagement_id}", response_model=EngagementOut)
@@ -246,7 +263,7 @@ async def patch_engagement(
         ip=client_ip(request),
     )
     await db.commit()
-    return EngagementOut.from_engagement(engagement, membership_role=access.membership_role)
+    return EngagementOut.from_engagement(engagement, access=access)
 
 
 @router.delete("/{engagement_id}", status_code=status.HTTP_204_NO_CONTENT)

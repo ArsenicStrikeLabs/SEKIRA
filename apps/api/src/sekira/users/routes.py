@@ -12,15 +12,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sekira.api.deps import get_db, get_settings, require_roles
 from sekira.api.routing_helpers import client_ip
 from sekira.audit import write_audit_log
-from sekira.auth import AuthContext
+from sekira.auth import AuthContext, revoke_sessions_for_user
 from sekira.config import Settings
 from sekira.errors import AppError
-from sekira.users import create_user, get_user, list_users, update_user
+from sekira.users import create_user, get_user, list_users, reset_user_totp, update_user
 from sekira.users.schemas import (
     CreateUserRequest,
     UpdateUserRequest,
     UserCreatedResponse,
     UserOut,
+    UserTotpResetResponse,
 )
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -102,3 +103,57 @@ async def patch_user(
     )
     await db.commit()
     return UserOut.from_user(updated)
+
+
+@router.post("/{user_id}/totp-reset", response_model=UserTotpResetResponse)
+async def post_user_totp_reset(
+    user_id: uuid.UUID,
+    request: Request,
+    context: AdminOnly,
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> UserTotpResetResponse:
+    """Admin recovery: re-enroll a user's TOTP and revoke all their sessions."""
+
+    reset = await reset_user_totp(db, settings, user_id=user_id)
+    revoked = await revoke_sessions_for_user(db, user_id=user_id)
+    await write_audit_log(
+        db,
+        action="users.totp_reset",
+        actor_type="user",
+        actor_id=context.user.id,
+        subject_type="user",
+        subject_id=str(user_id),
+        attrs={"sessions_revoked": revoked},
+        ip=client_ip(request),
+    )
+    await db.commit()
+    return UserTotpResetResponse(
+        totp_secret=reset.totp_secret,
+        otpauth_uri=reset.otpauth_uri,
+    )
+
+
+@router.delete("/{user_id}/sessions", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_user_sessions(
+    user_id: uuid.UUID,
+    request: Request,
+    context: AdminOnly,
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Admin recovery: revoke every session belonging to a user."""
+
+    if await get_user(db, user_id) is None:
+        raise AppError("not_found", "user not found", status_code=404)
+    revoked = await revoke_sessions_for_user(db, user_id=user_id)
+    await write_audit_log(
+        db,
+        action="users.sessions_revoke",
+        actor_type="user",
+        actor_id=context.user.id,
+        subject_type="user",
+        subject_id=str(user_id),
+        attrs={"sessions_revoked": revoked},
+        ip=client_ip(request),
+    )
+    await db.commit()

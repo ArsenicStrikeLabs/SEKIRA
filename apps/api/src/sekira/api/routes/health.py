@@ -10,11 +10,12 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, Depends, Request
 from redis.asyncio import Redis
+from sekira_core.roles import Role
 from sqlalchemy import text
 
 from sekira import __version__
 from sekira.api.deps import get_current_auth, get_settings
-from sekira.auth import AuthContext
+from sekira.auth import AuthContext, require_roles
 from sekira.config import Settings
 from sekira.db import Database
 from sekira.errors import AppError
@@ -115,9 +116,10 @@ async def _cached_readiness(
 @router.get("/ready")
 async def ready(
     request: Request,
-    _context: AuthContext = Depends(get_current_auth),
+    context: AuthContext = Depends(get_current_auth),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
+    require_roles(context, Role.ADMIN, Role.AUDITOR)
     database: Database = request.app.state.db
     checks = await _cached_readiness(request, settings, database)
     if any(status != "ok" for status in checks.values()):

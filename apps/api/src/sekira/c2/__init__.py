@@ -35,7 +35,7 @@ from sekira.errors import AppError
 from sekira.events.service import publish_event
 from sekira.graph import sync_c2_session_node
 from sekira.logs import write_log
-from sekira.models import C2Event, C2Session, Engagement, ShellSession, TargetAsset
+from sekira.models import C2Event, C2Session, ShellSession, TargetAsset
 from sekira.redaction import contains_plaintext_secret, is_sensitive_key, redact_text
 from sekira.sandbox import ExecResult, SandboxError, SandboxRuntime
 from sekira.scope import enforce_target_scope
@@ -433,9 +433,8 @@ async def record_c2_checkin(
 ) -> C2Session:
     """Record an operator/provider-observed check-in for an active C2 session."""
 
-    engagement = await db.get(Engagement, session.engagement_id)
-    if engagement is not None and engagement.kill_switched_at is not None:
-        raise AppError("killswitch_active", "engagement kill switch is active", status_code=409)
+    engagement = await engagement_for_activity(db, session.engagement_id)
+    await ensure_engagement_ready_for_execution(db, engagement)
     if session.status in {"stopped", "killed"}:
         raise AppError("conflict", "C2 session is not active", status_code=409)
     now = datetime.now(UTC)
@@ -472,6 +471,8 @@ async def install_persistence(
 ) -> PersistenceResult:
     """Execute a real persistence/backdoor deployment command in the C2 container."""
 
+    engagement = await engagement_for_activity(db, session.engagement_id)
+    await ensure_engagement_ready_for_execution(db, engagement)
     if session.status not in {"listening", "checked_in", "shell_open"}:
         raise AppError("conflict", "C2 session is not active", status_code=409)
     container_id = (session.session_metadata or {}).get("listener_container_id")
