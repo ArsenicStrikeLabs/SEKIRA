@@ -673,7 +673,9 @@ def test_compact_tool_catalog_and_html_observation_are_token_aware() -> None:
         {"exit_code": 0, "stdout": html_body, "stderr": "", "untrusted": True},
         4_000,
     )
-    assert "pentest-ground.com:4280" in compact
+    assert "pentest-ground" in compact
+    assert "4280" in compact
+    assert "Damn Vulnerable Web Application" in compact
     assert "<html" not in compact
     assert "color:red" not in compact
     assert len(compact) <= 4_000
