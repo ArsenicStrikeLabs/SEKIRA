@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sekira.access import require_engagement_read, require_engagement_write
+from sekira.agent.htn import list_latest_objective_tasks
 from sekira.agent.schemas import AgentRunOut
 from sekira.api.deps import get_current_auth, get_db
 from sekira.api.routing_helpers import client_ip, dispatch_run
@@ -25,6 +26,7 @@ from sekira.objectives import (
 from sekira.objectives.schemas import (
     ExecuteObjectiveRequest,
     ObjectiveOut,
+    ObjectiveTaskOut,
     ObjectiveUpdateRequest,
 )
 
@@ -49,6 +51,18 @@ async def get_objective(
     objective = await _load_objective(db, objective_id)
     await require_engagement_read(db, objective.engagement_id, context)
     return ObjectiveOut.from_objective(objective)
+
+
+@router.get("/{objective_id}/tasks", response_model=list[ObjectiveTaskOut])
+async def get_objective_tasks(
+    objective_id: uuid.UUID,
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> list[ObjectiveTaskOut]:
+    objective = await _load_objective(db, objective_id)
+    await require_engagement_read(db, objective.engagement_id, context)
+    tasks = await list_latest_objective_tasks(db, objective_id)
+    return [ObjectiveTaskOut.from_task(task) for task in tasks]
 
 
 @router.patch("/{objective_id}", response_model=ObjectiveOut)

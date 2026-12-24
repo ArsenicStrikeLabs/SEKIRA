@@ -679,43 +679,38 @@ async def test_audit_objective_patch_scope_and_operator_transition(
     assert transition.json()["from_stage"] == "impact"
     assert transition.json()["to_stage"] == "discovery"
 
-    # Multi-field and hostname scope bypasses are rejected.
-    for payload, expected_status in (
-        (
-            {
-                "kind": "host",
-                "label": "multi",
-                "properties": {
-                    "key": "multi",
-                    "target": "dummy.lab.test",
-                    "host": "denied.lab.test",
-                },
+    # Out-of-scope observations are still stored in the LAG, but tagged so
+    # planning/paths can separate them from in-scope nodes.
+    for payload in (
+        {
+            "kind": "host",
+            "label": "multi",
+            "properties": {
+                "key": "multi",
+                "target": "dummy.lab.test",
+                "host": "denied.lab.test",
             },
-            403,
-        ),
-        (
-            {
-                "kind": "host",
-                "label": "hostname",
-                "properties": {"key": "hostname", "hostname": "denied.lab.test"},
-            },
-            403,
-        ),
-        (
-            {
-                "kind": "host",
-                "label": "missing",
-                "properties": {"key": "missing"},
-            },
-            422,
-        ),
+        },
+        {
+            "kind": "host",
+            "label": "hostname",
+            "properties": {"key": "hostname", "hostname": "denied.lab.test"},
+        },
     ):
         response = await api_client.post(
             f"/api/v1/engagements/{engagement_id}/graph/nodes",
             headers=ORIGIN,
             json=payload,
         )
-        assert response.status_code == expected_status, response.text
+        assert response.status_code == 201, response.text
+        assert response.json()["scope_status"] == "out_of_scope"
+        assert response.json()["scope_reason"] == "deny_rule"
+    missing = await api_client.post(
+        f"/api/v1/engagements/{engagement_id}/graph/nodes",
+        headers=ORIGIN,
+        json={"kind": "host", "label": "missing", "properties": {"key": "missing"}},
+    )
+    assert missing.status_code == 422, missing.text
 
     entry = await api_client.post(
         f"/api/v1/engagements/{engagement_id}/graph/nodes",
@@ -751,7 +746,9 @@ async def test_audit_objective_patch_scope_and_operator_transition(
             "properties": {"host": "denied.lab.test"},
         },
     )
-    assert denied_edge.status_code == 403, denied_edge.text
+    assert denied_edge.status_code == 201, denied_edge.text
+    assert denied_edge.json()["scope_status"] == "out_of_scope"
+    assert denied_edge.json()["scope_reason"] == "deny_rule"
 
     async with database.sessionmaker() as session:
         node_audit = (

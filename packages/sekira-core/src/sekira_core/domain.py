@@ -388,6 +388,58 @@ class GraphSource(StrEnum):
 GRAPH_SOURCE_VALUES: tuple[str, ...] = tuple(item.value for item in GraphSource)
 
 
+class GraphLifecycleStatus(StrEnum):
+    """Living Attack Graph lifecycle for one graph node."""
+
+    UNDISCOVERED = "undiscovered"
+    DISCOVERED = "discovered"
+    TARGETED = "targeted"
+    COMPROMISED = "compromised"
+    LOST_ACCESS = "lost_access"
+
+
+GRAPH_LIFECYCLE_STATUS_VALUES: tuple[str, ...] = tuple(item.value for item in GraphLifecycleStatus)
+
+
+class GraphEdgeStatus(StrEnum):
+    """Verification state for one directed graph edge."""
+
+    HYPOTHESIS = "hypothesis"
+    VERIFIED = "verified"
+    STALE = "stale"
+
+
+GRAPH_EDGE_STATUS_VALUES: tuple[str, ...] = tuple(item.value for item in GraphEdgeStatus)
+
+
+class ObjectiveTaskStatus(StrEnum):
+    """Execution status of one HTN-lite task."""
+
+    PENDING = "pending"
+    READY = "ready"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+OBJECTIVE_TASK_STATUS_VALUES: tuple[str, ...] = tuple(item.value for item in ObjectiveTaskStatus)
+
+
+class AgentDecisionOutcome(StrEnum):
+    """Observed outcome of one AST-lite decision."""
+
+    SUCCESS = "success"
+    ERROR = "error"
+    DENIED = "denied"
+    BLOCKED = "blocked"
+    FINAL = "final"
+    COMPLETED = "completed"
+
+
+AGENT_DECISION_OUTCOME_VALUES: tuple[str, ...] = tuple(item.value for item in AgentDecisionOutcome)
+
+
 class KillchainEventStatus(StrEnum):
     """Lifecycle states recorded for one kill-chain transition/event."""
 

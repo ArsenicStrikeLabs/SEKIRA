@@ -22,9 +22,13 @@ from typing import Any
 
 from sekira_core.domain import (
     GRAPH_EDGE_KIND_VALUES,
+    GRAPH_EDGE_STATUS_VALUES,
+    GRAPH_LIFECYCLE_STATUS_VALUES,
     GRAPH_NODE_KIND_VALUES,
     GRAPH_SOURCE_VALUES,
     GraphEdgeKind,
+    GraphEdgeStatus,
+    GraphLifecycleStatus,
     GraphNodeKind,
     GraphSource,
 )
@@ -40,19 +44,22 @@ from sekira.errors import AppError
 from sekira.events.service import publish_event
 from sekira.models import (
     Artifact,
+    C2Event,
     C2Session,
     Company,
     Finding,
     GraphEdge,
     GraphNode,
     GraphSnapshot,
+    KillchainEvent,
     Objective,
+    ScopeRule,
     ShellSession,
     TargetAsset,
 )
 from sekira.redaction import redact_data, redact_text
 from sekira.scope import (
-    enforce_target_scope,
+    audit_scope_decision,
     evaluate_scope,
     extract_targets_from_arguments,
     load_scope_rules,
@@ -142,10 +149,42 @@ def _validate_source(value: str) -> str:
         ) from exc
 
 
+def _validate_lifecycle_status(value: str) -> str:
+    try:
+        return GraphLifecycleStatus(value).value
+    except ValueError as exc:
+        raise AppError(
+            "validation_error",
+            f"invalid lifecycle_status: {value!r}",
+            status_code=422,
+            details={"allowed": list(GRAPH_LIFECYCLE_STATUS_VALUES)},
+        ) from exc
+
+
+def _validate_edge_status(value: str) -> str:
+    try:
+        return GraphEdgeStatus(value).value
+    except ValueError as exc:
+        raise AppError(
+            "validation_error",
+            f"invalid edge status: {value!r}",
+            status_code=422,
+            details={"allowed": list(GRAPH_EDGE_STATUS_VALUES)},
+        ) from exc
+
+
 def _validate_confidence(value: float) -> float:
     if not math.isfinite(value) or value < 0.0 or value > 1.0:
         raise AppError("validation_error", "confidence must be between 0 and 1", status_code=422)
     return float(value)
+
+
+def _normalize_optional_timestamp(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _clean_text(value: str | None, field: str, *, limit: int) -> str | None:
@@ -392,7 +431,28 @@ def _scope_entries_for_properties(kind: str, properties: dict[str, Any]) -> list
     hostname_entries = [
         entry for entry in entries if not _is_ip_literal_target(str(entry["target"]))
     ]
-    return hostname_entries or entries
+    if hostname_entries:
+        return hostname_entries
+    # If the caller only stored an IP metadata copy plus a natural key such as
+    # ``host:example.com`` / ``target:example.com``, use the key's hostname for
+    # scope evaluation instead of falsely denying the node because of IP text.
+    raw_key = properties.get("key")
+    if isinstance(raw_key, str) and ":" in raw_key:
+        prefix, _, suffix = raw_key.partition(":")
+        suffix = suffix.strip()
+        if suffix and not _is_ip_literal_target(suffix):
+            if kind == GraphNodeKind.HOST.value and prefix in {"host", "hostname"}:
+                derived = extract_targets_from_arguments({"host": suffix})
+                if derived:
+                    return _dedupe_targets(derived)
+            if kind in {
+                GraphNodeKind.TARGET.value,
+                GraphNodeKind.ENTRY_POINT.value,
+            } and prefix in {"target", "entry", "entry_point", "asset"}:
+                derived = extract_targets_from_arguments({"target": suffix})
+                if derived:
+                    return _dedupe_targets(derived)
+    return entries
 
 
 async def _scope_targets_for_node(
@@ -468,6 +528,9 @@ async def upsert_node(
     source: str = GraphSource.MANUAL.value,
     company_id: uuid.UUID | None = None,
     evidence_artifact_id: uuid.UUID | None = None,
+    lifecycle_status: str | None = None,
+    last_verified_at: datetime | None = None,
+    valid_until: datetime | None = None,
     settings: Settings | None = None,
     enforce_scope: bool = False,
     actor_type: str | None = None,
@@ -478,6 +541,11 @@ async def upsert_node(
     normalized_kind = _validate_node_kind(kind)
     normalized_source = _validate_source(source)
     normalized_confidence = _validate_confidence(confidence)
+    normalized_lifecycle = (
+        _validate_lifecycle_status(lifecycle_status) if lifecycle_status is not None else None
+    )
+    normalized_verified = _normalize_optional_timestamp(last_verified_at)
+    normalized_valid_until = _normalize_optional_timestamp(valid_until)
     clean_properties = _clean_properties(properties, "properties")
     normalized_label = _clean_text(label, "label", limit=MAX_LABEL_LENGTH)
     key = _derive_key(normalized_kind, clean_properties, normalized_label)
@@ -494,21 +562,38 @@ async def upsert_node(
         kind=normalized_kind,
         properties=clean_properties,
     )
-    if enforce_scope:
+    # ADR/SoD update: graph is the world-state mirror. Never reject an observed
+    # node for scope; classify it so planners/analytics can separate in-scope
+    # from out-of-scope while preserving full observability.
+    del enforce_scope
+    scope_status = "not_applicable"
+    scope_reason: str | None = None
+    if scope_targets:
+        rules = await load_scope_rules(db, engagement_id)
         for entry in scope_targets:
-            await enforce_target_scope(
-                db,
-                engagement_id=engagement_id,
-                target=str(entry["target"]),
+            decision = evaluate_scope(
+                rules,
+                str(entry["target"]),
                 port=entry.get("port") if isinstance(entry.get("port"), int) else None,
                 protocol=(
                     entry.get("protocol") if isinstance(entry.get("protocol"), str) else None
                 ),
-                tool="graph.upsert_node",
                 settings=settings,
+            )
+            await audit_scope_decision(
+                db,
+                decision=decision,
+                engagement_id=engagement_id,
+                tool="graph.upsert_node",
                 actor_type=actor_type or "system",
                 actor_id=actor_id,
             )
+            if not decision.allowed:
+                scope_status = "out_of_scope"
+                scope_reason = decision.reason
+                break
+        if scope_status != "out_of_scope":
+            scope_status = "in_scope"
     now = datetime.now(UTC)
     node_query = select(GraphNode).where(
         GraphNode.engagement_id == engagement_id,
@@ -527,6 +612,11 @@ async def upsert_node(
             confidence=normalized_confidence,
             source=normalized_source,
             evidence_artifact_id=evidence_artifact_id,
+            lifecycle_status=normalized_lifecycle or GraphLifecycleStatus.DISCOVERED.value,
+            scope_status=scope_status,
+            scope_reason=scope_reason,
+            last_verified_at=normalized_verified,
+            valid_until=normalized_valid_until,
             first_seen=now,
             last_seen=now,
         )
@@ -555,6 +645,14 @@ async def upsert_node(
             node.source = normalized_source
             node.evidence_artifact_id = evidence_artifact_id
             node.last_seen = now
+            node.scope_status = scope_status
+            node.scope_reason = scope_reason
+            if normalized_lifecycle is not None:
+                node.lifecycle_status = normalized_lifecycle
+            if normalized_verified is not None:
+                node.last_verified_at = normalized_verified
+            if normalized_valid_until is not None:
+                node.valid_until = normalized_valid_until
     else:
         node = existing
         node.company_id = company_id
@@ -564,6 +662,14 @@ async def upsert_node(
         node.source = normalized_source
         node.evidence_artifact_id = evidence_artifact_id
         node.last_seen = now
+        node.scope_status = scope_status
+        node.scope_reason = scope_reason
+        if normalized_lifecycle is not None:
+            node.lifecycle_status = normalized_lifecycle
+        if normalized_verified is not None:
+            node.last_verified_at = normalized_verified
+        if normalized_valid_until is not None:
+            node.valid_until = normalized_valid_until
     await db.flush()
     await publish_event(
         db,
@@ -585,7 +691,7 @@ async def upsert_node(
             engagement_id=engagement_id,
             subject_type="graph_node",
             subject_id=str(node.id),
-            attrs={"kind": node.kind, "key": key},
+            attrs={"kind": node.kind, "key": key, "scope_status": node.scope_status},
         )
     return node
 
@@ -601,6 +707,8 @@ async def upsert_edge(
     confidence: float = 1.0,
     source: str = GraphSource.MANUAL.value,
     evidence_artifact_id: uuid.UUID | None = None,
+    status: str | None = None,
+    last_verified_at: datetime | None = None,
     settings: Settings | None = None,
     enforce_scope: bool = False,
     actor_type: str | None = None,
@@ -611,27 +719,44 @@ async def upsert_edge(
     normalized_kind = _validate_edge_kind(kind)
     normalized_source = _validate_source(source)
     normalized_confidence = _validate_confidence(confidence)
+    normalized_status = _validate_edge_status(status) if status is not None else None
+    normalized_verified = _normalize_optional_timestamp(last_verified_at)
     if src_node_id == dst_node_id:
         raise AppError("validation_error", "graph edge endpoints must differ", status_code=422)
     clean_properties = _clean_properties(properties, "properties")
     await load_node(db, src_node_id, engagement_id=engagement_id)
     await load_node(db, dst_node_id, engagement_id=engagement_id)
     await _validate_artifact(db, engagement_id=engagement_id, artifact_id=evidence_artifact_id)
-    if enforce_scope:
-        for entry in _edge_scope_targets(clean_properties):
-            await enforce_target_scope(
-                db,
-                engagement_id=engagement_id,
-                target=str(entry["target"]),
+    del enforce_scope
+    edge_scope_targets = _edge_scope_targets(clean_properties)
+    scope_status = "not_applicable"
+    scope_reason: str | None = None
+    if edge_scope_targets:
+        rules = await load_scope_rules(db, engagement_id)
+        for entry in edge_scope_targets:
+            decision = evaluate_scope(
+                rules,
+                str(entry["target"]),
                 port=entry.get("port") if isinstance(entry.get("port"), int) else None,
                 protocol=(
                     entry.get("protocol") if isinstance(entry.get("protocol"), str) else None
                 ),
-                tool="graph.upsert_edge",
                 settings=settings,
+            )
+            await audit_scope_decision(
+                db,
+                decision=decision,
+                engagement_id=engagement_id,
+                tool="graph.upsert_edge",
                 actor_type=actor_type or "system",
                 actor_id=actor_id,
             )
+            if not decision.allowed:
+                scope_status = "out_of_scope"
+                scope_reason = decision.reason
+                break
+        if scope_status != "out_of_scope":
+            scope_status = "in_scope"
     now = datetime.now(UTC)
     edge_query = select(GraphEdge).where(
         GraphEdge.engagement_id == engagement_id,
@@ -651,6 +776,10 @@ async def upsert_edge(
             confidence=normalized_confidence,
             source=normalized_source,
             evidence_artifact_id=evidence_artifact_id,
+            status=normalized_status or GraphEdgeStatus.VERIFIED.value,
+            scope_status=scope_status,
+            scope_reason=scope_reason,
+            last_verified_at=normalized_verified,
             first_seen=now,
             last_seen=now,
         )
@@ -675,6 +804,12 @@ async def upsert_edge(
             edge.source = normalized_source
             edge.evidence_artifact_id = evidence_artifact_id
             edge.last_seen = now
+            edge.scope_status = scope_status
+            edge.scope_reason = scope_reason
+            if normalized_status is not None:
+                edge.status = normalized_status
+            if normalized_verified is not None:
+                edge.last_verified_at = normalized_verified
     else:
         edge = existing
         edge.properties = clean_properties
@@ -682,6 +817,12 @@ async def upsert_edge(
         edge.source = normalized_source
         edge.evidence_artifact_id = evidence_artifact_id
         edge.last_seen = now
+        edge.scope_status = scope_status
+        edge.scope_reason = scope_reason
+        if normalized_status is not None:
+            edge.status = normalized_status
+        if normalized_verified is not None:
+            edge.last_verified_at = normalized_verified
     await db.flush()
     await publish_event(
         db,
@@ -703,7 +844,11 @@ async def upsert_edge(
             engagement_id=engagement_id,
             subject_type="graph_edge",
             subject_id=str(edge.id),
-            attrs={"kind": edge.kind},
+            attrs={
+                "kind": edge.kind,
+                "scope_status": edge.scope_status,
+                "scope_reason": edge.scope_reason,
+            },
         )
     return edge
 
@@ -718,6 +863,9 @@ async def list_graph(
     stage: str | None = None,
     technique: str | None = None,
     company_id: uuid.UUID | None = None,
+    lifecycle_status: str | None = None,
+    edge_status: str | None = None,
+    scope_status: str | None = None,
 ) -> tuple[list[GraphNode], list[GraphEdge], int, bool]:
     """Return nodes, edges, total filtered nodes, and the truncation flag."""
 
@@ -726,6 +874,18 @@ async def list_graph(
         query = query.where(GraphNode.kind == _validate_node_kind(kind))
     if source is not None:
         query = query.where(GraphNode.source == _validate_source(source))
+    if lifecycle_status is not None:
+        query = query.where(
+            GraphNode.lifecycle_status == _validate_lifecycle_status(lifecycle_status)
+        )
+    if scope_status is not None:
+        if scope_status not in {"in_scope", "out_of_scope", "not_applicable"}:
+            raise AppError(
+                "validation_error",
+                f"invalid scope_status: {scope_status!r}",
+                status_code=422,
+            )
+        query = query.where(GraphNode.scope_status == scope_status)
     if min_confidence is not None:
         query = query.where(GraphNode.confidence >= _validate_confidence(min_confidence))
     if stage is not None:
@@ -760,17 +920,16 @@ async def list_graph(
     node_ids = {node.id for node in nodes}
     if not node_ids:
         return [], [], total_nodes, truncated
+    edge_query = select(GraphEdge).where(
+        GraphEdge.engagement_id == engagement_id,
+        GraphEdge.src_node_id.in_(node_ids),
+        GraphEdge.dst_node_id.in_(node_ids),
+    )
+    if edge_status is not None:
+        edge_query = edge_query.where(GraphEdge.status == _validate_edge_status(edge_status))
     edges = list(
         (
-            await db.execute(
-                select(GraphEdge)
-                .where(
-                    GraphEdge.engagement_id == engagement_id,
-                    GraphEdge.src_node_id.in_(node_ids),
-                    GraphEdge.dst_node_id.in_(node_ids),
-                )
-                .order_by(GraphEdge.first_seen.asc(), GraphEdge.id.asc())
-            )
+            await db.execute(edge_query.order_by(GraphEdge.first_seen.asc(), GraphEdge.id.asc()))
         ).scalars()
     )
     return nodes, edges, total_nodes, truncated
@@ -779,6 +938,7 @@ async def list_graph(
 def _serialize_node(node: GraphNode) -> dict[str, Any]:
     return {
         "id": str(node.id),
+        "engagement_id": str(node.engagement_id),
         "kind": node.kind,
         "label": node.label,
         "properties": node.properties or {},
@@ -790,12 +950,18 @@ def _serialize_node(node: GraphNode) -> dict[str, Any]:
         ),
         "first_seen": node.first_seen.isoformat(),
         "last_seen": node.last_seen.isoformat(),
+        "lifecycle_status": node.lifecycle_status,
+        "scope_status": node.scope_status,
+        "scope_reason": node.scope_reason,
+        "last_verified_at": node.last_verified_at.isoformat() if node.last_verified_at else None,
+        "valid_until": node.valid_until.isoformat() if node.valid_until else None,
     }
 
 
 def _serialize_edge(edge: GraphEdge) -> dict[str, Any]:
     return {
         "id": str(edge.id),
+        "engagement_id": str(edge.engagement_id),
         "src_node_id": str(edge.src_node_id),
         "dst_node_id": str(edge.dst_node_id),
         "kind": edge.kind,
@@ -807,6 +973,10 @@ def _serialize_edge(edge: GraphEdge) -> dict[str, Any]:
         ),
         "first_seen": edge.first_seen.isoformat(),
         "last_seen": edge.last_seen.isoformat(),
+        "status": edge.status,
+        "scope_status": edge.scope_status,
+        "scope_reason": edge.scope_reason,
+        "last_verified_at": edge.last_verified_at.isoformat() if edge.last_verified_at else None,
     }
 
 
@@ -926,6 +1096,11 @@ _NODE_DIFF_FIELDS = (
     "evidence_artifact_id",
     "first_seen",
     "last_seen",
+    "lifecycle_status",
+    "scope_status",
+    "scope_reason",
+    "last_verified_at",
+    "valid_until",
 )
 _EDGE_DIFF_FIELDS = (
     "src_node_id",
@@ -937,6 +1112,10 @@ _EDGE_DIFF_FIELDS = (
     "evidence_artifact_id",
     "first_seen",
     "last_seen",
+    "status",
+    "scope_status",
+    "scope_reason",
+    "last_verified_at",
 )
 
 
@@ -1097,6 +1276,13 @@ async def find_paths(
     for node in nodes:
         if company_id is not None and node.company_id != company_id:
             continue
+        if node.lifecycle_status in {
+            GraphLifecycleStatus.UNDISCOVERED.value,
+            GraphLifecycleStatus.LOST_ACCESS.value,
+        }:
+            continue
+        if node.scope_status == "out_of_scope":
+            continue
         properties = node.properties or {}
         if node.kind in _SCOPE_NODE_KINDS:
             entries = _scope_entries_for_properties(node.kind, properties)
@@ -1143,7 +1329,9 @@ async def find_paths(
     edges = [
         edge
         for edge in edges
-        if edge.src_node_id in allowed_ids and edge.dst_node_id in allowed_ids
+        if edge.src_node_id in allowed_ids
+        and edge.dst_node_id in allowed_ids
+        and edge.status != GraphEdgeStatus.STALE.value
     ]
     edge_by_id = {edge.id: edge for edge in edges}
     adjacency: dict[uuid.UUID, list[GraphEdge]] = {}
@@ -1229,7 +1417,9 @@ async def find_paths(
             if (node.properties or {}).get("attack_technique")
         ]
         hypothesis = any(
-            (edge.properties or {}).get("status") == "hypothesis" for edge in typed_edges
+            edge.status == GraphEdgeStatus.HYPOTHESIS.value
+            or (edge.properties or {}).get("status") == "hypothesis"
+            for edge in typed_edges
         )
         paths.append(
             {
@@ -1256,6 +1446,336 @@ async def find_paths(
     return paths[: min(limit, MAX_PATHS)]
 
 
+async def build_lag_context(db: AsyncSession, engagement_id: uuid.UUID) -> dict[str, Any]:
+    """Return a bounded Living Attack Graph summary for planning/scoring."""
+
+    node_rows = (
+        await db.execute(select(GraphNode).where(GraphNode.engagement_id == engagement_id))
+    ).scalars()
+    nodes = list(node_rows)
+    kind_counts: dict[str, int] = {}
+    lifecycle_counts: dict[str, int] = {}
+    scope_counts: dict[str, int] = {}
+    for node in nodes:
+        scope_counts[node.scope_status] = scope_counts.get(node.scope_status, 0) + 1
+        if node.scope_status == "out_of_scope":
+            continue
+        kind_counts[node.kind] = kind_counts.get(node.kind, 0) + 1
+        lifecycle_counts[node.lifecycle_status] = lifecycle_counts.get(node.lifecycle_status, 0) + 1
+    finding_counts = {
+        str(status): int(count)
+        for status, count in (
+            await db.execute(
+                select(Finding.status, func.count(Finding.id))
+                .where(Finding.engagement_id == engagement_id)
+                .group_by(Finding.status)
+            )
+        ).all()
+    }
+    active_c2 = int(
+        (
+            await db.execute(
+                select(func.count(C2Session.id)).where(
+                    C2Session.engagement_id == engagement_id,
+                    C2Session.status.in_(["listening", "checked_in", "shell_open"]),
+                )
+            )
+        ).scalar_one()
+    )
+    persistence_events = int(
+        (
+            await db.execute(
+                select(func.count(C2Event.id))
+                .join(C2Session, C2Session.id == C2Event.c2_session_id)
+                .where(
+                    C2Session.engagement_id == engagement_id,
+                    C2Event.kind == "persistence_installed",
+                )
+            )
+        ).scalar_one()
+    )
+    reached_stages = {
+        str(value)
+        for value in (
+            await db.execute(
+                select(KillchainEvent.to_stage)
+                .where(
+                    KillchainEvent.engagement_id == engagement_id,
+                    KillchainEvent.status == "succeeded",
+                )
+                .distinct()
+            )
+        ).scalars()
+    }
+    frontier_nodes = [
+        node
+        for node in nodes
+        if node.lifecycle_status
+        in {
+            GraphLifecycleStatus.DISCOVERED.value,
+            GraphLifecycleStatus.TARGETED.value,
+        }
+        and node.kind
+        in {
+            GraphNodeKind.TARGET.value,
+            GraphNodeKind.HOST.value,
+            GraphNodeKind.SERVICE.value,
+            GraphNodeKind.VULNERABILITY.value,
+            GraphNodeKind.ENTRY_POINT.value,
+        }
+    ]
+    frontier_nodes.sort(
+        key=lambda item: (
+            item.scope_status == "out_of_scope",
+            -item.confidence,
+            -item.last_seen.timestamp(),
+        )
+    )
+    frontier = [
+        {
+            "id": str(node.id),
+            "kind": node.kind,
+            "label": node.label,
+            "lifecycle_status": node.lifecycle_status,
+            "scope_status": node.scope_status,
+            "scope_reason": node.scope_reason,
+            "confidence": node.confidence,
+            "properties": {
+                key: value
+                for key, value in (node.properties or {}).items()
+                if key
+                in {
+                    "key",
+                    "value",
+                    "host",
+                    "hostname",
+                    "ip",
+                    "port",
+                    "finding_id",
+                    "objective_id",
+                    "killchain_stage",
+                    "attack_tactic",
+                    "attack_technique",
+                }
+            },
+        }
+        for node in frontier_nodes[:20]
+    ]
+    access_nodes = [
+        node
+        for node in nodes
+        if node.scope_status != "out_of_scope"
+        and node.kind == GraphNodeKind.ACCESS_SESSION.value
+        and node.lifecycle_status
+        in {GraphLifecycleStatus.TARGETED.value, GraphLifecycleStatus.COMPROMISED.value}
+    ]
+    effects = {
+        "target_discovered": bool(
+            kind_counts.get(GraphNodeKind.TARGET.value, 0)
+            + kind_counts.get(GraphNodeKind.ENTRY_POINT.value, 0)
+        )
+        or bool(kind_counts.get(GraphNodeKind.HOST.value, 0)),
+        "service_discovered": bool(kind_counts.get(GraphNodeKind.SERVICE.value, 0)),
+        "vulnerability_discovered": bool(kind_counts.get(GraphNodeKind.VULNERABILITY.value, 0))
+        or bool(finding_counts),
+        "finding_recorded": bool(finding_counts),
+        "finding_confirmed": bool(finding_counts.get("confirmed", 0)),
+        "access_obtained": bool(access_nodes) or active_c2 > 0,
+        "credential_obtained": bool(kind_counts.get(GraphNodeKind.CREDENTIAL.value, 0)),
+        "c2_established": active_c2 > 0,
+        "persistence_installed": persistence_events > 0,
+        "compromised": lifecycle_counts.get(GraphLifecycleStatus.COMPROMISED.value, 0) > 0,
+        **{f"stage_{stage}_reached": True for stage in reached_stages},
+    }
+    scope_rules = list(
+        (
+            await db.execute(
+                select(ScopeRule)
+                .where(ScopeRule.engagement_id == engagement_id)
+                .order_by(ScopeRule.action, ScopeRule.target_pattern)
+            )
+        ).scalars()
+    )
+    return {
+        "reached_stages": sorted(reached_stages),
+        "scope_rules": [
+            {
+                "action": rule.action,
+                "target_pattern": rule.target_pattern,
+                "ports": list(rule.ports or []),
+                "protocols": list(rule.protocols or []),
+            }
+            for rule in scope_rules
+        ],
+        "counts": {
+            "nodes": len(nodes),
+            "edges": int(
+                (
+                    await db.execute(
+                        select(func.count(GraphEdge.id)).where(
+                            GraphEdge.engagement_id == engagement_id
+                        )
+                    )
+                ).scalar_one()
+            ),
+            "by_kind": kind_counts,
+            "by_lifecycle": lifecycle_counts,
+            "by_scope": scope_counts,
+            "findings": finding_counts,
+            "active_c2_sessions": active_c2,
+        },
+        "frontier": frontier,
+        "effects": effects,
+    }
+
+
+async def graph_frontier(
+    db: AsyncSession,
+    *,
+    engagement_id: uuid.UUID,
+    objective_id: uuid.UUID | None = None,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """Return bounded frontier nodes and their incident edges."""
+
+    del objective_id
+    limit = max(1, min(limit, 200))
+    nodes = list(
+        (
+            await db.execute(
+                select(GraphNode)
+                .where(
+                    GraphNode.engagement_id == engagement_id,
+                    GraphNode.lifecycle_status.in_(
+                        [
+                            GraphLifecycleStatus.DISCOVERED.value,
+                            GraphLifecycleStatus.TARGETED.value,
+                        ]
+                    ),
+                )
+                .order_by(GraphNode.confidence.desc(), GraphNode.last_seen.desc())
+                .limit(limit)
+            )
+        ).scalars()
+    )
+    node_ids = [node.id for node in nodes]
+    edges: list[GraphEdge] = []
+    if node_ids:
+        edges = list(
+            (
+                await db.execute(
+                    select(GraphEdge)
+                    .where(
+                        GraphEdge.engagement_id == engagement_id,
+                        GraphEdge.status != GraphEdgeStatus.STALE.value,
+                        (GraphEdge.src_node_id.in_(node_ids))
+                        | (GraphEdge.dst_node_id.in_(node_ids)),
+                    )
+                    .limit(limit * 4)
+                )
+            ).scalars()
+        )
+    return {
+        "nodes": [_serialize_node(node) for node in nodes],
+        "edges": [_serialize_edge(edge) for edge in edges],
+    }
+
+
+async def graph_neighbors(
+    db: AsyncSession,
+    *,
+    engagement_id: uuid.UUID,
+    node_id: uuid.UUID,
+    depth: int = 1,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """Return a bounded BFS neighborhood around one graph node."""
+
+    if depth < 1 or depth > 3:
+        raise AppError("validation_error", "depth must be between 1 and 3", status_code=422)
+    await load_node(db, node_id, engagement_id=engagement_id)
+    limit = max(1, min(limit, 200))
+    visited = {node_id}
+    frontier = {node_id}
+    for _ in range(depth):
+        if not frontier or len(visited) >= limit:
+            break
+        edges = list(
+            (
+                await db.execute(
+                    select(GraphEdge).where(
+                        GraphEdge.engagement_id == engagement_id,
+                        GraphEdge.status != GraphEdgeStatus.STALE.value,
+                        (GraphEdge.src_node_id.in_(frontier))
+                        | (GraphEdge.dst_node_id.in_(frontier)),
+                    )
+                )
+            ).scalars()
+        )
+        next_frontier: set[uuid.UUID] = set()
+        for edge in edges:
+            for endpoint in (edge.src_node_id, edge.dst_node_id):
+                if endpoint not in visited and len(visited) < limit:
+                    visited.add(endpoint)
+                    next_frontier.add(endpoint)
+        frontier = next_frontier
+    nodes = list(
+        (
+            await db.execute(
+                select(GraphNode).where(
+                    GraphNode.engagement_id == engagement_id,
+                    GraphNode.id.in_(visited),
+                )
+            )
+        ).scalars()
+    )
+    edges = list(
+        (
+            await db.execute(
+                select(GraphEdge).where(
+                    GraphEdge.engagement_id == engagement_id,
+                    GraphEdge.status != GraphEdgeStatus.STALE.value,
+                    GraphEdge.src_node_id.in_(visited),
+                    GraphEdge.dst_node_id.in_(visited),
+                )
+            )
+        ).scalars()
+    )
+    return {
+        "nodes": [_serialize_node(node) for node in nodes],
+        "edges": [_serialize_edge(edge) for edge in edges],
+    }
+
+
+async def graph_subgraph(
+    db: AsyncSession,
+    *,
+    engagement_id: uuid.UUID,
+    node_ids: list[uuid.UUID],
+    depth: int = 1,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """Return a bounded union of neighborhoods for the requested nodes."""
+
+    if not node_ids:
+        return {"nodes": [], "edges": []}
+    merged_nodes: dict[str, Any] = {}
+    merged_edges: dict[str, Any] = {}
+    for node_id in node_ids[:20]:
+        result = await graph_neighbors(
+            db,
+            engagement_id=engagement_id,
+            node_id=node_id,
+            depth=depth,
+            limit=limit,
+        )
+        for node in result["nodes"]:
+            merged_nodes[node["id"]] = node
+        for edge in result["edges"]:
+            merged_edges[edge["id"]] = edge
+    return {"nodes": list(merged_nodes.values()), "edges": list(merged_edges.values())}
+
+
 async def sync_objective_node(
     db: AsyncSession, objective: Objective, *, source: str = GraphSource.MANUAL.value
 ) -> GraphNode:
@@ -1280,14 +1800,24 @@ async def sync_objective_node(
         confidence=1.0,
         source=source,
         company_id=objective.company_id,
+        lifecycle_status=GraphLifecycleStatus.TARGETED.value,
     )
 
 
 async def sync_target_asset_node(
-    db: AsyncSession, asset: TargetAsset, *, source: str = GraphSource.MANUAL.value
+    db: AsyncSession,
+    asset: TargetAsset,
+    *,
+    source: str = GraphSource.MANUAL.value,
+    lifecycle_status: str | None = None,
 ) -> GraphNode:
     """Create/refresh a target graph node for an engagement asset."""
 
+    resolved_lifecycle = lifecycle_status or (
+        GraphLifecycleStatus.UNDISCOVERED.value
+        if asset.status == "new"
+        else GraphLifecycleStatus.DISCOVERED.value
+    )
     return await upsert_node(
         db,
         engagement_id=asset.engagement_id,
@@ -1303,6 +1833,8 @@ async def sync_target_asset_node(
         confidence=1.0,
         source=source,
         company_id=asset.company_id,
+        lifecycle_status=resolved_lifecycle,
+        last_verified_at=asset.tested_at or asset.discovered_at,
     )
 
 
@@ -1314,7 +1846,19 @@ async def sync_c2_session_node(
     asset = await db.get(TargetAsset, session.target_asset_id)
     if asset is None:
         raise AppError("not_found", "C2 target asset not found", status_code=404)
-    target_node = await sync_target_asset_node(db, asset, source=source)
+    if session.status in {"checked_in", "shell_open"}:
+        session_lifecycle = GraphLifecycleStatus.COMPROMISED.value
+        target_lifecycle = GraphLifecycleStatus.COMPROMISED.value
+    elif session.status == "listening":
+        session_lifecycle = GraphLifecycleStatus.TARGETED.value
+        target_lifecycle = GraphLifecycleStatus.TARGETED.value
+    else:
+        session_lifecycle = GraphLifecycleStatus.LOST_ACCESS.value
+        target_lifecycle = GraphLifecycleStatus.LOST_ACCESS.value
+    target_node = await sync_target_asset_node(
+        db, asset, source=source, lifecycle_status=target_lifecycle
+    )
+    now = datetime.now(UTC)
     session_node = await upsert_node(
         db,
         engagement_id=session.engagement_id,
@@ -1331,6 +1875,8 @@ async def sync_c2_session_node(
         confidence=1.0,
         source=source,
         company_id=asset.company_id,
+        lifecycle_status=session_lifecycle,
+        last_verified_at=session.last_checkin_at or now,
     )
     await upsert_edge(
         db,
@@ -1341,6 +1887,8 @@ async def sync_c2_session_node(
         properties={"c2_session_id": str(session.id)},
         confidence=1.0,
         source=source,
+        status=GraphEdgeStatus.VERIFIED.value,
+        last_verified_at=session.last_checkin_at or now,
     )
     return session_node
 
@@ -1350,6 +1898,11 @@ async def sync_shell_session_node(
 ) -> GraphNode:
     """Create/refresh a shell access-session node and C2 spawn edge."""
 
+    if session.status in {"starting", "active"}:
+        shell_lifecycle = GraphLifecycleStatus.TARGETED.value
+    else:
+        shell_lifecycle = GraphLifecycleStatus.LOST_ACCESS.value
+    now = datetime.now(UTC)
     shell_node = await upsert_node(
         db,
         engagement_id=session.engagement_id,
@@ -1365,6 +1918,8 @@ async def sync_shell_session_node(
         },
         confidence=1.0,
         source=source,
+        lifecycle_status=shell_lifecycle,
+        last_verified_at=now,
     )
     if session.c2_session_id is not None:
         c2_session = await db.get(C2Session, session.c2_session_id)
@@ -1379,6 +1934,8 @@ async def sync_shell_session_node(
                 properties={"shell_session_id": str(session.id)},
                 confidence=1.0,
                 source=source,
+                status=GraphEdgeStatus.VERIFIED.value,
+                last_verified_at=now,
             )
     return shell_node
 
@@ -1400,16 +1957,32 @@ async def sync_finding_node(
         properties["attack_tactic"] = finding.attack_tactic
     if finding.attack_technique is not None:
         properties["attack_technique"] = finding.attack_technique
+    confirmed = finding.status == "confirmed"
     node = await upsert_node(
         db,
         engagement_id=finding.engagement_id,
         kind=GraphNodeKind.VULNERABILITY.value,
         label=finding.title,
         properties=properties,
-        confidence=1.0 if finding.status == "confirmed" else 0.6,
+        confidence=1.0 if confirmed else 0.6,
         source=source,
         company_id=finding.company_id,
+        lifecycle_status=(
+            GraphLifecycleStatus.TARGETED.value
+            if confirmed
+            else GraphLifecycleStatus.DISCOVERED.value
+        ),
+        last_verified_at=finding.verified_at if confirmed else None,
     )
+    if confirmed and finding.target_asset_id is not None:
+        asset = await db.get(TargetAsset, finding.target_asset_id)
+        if asset is not None and asset.engagement_id == finding.engagement_id:
+            await sync_target_asset_node(
+                db,
+                asset,
+                source=source,
+                lifecycle_status=GraphLifecycleStatus.TARGETED.value,
+            )
     target_objective_node_id: uuid.UUID | None = None
     if finding.objective_id is not None:
         objective = await db.get(Objective, finding.objective_id)
@@ -1425,6 +1998,12 @@ async def sync_finding_node(
                 properties={"finding_id": str(finding.id)},
                 confidence=node.confidence,
                 source=source,
+                status=(
+                    GraphEdgeStatus.VERIFIED.value
+                    if confirmed
+                    else GraphEdgeStatus.HYPOTHESIS.value
+                ),
+                last_verified_at=finding.verified_at if confirmed else None,
             )
     stale_edge_query = delete(GraphEdge).where(
         GraphEdge.src_node_id == node.id,
@@ -1532,12 +2111,16 @@ __all__ = [
     "MAX_PATH_DEPTH",
     "MAX_SNAPSHOT_EDGES",
     "MAX_SNAPSHOT_NODES",
+    "build_lag_context",
     "create_snapshot",
     "delete_finding_node",
     "delete_natural_node",
     "delete_objective_node",
     "diff_snapshot",
     "find_paths",
+    "graph_frontier",
+    "graph_neighbors",
+    "graph_subgraph",
     "list_graph",
     "list_snapshots",
     "load_node",

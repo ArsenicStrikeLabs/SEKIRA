@@ -78,6 +78,14 @@ class RuntimeConfigMixin(BaseModel):
     agent_default_max_tool_calls: int = 10
     agent_default_max_duration_seconds: int = 300
     agent_max_observation_chars: int = 4_000
+    agent_observation_history_limit: int = 8
+    agent_invalid_response_retries: int = 1
+    # ADR-0008 pragmatic planning/decision knobs.
+    agent_htn_enabled: bool = True
+    agent_htn_max_replans: int = 1
+    agent_ast_enabled: bool = True
+    # 1 keeps the legacy 20k-token budget safe; enable 2-5 with larger budgets.
+    agent_ast_bon_candidates: int = 1
 
     # Execution plane sandbox and network isolation.
     sandbox_backend: Literal["podman", "docker", "simulated"] = "podman"
@@ -141,6 +149,7 @@ class RuntimeConfigMixin(BaseModel):
         "agent_default_max_tool_calls",
         "agent_default_max_duration_seconds",
         "agent_max_observation_chars",
+        "agent_observation_history_limit",
         "sandbox_workspace_size_mb",
         "sandbox_timeout_seconds",
         "sandbox_max_output_bytes",
@@ -166,6 +175,27 @@ class RuntimeConfigMixin(BaseModel):
 
         if value <= 0:
             raise ValueError("value must be positive")
+        return value
+
+    @field_validator("agent_ast_bon_candidates")
+    @classmethod
+    def _validate_bon_candidates(cls, value: int) -> int:
+        if value < 1 or value > 5:
+            raise ValueError("agent_ast_bon_candidates must be between 1 and 5")
+        return value
+
+    @field_validator("agent_htn_max_replans")
+    @classmethod
+    def _validate_htn_replans(cls, value: int) -> int:
+        if value < 0 or value > 10:
+            raise ValueError("agent_htn_max_replans must be between 0 and 10")
+        return value
+
+    @field_validator("agent_invalid_response_retries")
+    @classmethod
+    def _validate_ast_retries(cls, value: int) -> int:
+        if value < 0 or value > 3:
+            raise ValueError("agent_invalid_response_retries must be between 0 and 3")
         return value
 
     def validate_shared_production(self) -> None:

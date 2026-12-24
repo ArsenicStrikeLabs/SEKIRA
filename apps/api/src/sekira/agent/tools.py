@@ -16,7 +16,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -35,6 +35,7 @@ from sekira.artifacts import (
 )
 from sekira.c2 import (
     create_c2_session,
+    execute_c2_command,
     install_persistence,
     load_c2_session,
     normalize_c2_command,
@@ -47,7 +48,13 @@ from sekira.engagement_gates import (
 )
 from sekira.errors import AppError
 from sekira.findings import create_finding, load_finding, update_finding
-from sekira.graph import find_paths, upsert_edge, upsert_node
+from sekira.graph import (
+    find_paths,
+    graph_frontier,
+    graph_neighbors,
+    upsert_edge,
+    upsert_node,
+)
 from sekira.killchain import transition_objective
 from sekira.mcp_servers import call_mcp_tool, list_mcp_tools
 from sekira.models import (
@@ -157,6 +164,21 @@ class PersistencePlantArgs(BaseModel):
     method: str = Field(min_length=1, max_length=64)
     command: str | list[str] = Field(
         description="Real persistence/backdoor deployment command executed in the C2 container."
+    )
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    approval_id: uuid.UUID | None = None
+
+
+class C2ExecArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    c2_session_id: uuid.UUID
+    command: str | list[str] = Field(
+        description=(
+            "Approved post-exploitation command executed inside the active C2 session "
+            "container (for example an external C2 client action, collection, or "
+            "controlled impact validation)."
+        )
     )
     metadata: dict[str, Any] = Field(default_factory=dict)
     approval_id: uuid.UUID | None = None
@@ -301,10 +323,14 @@ class GraphUpsertNodeArgs(BaseModel):
 
     kind: str = Field(min_length=1, max_length=32)
     label: str | None = Field(default=None, max_length=200)
+    key: str | None = Field(default=None, max_length=256)
     properties: dict[str, Any] = Field(default_factory=dict)
     confidence: float = Field(default=1.0, ge=0, le=1)
     company_id: uuid.UUID | None = None
     evidence_artifact_id: uuid.UUID | None = None
+    lifecycle_status: str | None = Field(default=None, max_length=24)
+    last_verified_at: datetime | None = None
+    valid_until: datetime | None = None
 
 
 class GraphUpsertEdgeArgs(BaseModel):
@@ -316,6 +342,8 @@ class GraphUpsertEdgeArgs(BaseModel):
     properties: dict[str, Any] = Field(default_factory=dict)
     confidence: float = Field(default=1.0, ge=0, le=1)
     evidence_artifact_id: uuid.UUID | None = None
+    status: str | None = Field(default=None, max_length=16)
+    last_verified_at: datetime | None = None
 
 
 class GraphFindPathsArgs(BaseModel):
@@ -326,6 +354,21 @@ class GraphFindPathsArgs(BaseModel):
     company_id: uuid.UUID | None = None
     max_depth: int = Field(default=10, ge=1, le=10)
     limit: int = Field(default=20, ge=1, le=100)
+
+
+class GraphFrontierArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    objective_id: uuid.UUID | None = None
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class GraphNeighborsArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    node_id: uuid.UUID
+    depth: int = Field(default=1, ge=1, le=3)
+    limit: int = Field(default=50, ge=1, le=200)
 
 
 @dataclass(frozen=True, slots=True)
@@ -507,7 +550,26 @@ async def _shell_exec(
         raise AppError("service_unavailable", "sandbox runtime is not available", status_code=503)
     ephemeral = args.session_id is None
     if args.session_id is not None:
-        session = await load_shell_session(db, args.session_id, engagement_id=context.engagement_id)
+        try:
+            session = await load_shell_session(
+                db, args.session_id, engagement_id=context.engagement_id
+            )
+        except AppError as exc:
+            if exc.code != "not_found":
+                raise
+            # A stale/hallucinated session id should not waste an agent turn;
+            # run this one command in a fresh ephemeral sandbox session.
+            ephemeral = True
+            session = await create_shell_session(
+                db,
+                engagement_id=context.engagement_id,
+                runtime=context.sandbox_runtime,
+                settings=context.settings,
+                actor_type="agent",
+                actor_id=str(context.run_id),
+                mode="agent",
+                run_id=context.run_id,
+            )
     else:
         session = await create_shell_session(
             db,
@@ -675,7 +737,8 @@ async def _c2_deploy(db: AsyncSession, context: ToolContext, args: C2DeployArgs)
         "provider": args.provider,
         "action": args.action,
         "command": redact_text(" ".join(argv)),
-        "operator_manual_only": True,
+        "operator_manual_only": False,
+        "agent_followup_allowed": True,
         "untrusted": False,
     }
 
@@ -759,7 +822,86 @@ async def _persistence_plant(
         "stderr": result.stderr,
         "duration_ms": result.duration_ms,
         "approval_id": str(approval.id),
-        "operator_manual_only": True,
+        "operator_manual_only": False,
+        "agent_followup_allowed": True,
+        "untrusted": True,
+    }
+
+
+async def _c2_exec(db: AsyncSession, context: ToolContext, args: C2ExecArgs) -> dict[str, Any]:
+    """Execute an approval-gated post-exploitation command in an active C2 session."""
+
+    if context.settings is None or context.sandbox_runtime is None:
+        raise AppError("service_unavailable", "sandbox runtime is not available", status_code=503)
+    session = await load_c2_session(db, args.c2_session_id, engagement_id=context.engagement_id)
+    if session.status not in {"listening", "checked_in", "shell_open"}:
+        raise AppError("conflict", "C2 session is not active", status_code=409)
+    asset = await db.get(TargetAsset, session.target_asset_id)
+    if asset is None:
+        raise AppError("not_found", "target asset not found", status_code=404)
+    argv = normalize_c2_command(args.command)
+    metadata = validate_c2_metadata(args.metadata)
+    subject_type = "c2_session"
+    subject_id = str(session.id)
+    action_name = "c2.exec"
+    scope_arguments = {
+        "command": list(argv),
+        "metadata": metadata,
+    }
+    if args.approval_id is None:
+        approval = await create_approval(
+            db,
+            engagement_id=context.engagement_id,
+            subject_type=subject_type,
+            subject_id=subject_id,
+            action=action_name,
+            target=asset.value,
+            arguments=scope_arguments,
+            rationale=("post-exploitation/C2 command execution requires explicit human approval"),
+            impact=(
+                "concrete execution inside the active C2 session for collection, "
+                "persistence follow-up, or controlled impact validation"
+            ),
+            risk_level=RiskLevel.CRITICAL.value,
+            ttl_seconds=context.settings.approval_ttl_seconds,
+            requested_by_actor=f"run:{context.run_id}",
+        )
+        raise AppError(
+            "approval_required",
+            "C2 command execution requires human approval",
+            status_code=403,
+            details=_approval_required_details(approval),
+        )
+    approval = await load_approval(db, args.approval_id, engagement_id=context.engagement_id)
+    await consume_approval(
+        db,
+        approval=approval,
+        subject_type=subject_type,
+        subject_id=subject_id,
+        action=action_name,
+        target=asset.value,
+        arguments=scope_arguments,
+    )
+    result = await execute_c2_command(
+        db,
+        session=session,
+        command=list(argv),
+        runtime=context.sandbox_runtime,
+        settings=context.settings,
+        metadata=metadata,
+        actor_type="agent",
+        actor_id=str(context.run_id),
+        approval_id=approval.id,
+    )
+    return {
+        "event_id": result.event.id,
+        "c2_session_id": str(session.id),
+        "command": redact_text(" ".join(argv)),
+        "exit_code": result.exit_code,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+        "duration_ms": result.duration_ms,
+        "approval_id": str(approval.id),
         "untrusted": True,
     }
 
@@ -1070,16 +1212,39 @@ async def _attack_map_technique(
 async def _graph_upsert_node(
     db: AsyncSession, context: ToolContext, args: GraphUpsertNodeArgs
 ) -> dict[str, Any]:
+    properties = dict(args.properties)
+    if args.key is not None:
+        properties.setdefault("key", args.key)
+    if args.kind.strip().lower() == "target" and not properties.get("value"):
+        if isinstance(properties.get("asset_value"), str):
+            properties["value"] = properties["asset_value"]
+        elif isinstance(properties.get("key"), str) and ":" in str(properties["key"]):
+            key_prefix, _, key_suffix = str(properties["key"]).partition(":")
+            if key_prefix in {"target", "asset"} and key_suffix.strip():
+                properties["value"] = key_suffix.strip()
+        if not properties.get("value") and isinstance(properties.get("target_asset_id"), str):
+            try:
+                asset_id = uuid.UUID(str(properties["target_asset_id"]))
+            except ValueError:
+                asset_id = None
+            if asset_id is not None:
+                asset = await db.get(TargetAsset, asset_id)
+                if asset is not None and asset.engagement_id == context.engagement_id:
+                    properties["value"] = asset.value
+                    properties.setdefault("asset_id", str(asset.id))
     node = await upsert_node(
         db,
         engagement_id=context.engagement_id,
         kind=args.kind,
         label=args.label,
-        properties=args.properties,
+        properties=properties,
         confidence=args.confidence,
         source="agent",
         company_id=args.company_id,
         evidence_artifact_id=args.evidence_artifact_id,
+        lifecycle_status=args.lifecycle_status,
+        last_verified_at=args.last_verified_at,
+        valid_until=args.valid_until,
         settings=context.settings,
         enforce_scope=True,
         actor_type="agent",
@@ -1089,6 +1254,9 @@ async def _graph_upsert_node(
         "node_id": str(node.id),
         "kind": node.kind,
         "key": (node.properties or {}).get("key"),
+        "lifecycle_status": node.lifecycle_status,
+        "scope_status": node.scope_status,
+        "scope_reason": node.scope_reason,
         "untrusted": False,
     }
 
@@ -1106,6 +1274,8 @@ async def _graph_upsert_edge(
         confidence=args.confidence,
         source="agent",
         evidence_artifact_id=args.evidence_artifact_id,
+        status=args.status,
+        last_verified_at=args.last_verified_at,
         settings=context.settings,
         enforce_scope=True,
         actor_type="agent",
@@ -1114,6 +1284,9 @@ async def _graph_upsert_edge(
     return {
         "edge_id": str(edge.id),
         "kind": edge.kind,
+        "status": edge.status,
+        "scope_status": edge.scope_status,
+        "scope_reason": edge.scope_reason,
         "src_node_id": str(edge.src_node_id),
         "dst_node_id": str(edge.dst_node_id),
         "untrusted": False,
@@ -1136,6 +1309,31 @@ async def _graph_find_paths(
     return {"count": len(paths), "paths": paths, "untrusted": False}
 
 
+async def _graph_get_frontier(
+    db: AsyncSession, context: ToolContext, args: GraphFrontierArgs
+) -> dict[str, Any]:
+    result = await graph_frontier(
+        db,
+        engagement_id=context.engagement_id,
+        objective_id=args.objective_id,
+        limit=args.limit,
+    )
+    return {**result, "untrusted": False}
+
+
+async def _graph_neighbors(
+    db: AsyncSession, context: ToolContext, args: GraphNeighborsArgs
+) -> dict[str, Any]:
+    result = await graph_neighbors(
+        db,
+        engagement_id=context.engagement_id,
+        node_id=args.node_id,
+        depth=args.depth,
+        limit=args.limit,
+    )
+    return {**result, "untrusted": False}
+
+
 async def _objective_update_progress(
     db: AsyncSession, context: ToolContext, args: ObjectiveProgressArgs
 ) -> dict[str, Any]:
@@ -1145,8 +1343,15 @@ async def _objective_update_progress(
     if args.status is not None:
         from sekira_core.domain import OBJECTIVE_STATUS_VALUES, ObjectiveStatus
 
+        normalized_status = args.status.strip().lower()
+        normalized_status = {
+            "completed": ObjectiveStatus.ACHIEVED.value,
+            "done": ObjectiveStatus.ACHIEVED.value,
+            "partial": ObjectiveStatus.PARTIALLY_ACHIEVED.value,
+            "failed": ObjectiveStatus.NOT_ACHIEVED.value,
+        }.get(normalized_status, normalized_status)
         try:
-            objective.status = ObjectiveStatus(args.status).value
+            objective.status = ObjectiveStatus(normalized_status).value
         except ValueError as exc:
             raise AppError(
                 "validation_error",
@@ -1249,6 +1454,28 @@ TOOLS: dict[str, ToolDefinition] = {
             source="internal",
         ),
         ToolDefinition(
+            name="graph.get_frontier",
+            description=(
+                "Return a bounded Living Attack Graph frontier (discovered/targeted nodes "
+                "and incident non-stale edges) for the current engagement. Read-only."
+            ),
+            args_model=GraphFrontierArgs,
+            handler=_graph_get_frontier,
+            source="internal",
+            scope_middleware=False,
+        ),
+        ToolDefinition(
+            name="graph.neighbors",
+            description=(
+                "Return a bounded graph neighborhood around one node, with non-stale edges. "
+                "Read-only."
+            ),
+            args_model=GraphNeighborsArgs,
+            handler=_graph_neighbors,
+            source="internal",
+            scope_middleware=False,
+        ),
+        ToolDefinition(
             name="shell.open_session",
             description=(
                 "Open an ephemeral sandbox shell session for this engagement/run, optionally "
@@ -1262,7 +1489,9 @@ TOOLS: dict[str, ToolDefinition] = {
             name="shell.exec",
             description=(
                 "Execute one allowlisted command in an isolated sandbox container (gVisor). "
-                "Targets are scope-guarded, output is redacted, and every command is audited."
+                "Omit session_id for one-shot commands; only reuse a session_id returned by "
+                "shell.open_session. Targets are scope-guarded, output is redacted, and "
+                "every command is audited."
             ),
             args_model=ShellExecArgs,
             handler=_shell_exec,
@@ -1278,11 +1507,11 @@ TOOLS: dict[str, ToolDefinition] = {
         ToolDefinition(
             name="c2.deploy",
             description=(
-                "With human approval, plant or connect a real external C2/backdoor command "
-                "(for example an externally downloaded Sliver or custom tool) inside a sandbox "
-                "container. First call without approval_id returns approval_required with an "
-                "approval_id; after operator approval retry with that approval_id. The agent "
-                "must not operate the resulting C2 shell—the human operator does that manually."
+                "With explicit human approval, plant or connect a real external C2/backdoor "
+                "command (for example an externally downloaded Sliver or custom tool) inside a "
+                "sandbox container. First call without approval_id returns approval_required "
+                "with an approval_id; after approval retry with that approval_id. Then use "
+                "c2.exec/persistence.plant for approved post-exploitation follow-up."
             ),
             args_model=C2DeployArgs,
             handler=_c2_deploy,
@@ -1291,13 +1520,25 @@ TOOLS: dict[str, ToolDefinition] = {
         ToolDefinition(
             name="persistence.plant",
             description=(
-                "With human approval, deploy real persistence/backdoor inside an active C2 "
-                "session container. First call without approval_id returns approval_required; "
-                "after operator approval retry with approval_id. Post-exploit operations after "
-                "deployment remain manual and operator-only."
+                "With explicit human approval, deploy real persistence/backdoor inside an "
+                "active C2 session container. First call without approval_id returns "
+                "approval_required; after approval retry with approval_id. Follow up with "
+                "c2.exec for approved execution/collection/impact validation."
             ),
             args_model=PersistencePlantArgs,
             handler=_persistence_plant,
+            source="c2",
+        ),
+        ToolDefinition(
+            name="c2.exec",
+            description=(
+                "With explicit human approval, execute a post-exploitation command inside an "
+                "active C2 session container (execution, persistence follow-up, collection, or "
+                "controlled impact validation). First call without approval_id returns "
+                "approval_required; after approval retry with the matching approval_id."
+            ),
+            args_model=C2ExecArgs,
+            handler=_c2_exec,
             source="c2",
         ),
         ToolDefinition(
@@ -1409,19 +1650,71 @@ TOOLS: dict[str, ToolDefinition] = {
 }
 
 
+def _compact_property_schema(schema: dict[str, Any]) -> str:
+    """Render a prompt-sized type description for one JSON-schema property."""
+
+    if "anyOf" in schema and isinstance(schema["anyOf"], list):
+        parts = [
+            _compact_property_schema(item) for item in schema["anyOf"] if isinstance(item, dict)
+        ]
+        unique = list(dict.fromkeys(part for part in parts if part))
+        return "|".join(unique) if unique else "any"
+    if "enum" in schema and isinstance(schema["enum"], list):
+        return "|".join(str(value) for value in schema["enum"])[:80]
+    schema_type = schema.get("type")
+    if isinstance(schema_type, list):
+        unique_types = [str(item) for item in schema_type]
+        return "|".join(dict.fromkeys(unique_types))
+    if schema_type == "array":
+        item = schema.get("items")
+        item_type = _compact_property_schema(item) if isinstance(item, dict) else "any"
+        return f"{item_type}[]"
+    if schema_type == "string":
+        fmt = schema.get("format")
+        if fmt == "uuid":
+            return "uuid"
+        if fmt == "date-time":
+            return "datetime"
+        return "string"
+    if schema_type == "integer":
+        low = schema.get("minimum")
+        high = schema.get("maximum")
+        if low is not None and high is not None:
+            return f"int({low}..{high})"
+        return "int"
+    if schema_type == "number":
+        return "number"
+    if schema_type == "boolean":
+        return "bool"
+    if schema_type == "object":
+        return "object"
+    return str(schema_type or "any")
+
+
 def tool_catalog_summary() -> list[dict[str, Any]]:
-    """Return a prompt-friendly catalog of available tools and argument shapes."""
+    """Return a compact prompt-friendly catalog of tools and argument shapes.
+
+    The full Pydantic JSON schema is intentionally compressed to short type
+    strings because the executor prompt repeats it on every model call; this
+    keeps the stable cached prefix small while preserving every tool contract.
+    """
 
     summary: list[dict[str, Any]] = []
     for tool in TOOLS.values():
         schema = tool.args_model.model_json_schema()
+        properties = schema.get("properties", {})
+        compact_properties = {
+            str(name): _compact_property_schema(value)
+            for name, value in properties.items()
+            if isinstance(value, dict)
+        }
+        description = " ".join(tool.description.split())
         summary.append(
             {
                 "name": tool.name,
-                "description": tool.description,
-                "arguments_schema": schema.get("properties", {}),
-                "required_arguments": schema.get("required", []),
-                "source": tool.source,
+                "description": description[:140],
+                "arguments": compact_properties,
+                "required": schema.get("required", []),
             }
         )
     return summary

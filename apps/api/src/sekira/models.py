@@ -7,6 +7,7 @@ from datetime import date, datetime
 from typing import Any
 
 from sekira_core.domain import (
+    AGENT_DECISION_OUTCOME_VALUES,
     APPROVAL_STATUS_VALUES,
     C2_PROTOCOL_VALUES,
     C2_SESSION_STATUS_VALUES,
@@ -15,12 +16,15 @@ from sekira_core.domain import (
     FINDING_SEVERITY_VALUES,
     FINDING_STATUS_VALUES,
     GRAPH_EDGE_KIND_VALUES,
+    GRAPH_EDGE_STATUS_VALUES,
+    GRAPH_LIFECYCLE_STATUS_VALUES,
     GRAPH_NODE_KIND_VALUES,
     GRAPH_SOURCE_VALUES,
     KILLCHAIN_EVENT_STATUS_VALUES,
     MCP_SERVER_STATUS_VALUES,
     MCP_TRANSPORT_VALUES,
     OBJECTIVE_STATUS_VALUES,
+    OBJECTIVE_TASK_STATUS_VALUES,
     PLAYBOOK_RUN_STATUS_VALUES,
     PLAYBOOK_STEP_STATUS_VALUES,
     REPORT_FORMAT_VALUES,
@@ -503,6 +507,70 @@ class Objective(Base):
     )
 
 
+class ObjectiveTask(Base):
+    """One HTN-lite task in a persisted objective decomposition plan."""
+
+    __tablename__ = "objective_tasks"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False
+    )
+    objective_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("objectives.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    parent_task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("objective_tasks.id", ondelete="SET NULL"), nullable=True
+    )
+    plan_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
+    task_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    method_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    stage: Mapped[KillChainStage | None] = mapped_column(killchain_stage_enum, nullable=True)
+    tactic: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    technique: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, server_default=text("'pending'")
+    )
+    preconditions: Mapped[list[Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    effects: Mapped[list[Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    order_index: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"status IN ({_quoted_values(OBJECTIVE_TASK_STATUS_VALUES)})",
+            name="ck_objective_tasks_status",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(preconditions) = 'array'", name="ck_objective_tasks_preconditions"
+        ),
+        CheckConstraint("jsonb_typeof(effects) = 'array'", name="ck_objective_tasks_effects"),
+        CheckConstraint("plan_version >= 1", name="ck_objective_tasks_plan_version"),
+        CheckConstraint("length(btrim(task_key)) > 0", name="ck_objective_tasks_task_key"),
+        UniqueConstraint(
+            "objective_id", "plan_version", "task_key", name="uq_objective_tasks_plan_key"
+        ),
+        Index("ix_objective_tasks_objective_version", "objective_id", "plan_version"),
+        Index("ix_objective_tasks_run_id", "run_id"),
+        Index("ix_objective_tasks_engagement_id", "engagement_id"),
+    )
+
+
 class LlmProfile(Base):
     """A model-agnostic LiteLLM profile bound to optional agent roles."""
 
@@ -732,6 +800,80 @@ class ToolCall(Base):
         ),
         Index("ix_tool_calls_run_id", "run_id"),
         Index("ix_tool_calls_engagement_id", "engagement_id"),
+    )
+
+
+class AgentDecision(Base):
+    """Append-only AST-lite decision trace and grounded reward record."""
+
+    __tablename__ = "agent_decisions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    engagement_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("engagements.id", ondelete="CASCADE"), nullable=False
+    )
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    objective_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("objectives.id", ondelete="SET NULL"), nullable=True
+    )
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("objective_tasks.id", ondelete="SET NULL"), nullable=True
+    )
+    parent_decision_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("agent_decisions.id", ondelete="SET NULL"), nullable=True
+    )
+    iteration: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    chosen_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    thought: Mapped[str | None] = mapped_column(Text, nullable=True)
+    chosen_tool: Mapped[str | None] = mapped_column(Text, nullable=True)
+    chosen_arguments: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    chosen_final: Mapped[str | None] = mapped_column(Text, nullable=True)
+    candidates: Mapped[list[Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    scores: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    stage: Mapped[KillChainStage | None] = mapped_column(killchain_stage_enum, nullable=True)
+    tactic: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    technique: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    outcome: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    reward: Mapped[float] = mapped_column(Float, nullable=False, server_default=text("0"))
+    reward_breakdown: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    observation_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tool_call_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tool_calls.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            f"outcome IS NULL OR outcome IN ({_quoted_values(AGENT_DECISION_OUTCOME_VALUES)})",
+            name="ck_agent_decisions_outcome",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(chosen_arguments) = 'object'", name="ck_agent_decisions_arguments"
+        ),
+        CheckConstraint("jsonb_typeof(candidates) = 'array'", name="ck_agent_decisions_candidates"),
+        CheckConstraint("jsonb_typeof(scores) = 'object'", name="ck_agent_decisions_scores"),
+        CheckConstraint(
+            "jsonb_typeof(reward_breakdown) = 'object'", name="ck_agent_decisions_reward_breakdown"
+        ),
+        CheckConstraint("iteration >= 0", name="ck_agent_decisions_iteration"),
+        Index("ix_agent_decisions_run_id", "run_id"),
+        Index("ix_agent_decisions_engagement_created", "engagement_id", "created_at"),
+        Index("ix_agent_decisions_objective_id", "objective_id"),
+        Index("ix_agent_decisions_task_id", "task_id"),
     )
 
 
@@ -1457,6 +1599,17 @@ class GraphNode(Base):
     last_seen: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    lifecycle_status: Mapped[str] = mapped_column(
+        String(24), nullable=False, server_default=text("'discovered'")
+    )
+    scope_status: Mapped[str] = mapped_column(
+        String(24), nullable=False, server_default=text("'not_applicable'")
+    )
+    scope_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         CheckConstraint(
@@ -1464,6 +1617,14 @@ class GraphNode(Base):
         ),
         CheckConstraint(
             f"source IN ({_quoted_values(GRAPH_SOURCE_VALUES)})", name="ck_graph_nodes_source"
+        ),
+        CheckConstraint(
+            f"lifecycle_status IN ({_quoted_values(GRAPH_LIFECYCLE_STATUS_VALUES)})",
+            name="ck_graph_nodes_lifecycle_status",
+        ),
+        CheckConstraint(
+            "scope_status IN ('in_scope', 'out_of_scope', 'not_applicable')",
+            name="ck_graph_nodes_scope_status",
         ),
         CheckConstraint("confidence >= 0 AND confidence <= 1", name="ck_graph_nodes_confidence"),
         CheckConstraint("jsonb_typeof(properties) = 'object'", name="ck_graph_nodes_properties"),
@@ -1486,6 +1647,8 @@ class GraphNode(Base):
             name="ck_graph_nodes_required_properties",
         ),
         Index("ix_graph_nodes_engagement_kind", "engagement_id", "kind"),
+        Index("ix_graph_nodes_engagement_lifecycle", "engagement_id", "lifecycle_status"),
+        Index("ix_graph_nodes_engagement_scope", "engagement_id", "scope_status"),
         Index("ix_graph_nodes_company_id", "company_id"),
     )
 
@@ -1522,6 +1685,16 @@ class GraphEdge(Base):
     last_seen: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'verified'")
+    )
+    scope_status: Mapped[str] = mapped_column(
+        String(24), nullable=False, server_default=text("'not_applicable'")
+    )
+    scope_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -1529,6 +1702,13 @@ class GraphEdge(Base):
         ),
         CheckConstraint(
             f"source IN ({_quoted_values(GRAPH_SOURCE_VALUES)})", name="ck_graph_edges_source"
+        ),
+        CheckConstraint(
+            f"status IN ({_quoted_values(GRAPH_EDGE_STATUS_VALUES)})", name="ck_graph_edges_status"
+        ),
+        CheckConstraint(
+            "scope_status IN ('in_scope', 'out_of_scope', 'not_applicable')",
+            name="ck_graph_edges_scope_status",
         ),
         CheckConstraint("confidence >= 0 AND confidence <= 1", name="ck_graph_edges_confidence"),
         CheckConstraint("jsonb_typeof(properties) = 'object'", name="ck_graph_edges_properties"),
@@ -1538,6 +1718,8 @@ class GraphEdge(Base):
         ),
         Index("ix_graph_edges_src", "engagement_id", "src_node_id"),
         Index("ix_graph_edges_dst", "engagement_id", "dst_node_id"),
+        Index("ix_graph_edges_engagement_status", "engagement_id", "status"),
+        Index("ix_graph_edges_engagement_scope", "engagement_id", "scope_status"),
     )
 
 

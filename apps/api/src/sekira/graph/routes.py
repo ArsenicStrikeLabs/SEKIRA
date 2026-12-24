@@ -19,6 +19,8 @@ from sekira.graph import (
     create_snapshot,
     diff_snapshot,
     find_paths,
+    graph_frontier,
+    graph_neighbors,
     list_graph,
     list_snapshots,
     load_snapshot,
@@ -28,6 +30,7 @@ from sekira.graph import (
 from sekira.graph.schemas import (
     GraphEdgeCreateRequest,
     GraphEdgeOut,
+    GraphNeighborhoodOut,
     GraphNodeCreateRequest,
     GraphNodeOut,
     GraphOut,
@@ -49,6 +52,9 @@ async def get_graph(
     stage: str | None = Query(default=None, max_length=64),
     technique: str | None = Query(default=None, max_length=32),
     company_id: uuid.UUID | None = Query(default=None),
+    lifecycle_status: str | None = Query(default=None, max_length=24),
+    edge_status: str | None = Query(default=None, max_length=16),
+    scope_status: str | None = Query(default=None, max_length=24),
     context: AuthContext = Depends(get_current_auth),
     db: AsyncSession = Depends(get_db),
 ) -> GraphOut:
@@ -62,6 +68,9 @@ async def get_graph(
         stage=stage,
         technique=technique,
         company_id=company_id,
+        lifecycle_status=lifecycle_status,
+        edge_status=edge_status,
+        scope_status=scope_status,
     )
     return GraphOut(
         nodes=[GraphNodeOut.from_node(node) for node in nodes],
@@ -95,6 +104,9 @@ async def post_graph_node(
         source=payload.source,
         company_id=payload.company_id,
         evidence_artifact_id=payload.evidence_artifact_id,
+        lifecycle_status=payload.lifecycle_status,
+        last_verified_at=payload.last_verified_at,
+        valid_until=payload.valid_until,
         settings=settings,
         enforce_scope=True,
         actor_type="user",
@@ -127,6 +139,8 @@ async def post_graph_edge(
         confidence=payload.confidence,
         source=payload.source,
         evidence_artifact_id=payload.evidence_artifact_id,
+        status=payload.status,
+        last_verified_at=payload.last_verified_at,
         settings=settings,
         enforce_scope=True,
         actor_type="user",
@@ -165,6 +179,53 @@ async def get_graph_paths(
         start_node_id=start,
         objective_node_id=objective,
         company_id=company_id,
+    )
+
+
+@router.get(
+    "/engagements/{engagement_id}/graph/frontier",
+    response_model=GraphNeighborhoodOut,
+)
+async def get_graph_frontier(
+    engagement_id: uuid.UUID,
+    objective_id: uuid.UUID | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=200),
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> GraphNeighborhoodOut:
+    await require_engagement_read(db, engagement_id, context)
+    result = await graph_frontier(
+        db, engagement_id=engagement_id, objective_id=objective_id, limit=limit
+    )
+    return GraphNeighborhoodOut(
+        nodes=[GraphNodeOut.model_validate(node) for node in result["nodes"]],
+        edges=[GraphEdgeOut.model_validate(edge) for edge in result["edges"]],
+    )
+
+
+@router.get(
+    "/engagements/{engagement_id}/graph/nodes/{node_id}/neighbors",
+    response_model=GraphNeighborhoodOut,
+)
+async def get_graph_neighbors(
+    engagement_id: uuid.UUID,
+    node_id: uuid.UUID,
+    depth: int = Query(default=1, ge=1, le=3),
+    limit: int = Query(default=100, ge=1, le=200),
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> GraphNeighborhoodOut:
+    await require_engagement_read(db, engagement_id, context)
+    result = await graph_neighbors(
+        db,
+        engagement_id=engagement_id,
+        node_id=node_id,
+        depth=depth,
+        limit=limit,
+    )
+    return GraphNeighborhoodOut(
+        nodes=[GraphNodeOut.model_validate(node) for node in result["nodes"]],
+        edges=[GraphEdgeOut.model_validate(edge) for edge in result["edges"]],
     )
 
 

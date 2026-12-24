@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sekira.access import require_engagement_read, require_engagement_write
 from sekira.agent.schemas import (
+    AgentDecisionOut,
     AgentMessageOut,
     AgentRunOut,
     CreateRunRequest,
@@ -21,7 +22,7 @@ from sekira.api.routing_helpers import client_ip, dispatch_run
 from sekira.audit import write_audit_log
 from sekira.auth import AuthContext
 from sekira.errors import AppError
-from sekira.models import AgentMessage, AgentRun, Objective, ToolCall
+from sekira.models import AgentDecision, AgentMessage, AgentRun, Objective, ToolCall
 from sekira.objectives import cancel_run_record, create_run_for_objective
 
 router = APIRouter(tags=["runs"])
@@ -87,6 +88,28 @@ async def get_run_tool_calls(
         ).scalars()
     )
     return [ToolCallOut.from_tool_call(call) for call in calls]
+
+
+@router.get("/runs/{run_id}/decisions", response_model=list[AgentDecisionOut])
+async def get_run_decisions(
+    run_id: uuid.UUID,
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> list[AgentDecisionOut]:
+    """Return the append-only AST-lite decision/reward trace for one run."""
+
+    run = await _load_run(db, run_id)
+    await require_engagement_read(db, run.engagement_id, context)
+    decisions = list(
+        (
+            await db.execute(
+                select(AgentDecision)
+                .where(AgentDecision.run_id == run_id)
+                .order_by(AgentDecision.created_at.asc(), AgentDecision.id.asc())
+            )
+        ).scalars()
+    )
+    return [AgentDecisionOut.from_decision(decision) for decision in decisions]
 
 
 @router.post("/runs/{run_id}/cancel", response_model=AgentRunOut)

@@ -1,0 +1,110 @@
+version: 1
+id: default-adversary-doctrine
+name: Default Adversary Doctrine
+description: Versioned HTN-lite doctrine aligned with canonical kill-chain stages and ATT&CK tactics.
+tasks:
+  - key: recon_scope
+    title: Enumerate in-scope assets and exposed services
+    stage: reconnaissance
+    tactic: TA0043
+    preconditions: []
+    effects: [target_discovered]
+    method_id: recon_surface_method
+  - key: recon_fingerprint
+    title: Fingerprint exposed services and applications
+    stage: reconnaissance
+    tactic: TA0043
+    preconditions: [target_discovered]
+    effects: [service_discovered]
+    method_id: recon_fingerprint_method
+  - key: vuln_validate
+    title: Identify and validate a vulnerability with evidence
+    stage: discovery
+    tactic: TA0007
+    preconditions: [service_discovered]
+    effects: [vulnerability_discovered, finding_recorded]
+    method_id: discovery_validation_method
+  - key: initial_access_action
+    title: Attempt an authorized initial-access action against an in-scope service
+    stage: initial_access
+    tactic: TA0001
+    preconditions: [service_discovered]
+    effects: [finding_confirmed, access_obtained]
+    method_id: initial_access_method
+  - key: execution_action
+    title: Execute a controlled action on the in-scope target
+    stage: execution
+    tactic: TA0002
+    preconditions: [access_obtained]
+    effects: [compromised]
+    method_id: execution_method
+  - key: persistence_action
+    title: Deploy approved persistence/backdoor on the target C2 session
+    stage: persistence
+    tactic: TA0003
+    preconditions: [access_obtained]
+    effects: [persistence_installed]
+    method_id: persistence_method
+  - key: privilege_credential
+    title: Enumerate or escalate privileges/credentials within scope
+    stage: privilege_escalation
+    tactic: TA0004
+    preconditions: [access_obtained]
+    effects: [credential_obtained]
+    method_id: privilege_method
+  - key: defense_evasion_action
+    title: Perform scoped defense-evasion validation
+    stage: defense_evasion
+    tactic: TA0005
+    preconditions: [access_obtained]
+    effects: [stage_defense_evasion_reached]
+    method_id: defense_evasion_method
+  - key: credential_access_action
+    title: Validate credential-access exposure within scope
+    stage: credential_access
+    tactic: TA0006
+    preconditions: [access_obtained]
+    effects: [credential_obtained]
+    method_id: credential_access_method
+  - key: discovery_action
+    title: Perform in-scope discovery via approved execution
+    stage: discovery
+    tactic: TA0007
+    preconditions: [access_obtained]
+    effects: [stage_discovery_reached]
+    method_id: discovery_action_method
+  - key: lateral_movement_action
+    title: Validate in-scope lateral movement path
+    stage: lateral_movement
+    tactic: TA0008
+    preconditions: [access_obtained]
+    effects: [stage_lateral_movement_reached]
+    method_id: lateral_movement_method
+  - key: collection_action
+    title: Collect evidence/data within the authorized scope
+    stage: collection
+    tactic: TA0009
+    preconditions: [access_obtained]
+    effects: [stage_collection_reached]
+    method_id: collection_method
+  - key: c2_channel
+    title: Establish a human-approved C2/backdoor channel when authorized
+    stage: command_and_control
+    tactic: TA0011
+    preconditions: [access_obtained]
+    effects: [c2_established]
+    method_id: c2_method
+  - key: exfiltration_action
+    title: Demonstrate approved controlled exfiltration validation
+    stage: exfiltration
+    tactic: TA0010
+    preconditions: [access_obtained]
+    effects: [stage_exfiltration_reached]
+    method_id: exfiltration_method
+  - key: impact_action
+    title: Perform explicitly approved controlled impact validation
+    stage: impact
+    tactic: TA0040
+    preconditions: [access_obtained]
+    effects: [stage_impact_reached]
+    method_id: impact_method

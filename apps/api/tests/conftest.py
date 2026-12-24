@@ -30,6 +30,9 @@ os.environ["SEKIRA_LOG_LEVEL"] = "WARNING"
 os.environ["SEKIRA_TRUSTED_ORIGINS"] = (
     "http://testserver,http://localhost:5173,http://127.0.0.1:5173"
 )
+# Keep deterministic single-candidate executor behavior in existing tests;
+# ADR-0008 tests override Settings explicitly when exercising Best-of-N.
+os.environ.setdefault("SEKIRA_AGENT_AST_BON_CANDIDATES", "1")
 
 import asyncio
 import socket
@@ -131,7 +134,8 @@ async def clean_database(database: Database) -> AsyncIterator[None]:
             text(
                 "TRUNCATE TABLE events, logs, sessions, users, user_roles, secret_refs, "
                 "login_attempts, audit_logs, engagements, engagement_members, companies, "
-                "target_assets, scope_rules, objectives, llm_profiles, llm_calls, "
+                "target_assets, scope_rules, objectives, objective_tasks, agent_decisions, "
+                "llm_profiles, llm_calls, "
                 "agent_runs, agent_messages, tool_calls, metrics_daily, "
                 "mcp_servers, mcp_tool_permissions, shell_sessions, command_logs, "
                 "c2_sessions, c2_events, agent_threads, agent_chat_messages, approvals, "

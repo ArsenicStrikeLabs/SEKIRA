@@ -29,6 +29,9 @@ class GraphNodeCreateRequest(BaseModel):
     source: str = Field(default="manual", max_length=16)
     company_id: uuid.UUID | None = None
     evidence_artifact_id: uuid.UUID | None = None
+    lifecycle_status: str | None = Field(default=None, max_length=24)
+    last_verified_at: datetime | None = None
+    valid_until: datetime | None = None
 
 
 class GraphEdgeCreateRequest(BaseModel):
@@ -41,6 +44,8 @@ class GraphEdgeCreateRequest(BaseModel):
     confidence: float = Field(default=1.0, ge=0, le=1)
     source: str = Field(default="manual", max_length=16)
     evidence_artifact_id: uuid.UUID | None = None
+    status: str | None = Field(default=None, max_length=16)
+    last_verified_at: datetime | None = None
 
 
 class GraphNodeOut(BaseModel):
@@ -55,6 +60,11 @@ class GraphNodeOut(BaseModel):
     evidence_artifact_id: uuid.UUID | None
     first_seen: datetime
     last_seen: datetime
+    lifecycle_status: str = "discovered"
+    scope_status: str = "not_applicable"
+    scope_reason: str | None = None
+    last_verified_at: datetime | None = None
+    valid_until: datetime | None = None
 
     @classmethod
     def from_node(cls, node: GraphNode) -> Self:
@@ -70,6 +80,11 @@ class GraphNodeOut(BaseModel):
             evidence_artifact_id=node.evidence_artifact_id,
             first_seen=node.first_seen,
             last_seen=node.last_seen,
+            lifecycle_status=node.lifecycle_status,
+            scope_status=node.scope_status,
+            scope_reason=node.scope_reason,
+            last_verified_at=node.last_verified_at,
+            valid_until=node.valid_until,
         )
 
 
@@ -85,6 +100,10 @@ class GraphEdgeOut(BaseModel):
     evidence_artifact_id: uuid.UUID | None
     first_seen: datetime
     last_seen: datetime
+    status: str = "verified"
+    scope_status: str = "not_applicable"
+    scope_reason: str | None = None
+    last_verified_at: datetime | None = None
 
     @classmethod
     def from_edge(cls, edge: GraphEdge) -> Self:
@@ -100,6 +119,10 @@ class GraphEdgeOut(BaseModel):
             evidence_artifact_id=edge.evidence_artifact_id,
             first_seen=edge.first_seen,
             last_seen=edge.last_seen,
+            status=edge.status,
+            scope_status=edge.scope_status,
+            scope_reason=edge.scope_reason,
+            last_verified_at=edge.last_verified_at,
         )
 
 
@@ -109,6 +132,11 @@ class GraphOut(BaseModel):
     stats: dict[str, int]
     total_nodes: int = 0
     truncated: bool = False
+
+
+class GraphNeighborhoodOut(BaseModel):
+    nodes: list[GraphNodeOut]
+    edges: list[GraphEdgeOut]
 
 
 class GraphPathOut(BaseModel):

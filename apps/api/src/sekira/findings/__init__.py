@@ -14,12 +14,13 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from sekira_core.catalog import load_attack_catalog
 from sekira_core.domain import (
     FindingSeverity,
     FindingStatus,
 )
 from sekira_core.events import EventType
-from sekira_core.killchain import KillChainStage
+from sekira_core.killchain import KillChainStage, stage_for_tactic
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -245,6 +246,58 @@ async def publish_finding_updated(db: AsyncSession, finding: Finding) -> None:
     )
 
 
+def _technique_tactic(technique: str | None) -> str | None:
+    if not technique:
+        return None
+    normalized = technique.strip().upper()
+    for item in load_attack_catalog().techniques:
+        if item.technique == normalized:
+            return item.tactic
+    return None
+
+
+def _resolve_attack_metadata(
+    stage_value: KillChainStage | str | None,
+    tactic: str | None,
+    technique: str | None,
+) -> tuple[KillChainStage | None, str | None, str | None]:
+    """Normalize ATT&CK metadata; infer stage/tactic from a valid technique.
+
+    LLM/agent callers often know the technique ID (for example T1190) while
+    picking the wrong kill-chain stage. Prefer the catalog taxonomy when it
+    resolves the technique so a slightly inconsistent request does not discard
+    a valid finding; strict validation still runs on the normalized triple.
+    """
+
+    normalized_tactic = tactic.strip().upper() if tactic else None
+    normalized_technique = technique.strip().upper() if technique else None
+    if stage_value is None:
+        if normalized_tactic is None and normalized_technique is None:
+            return None, None, None
+        inferred_tactic = normalized_tactic or _technique_tactic(normalized_technique)
+        if inferred_tactic is None:
+            raise AppError(
+                "validation_error",
+                "killchain_stage is required when attack metadata is supplied",
+                status_code=422,
+            )
+        try:
+            inferred_stage = stage_for_tactic(inferred_tactic)
+        except ValueError as exc:
+            raise AppError(
+                "validation_error", f"unknown ATT&CK tactic: {tactic!r}", status_code=422
+            ) from exc
+        return validate_stage_and_tactic(inferred_stage, inferred_tactic, normalized_technique)
+    try:
+        return validate_stage_and_tactic(stage_value, normalized_tactic, normalized_technique)
+    except AppError:
+        technique_tactic = _technique_tactic(normalized_technique)
+        if technique_tactic:
+            inferred_stage = stage_for_tactic(technique_tactic)
+            return validate_stage_and_tactic(inferred_stage, technique_tactic, normalized_technique)
+        raise
+
+
 async def create_finding(
     db: AsyncSession,
     *,
@@ -288,19 +341,9 @@ async def create_finding(
     normalized_status = _validate_status(status)
     if cvss is not None and not (0.0 <= cvss <= 10.0):
         raise AppError("validation_error", "cvss must be between 0 and 10", status_code=422)
-    stage: KillChainStage | None = None
-    tactic: str | None = None
-    technique: str | None = None
-    if killchain_stage is not None:
-        stage, tactic, technique = validate_stage_and_tactic(
-            killchain_stage, attack_tactic, attack_technique
-        )
-    elif attack_tactic is not None or attack_technique is not None:
-        raise AppError(
-            "validation_error",
-            "killchain_stage is required when attack metadata is supplied",
-            status_code=422,
-        )
+    stage, tactic, technique = _resolve_attack_metadata(
+        killchain_stage, attack_tactic, attack_technique
+    )
     await _validate_foreign_refs(
         db,
         engagement_id=engagement_id,
@@ -495,17 +538,11 @@ async def update_finding(
             stage_input = (
                 killchain_stage if killchain_stage is not None else finding.killchain_stage
             )
-            if stage_input is None:
-                raise AppError(
-                    "validation_error",
-                    "killchain_stage is required when attack metadata is supplied",
-                    status_code=422,
-                )
             tactic_input = attack_tactic if attack_tactic is not None else finding.attack_tactic
             technique_input = (
                 attack_technique if attack_technique is not None else finding.attack_technique
             )
-            stage, tactic, technique = validate_stage_and_tactic(
+            stage, tactic, technique = _resolve_attack_metadata(
                 stage_input, tactic_input, technique_input
             )
             finding.killchain_stage = stage
