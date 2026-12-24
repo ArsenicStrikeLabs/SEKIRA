@@ -9,7 +9,6 @@ export function safeAssetPath(
 
 export function createStaticServer(options?: {
   distDir?: string;
-  sessionCookieName?: string;
   rateLimitRequests?: number | string;
   rateLimitWindowSeconds?: number | string;
 }): Server;

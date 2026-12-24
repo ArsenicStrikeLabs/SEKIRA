@@ -4,7 +4,10 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { createAppRouter } from "@/router";
+import { applyTheme } from "@/theme";
 import "@/index.css";
+
+applyTheme();
 
 const queryClient = new QueryClient({
   defaultOptions: {

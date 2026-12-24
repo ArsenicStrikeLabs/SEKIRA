@@ -2,45 +2,10 @@
 
 @custom-variant dark (&:is(.dark *));
 
-:root {
-  --background: oklch(0.985 0.002 247.839);
-  --foreground: oklch(0.21 0.034 264.665);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.21 0.034 264.665);
-  --primary: oklch(0.48 0.12 246.6);
-  --primary-foreground: oklch(0.985 0.002 247.839);
-  --secondary: oklch(0.967 0.003 264.542);
-  --secondary-foreground: oklch(0.21 0.034 264.665);
-  --muted: oklch(0.967 0.003 264.542);
-  --muted-foreground: oklch(0.551 0.027 264.364);
-  --accent: oklch(0.951 0.026 236.824);
-  --accent-foreground: oklch(0.21 0.034 264.665);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.928 0.006 264.531);
-  --input: oklch(0.928 0.006 264.531);
-  --ring: oklch(0.707 0.022 261.325);
-  --radius: 0.75rem;
-}
-
-.dark {
-  --background: oklch(0.16 0.024 262.5);
-  --foreground: oklch(0.97 0.005 247.839);
-  --card: oklch(0.205 0.026 262.5);
-  --card-foreground: oklch(0.97 0.005 247.839);
-  --primary: oklch(0.72 0.14 236.5);
-  --primary-foreground: oklch(0.16 0.024 262.5);
-  --secondary: oklch(0.26 0.025 262.5);
-  --secondary-foreground: oklch(0.97 0.005 247.839);
-  --muted: oklch(0.26 0.025 262.5);
-  --muted-foreground: oklch(0.72 0.02 257);
-  --accent: oklch(0.29 0.04 244);
-  --accent-foreground: oklch(0.97 0.005 247.839);
-  --destructive: oklch(0.62 0.22 27.325);
-  --border: oklch(0.31 0.025 262.5);
-  --input: oklch(0.31 0.025 262.5);
-  --ring: oklch(0.62 0.08 240);
-}
-
+/*
+ * Palette values are injected at runtime by `applyTheme()` from `theme.ts`.
+ * This file only maps semantic Tailwind tokens to those CSS variables.
+ */
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -58,10 +23,22 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-panel: var(--panel);
+  --color-panel2: var(--panel2);
+  --color-line: var(--line);
+  --color-red: var(--red);
+  --color-red-dim: var(--red-dim);
+  --color-red-border: var(--red-border);
+  --color-green: var(--green);
+  --color-amber: var(--amber);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+  --font-sans:
+    Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, "Courier New", monospace;
 }
 
 @layer base {
@@ -70,27 +47,113 @@
   }
 
   html {
+    height: 100%;
     color-scheme: dark;
   }
 
+  body,
+  #root {
+    height: 100%;
+  }
+
   body {
+    margin: 0;
     min-height: 100vh;
+    overflow: hidden;
     background-color: var(--background);
     color: var(--foreground);
-    font-family:
-      ui-sans-serif,
-      system-ui,
-      -apple-system,
-      "Segoe UI",
-      Roboto,
-      "Helvetica Neue",
-      Arial,
-      sans-serif;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    font-family: var(--font-sans);
+    font-size: 13px;
     -webkit-font-smoothing: antialiased;
   }
 
   ::selection {
-    background: color-mix(in oklch, var(--primary) 35%, transparent);
+    background: color-mix(in srgb, var(--primary) 35%, transparent);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--line-strong);
+    border-radius: 4px;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  input {
+    color-scheme: dark;
+  }
+
+  /* Firefox autofill: keep its own rule so unsupported Chromium pseudo-classes
+     cannot invalidate the selector list in Firefox. */
+  input:autofill {
+    color: var(--text) !important;
+    -webkit-text-fill-color: var(--text) !important;
+    caret-color: var(--text);
+    background-color: var(--panel2) !important;
+    background-image: none !important;
+    filter: none !important;
+    box-shadow: 0 0 0 1000px var(--panel2) inset !important;
+    transition: background-color 9999s ease-out 0s;
+  }
+
+  input:-moz-autofill {
+    color: var(--text) !important;
+    -webkit-text-fill-color: var(--text) !important;
+    caret-color: var(--text);
+    background-color: var(--panel2) !important;
+    background-image: none !important;
+    filter: none !important;
+    box-shadow: 0 0 0 1000px var(--panel2) inset !important;
+    transition: background-color 9999s ease-out 0s;
+  }
+
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  input:-webkit-autofill:active,
+  input:-internal-autofill-selected {
+    -webkit-text-fill-color: var(--text) !important;
+    caret-color: var(--text);
+    background-color: var(--panel2) !important;
+    -webkit-box-shadow: 0 0 0 1000px var(--panel2) inset !important;
+    box-shadow: 0 0 0 1000px var(--panel2) inset !important;
+    transition: background-color 9999s ease-out 0s;
+  }
+}
+
+@layer components {
+  .mono {
+    font-family: var(--font-mono);
+  }
+
+  .sekira-toast {
+    animation: sekira-toast-in 160ms ease-out;
+  }
+}
+
+@keyframes sekira-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
