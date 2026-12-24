@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Self
+from typing import Any, Self
 
 from pydantic import (
     BaseModel,
@@ -28,6 +28,7 @@ from sekira.llm_runtime import (
 )
 from sekira.models import (
     Objective,
+    ObjectiveTask,
 )
 
 
@@ -143,3 +144,47 @@ class ExecuteObjectiveRequest(BaseModel):
 
     budget: RunBudgetRequest | None = None
     thread_id: uuid.UUID | None = None
+
+
+class ObjectiveTaskOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    objective_id: uuid.UUID
+    run_id: uuid.UUID | None
+    parent_task_id: uuid.UUID | None
+    plan_version: int
+    task_key: str
+    title: str
+    method_id: str | None
+    stage: str | None
+    tactic: str | None
+    technique: str | None
+    status: str
+    preconditions: list[Any]
+    effects: list[Any]
+    order_index: int
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_task(cls, task: ObjectiveTask) -> Self:
+        return cls(
+            id=task.id,
+            engagement_id=task.engagement_id,
+            objective_id=task.objective_id,
+            run_id=task.run_id,
+            parent_task_id=task.parent_task_id,
+            plan_version=task.plan_version,
+            task_key=task.task_key,
+            title=task.title,
+            method_id=task.method_id,
+            stage=task.stage.value if task.stage is not None else None,
+            tactic=task.tactic,
+            technique=task.technique,
+            status=task.status,
+            preconditions=list(task.preconditions or []),
+            effects=list(task.effects or []),
+            order_index=task.order_index,
+            created_at=task.created_at,
+            updated_at=task.updated_at,
+        )

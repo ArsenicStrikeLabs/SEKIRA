@@ -489,6 +489,9 @@ async def create_target_asset(
         await db.flush()
     except IntegrityError as exc:
         raise AppError("conflict", "target asset already exists", status_code=409) from exc
+    from sekira.graph import sync_target_asset_node
+
+    await sync_target_asset_node(db, asset)
     return asset
 
 
@@ -553,6 +556,9 @@ async def update_target_asset(
         await db.flush()
     except IntegrityError as exc:
         raise AppError("conflict", "target asset already exists", status_code=409) from exc
+    from sekira.graph import sync_target_asset_node
+
+    await sync_target_asset_node(db, asset)
     return asset
 
 
@@ -560,6 +566,16 @@ async def delete_target_asset(db: AsyncSession, asset: TargetAsset) -> None:
     await ensure_engagement_mutable(db, asset.engagement_id)
     await db.delete(asset)
     await db.flush()
+    from sekira_core.domain import GraphNodeKind
+
+    from sekira.graph import delete_natural_node
+
+    await delete_natural_node(
+        db,
+        engagement_id=asset.engagement_id,
+        kind=GraphNodeKind.TARGET.value,
+        key=f"asset:{asset.id}",
+    )
 
 
 def _normalize_ports(ports: list[int]) -> list[int]:

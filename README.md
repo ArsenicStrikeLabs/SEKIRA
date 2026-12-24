@@ -22,12 +22,15 @@ teams in conducting authorized adversary simulations.
   write-only API keys stored through OpenBao.
 - **Isolated sandbox execution** — policy-guarded shell sessions, MCP tools,
   and network utilities inside an isolated container runtime.
-- **Human-in-the-loop C2 & persistence** — real, approval-gated C2/backdoor
-  deployment and persistence actions. The agent may only plant/connect after
-  human approval; post-exploitation shell/terminal operations remain manual and
+- **Human-in-the-loop C2, persistence, and end-to-end execution** — real,
+  approval-gated C2/backdoor deployment, persistence, and `c2.exec`
+  post-exploitation/collection/impact commands. Authorized in-scope impact is
+  allowed with explicit human approval; interactive C2-linked PTY shells remain
   operator-only.
-- **Findings & attack graph** — evidence-backed findings with CVSS/ATT&CK
-  metadata, attack graph nodes/edges/paths/snapshots, and kill-chain tracking.
+- **Findings & attack graph** — evidence-backed findings with concrete
+  reproduction steps, CVSS/ATT&CK metadata, attack graph nodes/edges/paths/
+  snapshots, and kill-chain tracking. Reports render reproduction steps and
+  evidence references.
 - **Playbooks & skills** — reusable YAML playbooks with approval gates,
   retries, timeouts, immutable skill versions, and findings integration.
 - **Evidence & reporting** — artifacts with SHA-256 verification, traffic

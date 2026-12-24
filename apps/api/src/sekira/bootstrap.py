@@ -16,6 +16,7 @@ def _builtin_plugins() -> tuple[ModulePlugin, ...]:
     # Imports live inside the function so importing the plugin contract does
     # not pull in the whole application module graph during bootstrap.
     from sekira.agent.plugin import plugin as agent_plugin
+    from sekira.analytics.plugin import plugin as analytics_plugin
     from sekira.approvals.plugin import plugin as approvals_plugin
     from sekira.artifacts.plugin import plugin as artifacts_plugin
     from sekira.audit.plugin import plugin as audit_plugin
@@ -59,6 +60,7 @@ def _builtin_plugins() -> tuple[ModulePlugin, ...]:
         reports_plugin,
         graph_plugin,
         killchain_plugin,
+        analytics_plugin,
     )
 
 

@@ -33,6 +33,7 @@ from sekira.c2.schemas import (
 )
 from sekira.errors import AppError
 from sekira.killswitch import kill_c2_session
+from sekira.redaction import redact_text
 from sekira.shell import create_shell_session
 from sekira.shell.schemas import ShellSessionOut
 
@@ -252,7 +253,7 @@ async def post_c2_persistence(
         event_id=result.event.id,
         c2_session_id=session.id,
         method=method,
-        command=shlex.join(command),
+        command=redact_text(shlex.join(command)),
         exit_code=result.exit_code,
         stdout=result.stdout,
         stderr=result.stderr,

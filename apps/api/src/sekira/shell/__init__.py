@@ -703,7 +703,14 @@ async def create_shell_session(
                 details={"reason": str(exc)[:200]},
             ) from exc
     await db.flush()
-    await sync_shell_session_node(db, session)
+    # Local sandbox shells are execution containers, not target access. Only
+    # C2-linked shells represent a target access session in the Living Attack
+    # Graph; ordinary LLM/operator sandbox activity must not look like a
+    # spawned target terminal.
+    if c2_session_id is not None:
+        await sync_shell_session_node(
+            db, session, source="agent" if actor_type == "agent" else "manual"
+        )
     await write_log(
         db,
         engagement_id=engagement_id,
@@ -1131,6 +1138,10 @@ async def close_shell_session(
             "reason": reason,
         },
     )
+    if session.c2_session_id is not None:
+        await sync_shell_session_node(
+            db, session, source="agent" if actor_type == "agent" else "manual"
+        )
     await db.flush()
     return session
 

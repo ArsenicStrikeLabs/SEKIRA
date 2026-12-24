@@ -1027,7 +1027,13 @@ async def call_mcp_tool(
                 rationale=f"MCP tool {tool_name!r} requires operator approval",
                 risk_level="high",
                 ttl_seconds=settings.approval_ttl_seconds,
-                requested_by_actor=str(actor_id) if actor_id is not None else actor_type,
+                requested_by_actor=(
+                    f"run:{actor_id}"
+                    if actor_type == "agent" and actor_id is not None
+                    else f"actor:{actor_id}"
+                    if actor_id is not None
+                    else actor_type
+                ),
             )
             await _deny_mcp_call(
                 db,

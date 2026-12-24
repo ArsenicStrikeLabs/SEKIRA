@@ -541,6 +541,7 @@ async def _run_internal_action(
             evidence=payload.get("evidence"),
             objective_id=run.objective_id,
             created_by=run.created_by,
+            source="playbook",
         )
         return {"finding_id": str(finding.id), "status": finding.status}
     if action == "request_approval":

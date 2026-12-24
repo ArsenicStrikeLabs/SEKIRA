@@ -7,8 +7,9 @@ real detached process, records real start/check-in/stop events, and keeps the
 container kill-switchable. No fake beacons or synthetic check-ins are emitted.
 
 Agent access is approval-gated: the agent may request planting/connecting a C2
-session or planting persistence/backdoor via human-approved tools, but once a
-shell/terminal is spawned only the human operator operates it.
+session, planting persistence/backdoor, and running bounded post-exploitation
+commands via human-approved tools; interactive C2-linked PTY sessions remain
+operator-only.
 """
 
 from __future__ import annotations
@@ -50,6 +51,17 @@ _PERSISTENCE_METHOD = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 @dataclass(frozen=True, slots=True)
 class PersistenceResult:
     """Real result of one persistence deployment action."""
+
+    event: C2Event
+    exit_code: int | None
+    stdout: str
+    stderr: str
+    duration_ms: int
+
+
+@dataclass(frozen=True, slots=True)
+class C2ExecutionResult:
+    """Real result of one approval-gated command in a C2 container."""
 
     event: C2Event
     exit_code: int | None
@@ -380,7 +392,15 @@ async def create_c2_session(
             "real": True,
         },
     )
-    await sync_c2_session_node(db, session)
+    await sync_c2_session_node(
+        db,
+        session,
+        source="agent"
+        if actor_type == "agent"
+        else "playbook"
+        if actor_type == "playbook"
+        else "manual",
+    )
     await _emit_session_updated(db, session, now=now)
     return session
 
@@ -571,6 +591,119 @@ async def install_persistence(
     )
 
 
+async def execute_c2_command(
+    db: AsyncSession,
+    *,
+    session: C2Session,
+    command: str | list[str],
+    runtime: SandboxRuntime,
+    settings: Settings,
+    metadata: dict[str, Any] | None = None,
+    actor_type: str = "agent",
+    actor_id: uuid.UUID | str | None = None,
+    approval_id: uuid.UUID | None = None,
+) -> C2ExecutionResult:
+    """Execute one approval-gated command inside an active C2 session container."""
+
+    if session.status not in {"listening", "checked_in", "shell_open"}:
+        raise AppError("conflict", "C2 session is not active", status_code=409)
+    container_id = (session.session_metadata or {}).get("listener_container_id")
+    if not isinstance(container_id, str) or not container_id:
+        raise AppError("conflict", "C2 session has no running container", status_code=409)
+    argv = normalize_c2_command(command)
+    clean_metadata = validate_c2_metadata(metadata)
+    asset = await db.get(TargetAsset, session.target_asset_id)
+    if asset is None:
+        raise AppError("not_found", "target asset not found", status_code=404)
+    engagement = await engagement_for_activity(db, session.engagement_id)
+    await ensure_engagement_ready_for_execution(db, engagement)
+    await enforce_target_scope(
+        db,
+        engagement_id=session.engagement_id,
+        target=asset.value,
+        tool="c2.exec",
+        settings=settings,
+        actor_type=actor_type,
+        actor_id=actor_id,
+    )
+    redacted_command = redact_text(shlex.join(argv))
+    started_at = datetime.now(UTC)
+    try:
+        result: ExecResult | None = await runtime.exec(
+            session_id=session.id,
+            container_id=container_id,
+            command=list(argv),
+            cwd=settings.sandbox_workspace_root,
+            timeout_seconds=settings.sandbox_timeout_seconds,
+        )
+        exec_error: str | None = None
+    except SandboxError as exc:
+        result = None
+        exec_error = redact_text(str(exc))[:500]
+    exit_code = result.exit_code if result is not None else None
+    stdout = redact_text(result.stdout if result is not None else "")[:8_000]
+    stderr = redact_text(result.stderr if result is not None else (exec_error or ""))[:2_000]
+    duration_ms = result.duration_ms if result is not None else 0
+    event = await _add_event(
+        db,
+        session,
+        kind="command_executed" if exit_code == 0 else "command_failed",
+        payload={
+            "real": True,
+            "command": redacted_command,
+            "exit_code": exit_code,
+            "stdout": stdout,
+            "stderr": stderr,
+            "duration_ms": duration_ms,
+            "approval_id": str(approval_id) if approval_id is not None else None,
+            "metadata": clean_metadata,
+            "started_at": started_at.isoformat(),
+        },
+    )
+    now = datetime.now(UTC)
+    session.last_checkin_at = now
+    session.updated_at = now
+    if session.status == "listening":
+        session.status = "checked_in"
+    await write_log(
+        db,
+        engagement_id=session.engagement_id,
+        source="c2",
+        level="info" if exit_code == 0 else "warning",
+        message=("C2 command executed" if exit_code == 0 else "C2 command failed"),
+        attrs={
+            "c2_session_id": str(session.id),
+            "command": redacted_command,
+            "exit_code": exit_code,
+            "approval_id": str(approval_id) if approval_id is not None else None,
+            "real": True,
+        },
+    )
+    await write_audit_log(
+        db,
+        action="c2.exec",
+        actor_type=actor_type,
+        actor_id=actor_id,
+        engagement_id=session.engagement_id,
+        subject_type="c2_session",
+        subject_id=str(session.id),
+        attrs={
+            "command": redacted_command,
+            "exit_code": exit_code,
+            "approval_id": str(approval_id) if approval_id is not None else None,
+            "real": True,
+        },
+    )
+    await _emit_session_updated(db, session, now=now)
+    return C2ExecutionResult(
+        event=event,
+        exit_code=exit_code,
+        stdout=stdout,
+        stderr=stderr,
+        duration_ms=duration_ms,
+    )
+
+
 async def _related_active_shells(db: AsyncSession, c2_session_id: uuid.UUID) -> list[ShellSession]:
     result = await db.execute(
         select(ShellSession).where(
@@ -614,7 +747,11 @@ async def terminate_c2_session(
     previous_status = session.status
     session.status = "killed" if kill else "stopped"
     session.updated_at = now
-    await sync_c2_session_node(db, session)
+    await sync_c2_session_node(
+        db,
+        session,
+        source="agent" if actor_type == "agent" else "manual",
+    )
     await _add_event(
         db,
         session,
@@ -652,8 +789,10 @@ async def terminate_c2_session(
 
 
 __all__ = [
+    "C2ExecutionResult",
     "PersistenceResult",
     "create_c2_session",
+    "execute_c2_command",
     "install_persistence",
     "list_c2_events",
     "list_c2_sessions",

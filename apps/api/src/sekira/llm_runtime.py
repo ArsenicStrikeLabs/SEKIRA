@@ -68,6 +68,12 @@ class AgentRuntimeSettings(Protocol):
     agent_default_max_tool_calls: int
     agent_default_max_duration_seconds: int
     agent_max_observation_chars: int
+    agent_observation_history_limit: int
+    agent_invalid_response_retries: int
+    agent_htn_enabled: bool
+    agent_htn_max_replans: int
+    agent_ast_enabled: bool
+    agent_ast_bon_candidates: int
 
 
 @dataclass(slots=True)
@@ -444,10 +450,14 @@ async def complete_with_fallback(
     budget: BudgetGuard | None = None,
     use_fallback: bool = True,
     max_tokens_override: int | None = None,
+    enable_thinking_override: bool | None = None,
 ) -> LLMCompletion:
     """Call a profile's primary model then fallbacks, recording every attempt."""
 
     params = parse_profile_params(profile.params)
+    resolved_enable_thinking = (
+        params.enable_thinking if enable_thinking_override is None else enable_thinking_override
+    )
     fallback_models = list(profile.fallback or []) if use_fallback else []
     model_entries = [profile.model, *fallback_models]
     try:
@@ -546,7 +556,7 @@ async def complete_with_fallback(
                 max_tokens=max_tokens,
                 top_p=params.top_p,
                 timeout_s=params.timeout_s,
-                enable_thinking=params.enable_thinking,
+                enable_thinking=resolved_enable_thinking,
                 base_url=profile.base_url if same_provider_as_primary else None,
                 api_key=attempt_api_key if same_provider_as_primary else None,
                 include_stream_usage=not retried_stream_usage,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +20,9 @@ from sekira.graph import (
     create_snapshot,
     diff_snapshot,
     find_paths,
+    graph_frontier,
+    graph_neighbors,
+    graph_subgraph,
     list_graph,
     list_snapshots,
     load_snapshot,
@@ -28,6 +32,7 @@ from sekira.graph import (
 from sekira.graph.schemas import (
     GraphEdgeCreateRequest,
     GraphEdgeOut,
+    GraphNeighborhoodOut,
     GraphNodeCreateRequest,
     GraphNodeOut,
     GraphOut,
@@ -35,6 +40,7 @@ from sekira.graph.schemas import (
     GraphSnapshotCreateRequest,
     GraphSnapshotDiffOut,
     GraphSnapshotOut,
+    GraphSubgraphRequest,
 )
 
 router = APIRouter(tags=["graph"])
@@ -49,6 +55,9 @@ async def get_graph(
     stage: str | None = Query(default=None, max_length=64),
     technique: str | None = Query(default=None, max_length=32),
     company_id: uuid.UUID | None = Query(default=None),
+    lifecycle_status: str | None = Query(default=None, max_length=24),
+    edge_status: str | None = Query(default=None, max_length=16),
+    scope_status: str | None = Query(default=None, max_length=24),
     context: AuthContext = Depends(get_current_auth),
     db: AsyncSession = Depends(get_db),
 ) -> GraphOut:
@@ -62,6 +71,9 @@ async def get_graph(
         stage=stage,
         technique=technique,
         company_id=company_id,
+        lifecycle_status=lifecycle_status,
+        edge_status=edge_status,
+        scope_status=scope_status,
     )
     return GraphOut(
         nodes=[GraphNodeOut.from_node(node) for node in nodes],
@@ -85,6 +97,11 @@ async def post_graph_node(
     settings: Settings = Depends(get_settings),
 ) -> GraphNodeOut:
     await require_engagement_write(db, engagement_id, context)
+    freshness: dict[str, Any] = {}
+    if "last_verified_at" in payload.model_fields_set:
+        freshness["last_verified_at"] = payload.last_verified_at
+    if "valid_until" in payload.model_fields_set:
+        freshness["valid_until"] = payload.valid_until
     node = await upsert_node(
         db,
         engagement_id=engagement_id,
@@ -95,10 +112,12 @@ async def post_graph_node(
         source=payload.source,
         company_id=payload.company_id,
         evidence_artifact_id=payload.evidence_artifact_id,
+        lifecycle_status=payload.lifecycle_status,
         settings=settings,
         enforce_scope=True,
         actor_type="user",
         actor_id=context.user.id,
+        **freshness,
     )
     await db.commit()
     return GraphNodeOut.from_node(node)
@@ -117,6 +136,9 @@ async def post_graph_edge(
     settings: Settings = Depends(get_settings),
 ) -> GraphEdgeOut:
     await require_engagement_write(db, engagement_id, context)
+    freshness: dict[str, Any] = {}
+    if "last_verified_at" in payload.model_fields_set:
+        freshness["last_verified_at"] = payload.last_verified_at
     edge = await upsert_edge(
         db,
         engagement_id=engagement_id,
@@ -127,10 +149,12 @@ async def post_graph_edge(
         confidence=payload.confidence,
         source=payload.source,
         evidence_artifact_id=payload.evidence_artifact_id,
+        status=payload.status,
         settings=settings,
         enforce_scope=True,
         actor_type="user",
         actor_id=context.user.id,
+        **freshness,
     )
     await db.commit()
     return GraphEdgeOut.from_edge(edge)
@@ -165,6 +189,77 @@ async def get_graph_paths(
         start_node_id=start,
         objective_node_id=objective,
         company_id=company_id,
+    )
+
+
+@router.get(
+    "/engagements/{engagement_id}/graph/frontier",
+    response_model=GraphNeighborhoodOut,
+)
+async def get_graph_frontier(
+    engagement_id: uuid.UUID,
+    objective_id: uuid.UUID | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=200),
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> GraphNeighborhoodOut:
+    await require_engagement_read(db, engagement_id, context)
+    result = await graph_frontier(
+        db, engagement_id=engagement_id, objective_id=objective_id, limit=limit
+    )
+    return GraphNeighborhoodOut(
+        nodes=[GraphNodeOut.model_validate(node) for node in result["nodes"]],
+        edges=[GraphEdgeOut.model_validate(edge) for edge in result["edges"]],
+    )
+
+
+@router.get(
+    "/engagements/{engagement_id}/graph/nodes/{node_id}/neighbors",
+    response_model=GraphNeighborhoodOut,
+)
+async def get_graph_neighbors(
+    engagement_id: uuid.UUID,
+    node_id: uuid.UUID,
+    depth: int = Query(default=1, ge=1, le=3),
+    limit: int = Query(default=100, ge=1, le=200),
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> GraphNeighborhoodOut:
+    await require_engagement_read(db, engagement_id, context)
+    result = await graph_neighbors(
+        db,
+        engagement_id=engagement_id,
+        node_id=node_id,
+        depth=depth,
+        limit=limit,
+    )
+    return GraphNeighborhoodOut(
+        nodes=[GraphNodeOut.model_validate(node) for node in result["nodes"]],
+        edges=[GraphEdgeOut.model_validate(edge) for edge in result["edges"]],
+    )
+
+
+@router.post(
+    "/engagements/{engagement_id}/graph/subgraph",
+    response_model=GraphNeighborhoodOut,
+)
+async def post_graph_subgraph(
+    engagement_id: uuid.UUID,
+    payload: GraphSubgraphRequest,
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> GraphNeighborhoodOut:
+    await require_engagement_read(db, engagement_id, context)
+    result = await graph_subgraph(
+        db,
+        engagement_id=engagement_id,
+        node_ids=list(payload.node_ids),
+        depth=payload.depth,
+        limit=payload.limit,
+    )
+    return GraphNeighborhoodOut(
+        nodes=[GraphNodeOut.model_validate(node) for node in result["nodes"]],
+        edges=[GraphEdgeOut.model_validate(edge) for edge in result["edges"]],
     )
 
 

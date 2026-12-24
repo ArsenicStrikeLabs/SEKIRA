@@ -12,6 +12,7 @@ from pydantic import (
 )
 
 from sekira.models import (
+    AgentDecision,
     AgentMessage,
     AgentRun,
     ToolCall,
@@ -110,4 +111,58 @@ class ToolCallOut(BaseModel):
             status=call.status,
             started_at=call.started_at,
             ended_at=call.ended_at,
+        )
+
+
+class AgentDecisionOut(BaseModel):
+    id: uuid.UUID
+    engagement_id: uuid.UUID
+    run_id: uuid.UUID
+    objective_id: uuid.UUID | None
+    task_id: uuid.UUID | None
+    parent_decision_id: uuid.UUID | None
+    iteration: int
+    chosen_index: int | None
+    thought: str | None
+    chosen_tool: str | None
+    chosen_arguments: dict[str, Any]
+    chosen_final: str | None
+    candidates: list[Any]
+    scores: dict[str, Any]
+    stage: str | None
+    tactic: str | None
+    technique: str | None
+    outcome: str | None
+    reward: float
+    reward_breakdown: dict[str, Any]
+    observation_summary: str | None
+    tool_call_id: uuid.UUID | None
+    created_at: datetime
+
+    @classmethod
+    def from_decision(cls, decision: AgentDecision) -> Self:
+        return cls(
+            id=decision.id,
+            engagement_id=decision.engagement_id,
+            run_id=decision.run_id,
+            objective_id=decision.objective_id,
+            task_id=decision.task_id,
+            parent_decision_id=decision.parent_decision_id,
+            iteration=decision.iteration,
+            chosen_index=decision.chosen_index,
+            thought=decision.thought,
+            chosen_tool=decision.chosen_tool,
+            chosen_arguments=decision.chosen_arguments or {},
+            chosen_final=decision.chosen_final,
+            candidates=decision.candidates or [],
+            scores=decision.scores or {},
+            stage=decision.stage.value if decision.stage is not None else None,
+            tactic=decision.tactic,
+            technique=decision.technique,
+            outcome=decision.outcome,
+            reward=decision.reward,
+            reward_breakdown=decision.reward_breakdown or {},
+            observation_summary=decision.observation_summary,
+            tool_call_id=decision.tool_call_id,
+            created_at=decision.created_at,
         )

@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 
 class EventType(StrEnum):
-    """Event names defined by the SSE contract in ``docs/dev/architecture/api-and-sse.md``."""
+    """Event names defined by the SSE/API event contract."""
 
     RUN_STARTED = "run.started"
     RUN_FINISHED = "run.finished"

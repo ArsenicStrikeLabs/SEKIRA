@@ -919,7 +919,10 @@ async def test_artifacts_config_and_skill_manifest(
         )
     for shared_bad in (
         {"database_url": "postgresql+asyncpg://change-me@postgres:5432/sekira"},
+        {"database_url": " "},
         {"redis_url": "redis://:change-me@redis:6379/0"},
+        {"redis_url": " "},
+        {"openbao_addr": " "},
         {"openbao_token": "change-me-token"},
         {"sandbox_backend": "docker"},
         {"artifact_store_backend": "memory"},

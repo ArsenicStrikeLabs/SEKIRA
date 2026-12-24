@@ -979,7 +979,8 @@ async def test_agent_c2_and_persistence_require_approval_and_operator_ops(
             ),
         )
         await session.commit()
-    assert deployed["operator_manual_only"] is True
+    assert deployed["operator_manual_only"] is False
+    assert deployed["agent_followup_allowed"] is True
     c2_id = deployed["c2_session_id"]
 
     # Operator spawns the terminal; agent is blocked from operating that C2 shell.
@@ -1065,10 +1066,61 @@ async def test_agent_c2_and_persistence_require_approval_and_operator_ops(
         )
         await session.commit()
     assert persisted["exit_code"] == 0
-    assert persisted["operator_manual_only"] is True
+    assert persisted["operator_manual_only"] is False
+    assert persisted["agent_followup_allowed"] is True
     events = await api_client.get(f"/api/v1/engagements/{engagement_id}/c2-sessions/{c2_id}/events")
     assert events.status_code == 200
     assert any(item["kind"] == "persistence_installed" for item in events.json())
+
+    exec_args = {
+        "c2_session_id": c2_id,
+        "command": ["echo", "agent-c2-exec"],
+    }
+    async with database.sessionmaker() as session:
+        objective_row = await session.get(Objective, UUID(objective_id))
+        assert objective_row is not None
+        ctx = ToolContext(
+            engagement_id=UUID(engagement_id),
+            run_id=uuid.uuid4(),
+            objective=objective_row,
+            settings=get_settings(),
+            sandbox_runtime=app.state.sandbox_runtime,
+        )
+        with pytest.raises(AppError) as exec_pending:
+            await TOOLS["c2.exec"].handler(
+                session,
+                ctx,
+                validate_tool_arguments(TOOLS["c2.exec"], exec_args),
+            )
+        assert exec_pending.value.code == "approval_required"
+        exec_approval = exec_pending.value.details["approval_id"]
+        await session.commit()
+    await api_client.post(
+        f"/api/v1/approvals/{exec_approval}/decide",
+        headers=ORIGIN,
+        json={"decision": "approved"},
+    )
+    async with database.sessionmaker() as session:
+        objective_row = await session.get(Objective, UUID(objective_id))
+        assert objective_row is not None
+        ctx = ToolContext(
+            engagement_id=UUID(engagement_id),
+            run_id=uuid.uuid4(),
+            objective=objective_row,
+            settings=get_settings(),
+            sandbox_runtime=app.state.sandbox_runtime,
+        )
+        executed_c2 = await TOOLS["c2.exec"].handler(
+            session,
+            ctx,
+            validate_tool_arguments(TOOLS["c2.exec"], {**exec_args, "approval_id": exec_approval}),
+        )
+        await session.commit()
+    assert executed_c2["exit_code"] == 0
+    assert "agent-c2-exec" in executed_c2["stdout"]
+    events = await api_client.get(f"/api/v1/engagements/{engagement_id}/c2-sessions/{c2_id}/events")
+    assert events.status_code == 200
+    assert any(item["kind"] == "command_executed" for item in events.json())
 
 
 class _FakeSecretStore:

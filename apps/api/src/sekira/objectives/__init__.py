@@ -490,6 +490,7 @@ async def create_run_for_objective(
     )
     if objective.status == ObjectiveStatus.DRAFT.value:
         objective.status = ObjectiveStatus.ACTIVE.value
+        await sync_objective_node(db, objective)
         await publish_objective_updated(db, objective, progress=0.0)
 
     run = AgentRun(
@@ -587,6 +588,7 @@ async def cancel_objective(
         )
     objective.status = ObjectiveStatus.CANCELLED.value
     objective.updated_at = datetime.now(UTC)
+    await sync_objective_node(db, objective)
     await publish_objective_updated(db, objective, progress=0.0)
     runs = list(
         (

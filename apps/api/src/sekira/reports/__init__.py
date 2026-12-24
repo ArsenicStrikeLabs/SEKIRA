@@ -144,8 +144,11 @@ No technique has been tested yet.
 - ATT&CK: {{ finding.attack_tactic or "—" }}{% if finding.attack_technique %} / {{ finding.attack_technique }}{% endif %}
 - Description: {{ finding.description or "—" }}
 - Impact: {{ finding.impact or "—" }}
+- Reproduction steps: {{ finding.reproduction_steps or "—" }}
 - Remediation: {{ finding.remediation or "—" }}
 - Evidence items: {{ finding.evidence | length }}
+{% for item in finding.evidence %}- Evidence: {{ item | tojson }}
+{% endfor %}
 {% else %}
 No findings recorded.
 {% endfor %}
@@ -237,7 +240,7 @@ _HTML_TEMPLATE = """<!doctype html>
 <h2>Findings</h2>
 {% for finding in findings %}
 <h3>{{ finding.title }}</h3>
-<p>{{ finding.severity }} · {{ finding.status }}{% if finding.cvss %} · CVSS {{ finding.cvss }}{% endif %} · {{ finding.attack_tactic or "—" }}{% if finding.attack_technique %} / {{ finding.attack_technique }}{% endif %}<br>{{ finding.description or "—" }}<br><strong>Impact:</strong> {{ finding.impact or "—" }}<br><strong>Remediation:</strong> {{ finding.remediation or "—" }}<br><strong>Evidence items:</strong> {{ finding.evidence | length }}</p>
+<p>{{ finding.severity }} · {{ finding.status }}{% if finding.cvss %} · CVSS {{ finding.cvss }}{% endif %} · {{ finding.attack_tactic or "—" }}{% if finding.attack_technique %} / {{ finding.attack_technique }}{% endif %}<br>{{ finding.description or "—" }}<br><strong>Impact:</strong> {{ finding.impact or "—" }}<br><strong>Reproduction steps:</strong> {{ finding.reproduction_steps or "—" }}<br><strong>Remediation:</strong> {{ finding.remediation or "—" }}<br><strong>Evidence items:</strong> {{ finding.evidence | length }}<br><strong>Evidence:</strong> {{ finding.evidence | tojson }}</p>
 {% else %}<p>No findings recorded.</p>{% endfor %}
 
 <h2>Detection Opportunities</h2>

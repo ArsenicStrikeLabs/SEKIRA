@@ -8,10 +8,17 @@ working without duplicating model definitions.
 from __future__ import annotations
 
 from sekira.agent.schemas import (
+    AgentDecisionOut,
     AgentMessageOut,
     AgentRunOut,
     CreateRunRequest,
     ToolCallOut,
+)
+from sekira.analytics.schemas import (
+    AgentPerformanceMetricsOut,
+    AttackHeatmapOut,
+    AttackPathDagOut,
+    KillchainFlowOut,
 )
 from sekira.approvals.schemas import (
     ApprovalDecisionRequest,
@@ -73,6 +80,7 @@ from sekira.findings.schemas import (
 from sekira.graph.schemas import (
     GraphEdgeCreateRequest,
     GraphEdgeOut,
+    GraphNeighborhoodOut,
     GraphNodeCreateRequest,
     GraphNodeOut,
     GraphOut,
@@ -81,6 +89,7 @@ from sekira.graph.schemas import (
     GraphSnapshotCreateRequest,
     GraphSnapshotDiffOut,
     GraphSnapshotOut,
+    GraphSubgraphRequest,
 )
 from sekira.killchain.schemas import (
     AttackCoverageOut,
@@ -123,6 +132,7 @@ from sekira.objectives.schemas import (
     ExecuteObjectiveRequest,
     ObjectiveCreateRequest,
     ObjectiveOut,
+    ObjectiveTaskOut,
     ObjectiveUpdateRequest,
     RunBudgetRequest,
 )
@@ -172,17 +182,21 @@ from sekira.users.schemas import (
 )
 
 __all__ = [
+    "AgentDecisionOut",
     "AgentMessageOut",
+    "AgentPerformanceMetricsOut",
     "AgentRunOut",
     "ApprovalDecisionRequest",
     "ApprovalOut",
     "ArtifactCreateRequest",
     "ArtifactOut",
     "AttackCoverageOut",
+    "AttackHeatmapOut",
     "AttackMatrixOut",
     "AttackMatrixTacticOut",
     "AttackMatrixTechniqueOut",
     "AttackMatrixTotalsOut",
+    "AttackPathDagOut",
     "AttackTacticCoverageOut",
     "AttackTechniqueCoverageOut",
     "AuditArchiveOut",
@@ -220,6 +234,7 @@ __all__ = [
     "FindingUpdateRequest",
     "GraphEdgeCreateRequest",
     "GraphEdgeOut",
+    "GraphNeighborhoodOut",
     "GraphNodeCreateRequest",
     "GraphNodeOut",
     "GraphOut",
@@ -228,10 +243,12 @@ __all__ = [
     "GraphSnapshotCreateRequest",
     "GraphSnapshotDiffOut",
     "GraphSnapshotOut",
+    "GraphSubgraphRequest",
     "KillChainCoverageOut",
     "KillChainStageCoverageOut",
     "KillSwitchOut",
     "KillchainEventOut",
+    "KillchainFlowOut",
     "KillchainTransitionRequest",
     "LLMMetricsOut",
     "LLMModelStatsOut",
@@ -253,6 +270,7 @@ __all__ = [
     "McpToolPermissionOut",
     "ObjectiveCreateRequest",
     "ObjectiveOut",
+    "ObjectiveTaskOut",
     "ObjectiveUpdateRequest",
     "PlaybookCreateRequest",
     "PlaybookOut",

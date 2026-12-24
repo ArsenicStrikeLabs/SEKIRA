@@ -78,11 +78,16 @@ def validate_action_text(value: str, field: str, *, limit: int = 128) -> str:
 
 
 def _parse_actor_uuid(value: str | None) -> uuid.UUID | None:
-    """Extract a user UUID from ``<uuid>`` or ``actor:<uuid>`` actor markers."""
+    """Extract a user UUID only from explicit ``actor:<uuid>`` markers.
 
-    if value is None:
+    Bare UUIDs can be non-user identifiers (for example ``run:<run_id>`` was
+    previously sent bare from MCP approvals); never interpret those as a
+    ``users.id`` foreign key.
+    """
+
+    if value is None or not value.startswith("actor:"):
         return None
-    candidate = value.removeprefix("actor:")
+    candidate = value[len("actor:") :]
     try:
         return uuid.UUID(candidate)
     except ValueError:
