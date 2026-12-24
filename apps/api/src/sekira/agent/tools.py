@@ -370,7 +370,7 @@ class GraphNeighborsArgs(BaseModel):
 
     node_id: uuid.UUID
     depth: int = Field(default=1, ge=1, le=3)
-    limit: int = Field(default=50, ge=1, le=200)
+    limit: int = Field(default=100, ge=1, le=200)
 
 
 class GraphSubgraphArgs(BaseModel):
@@ -378,7 +378,7 @@ class GraphSubgraphArgs(BaseModel):
 
     node_ids: list[uuid.UUID] = Field(min_length=1, max_length=20)
     depth: int = Field(default=1, ge=1, le=3)
-    limit: int = Field(default=50, ge=1, le=200)
+    limit: int = Field(default=100, ge=1, le=200)
 
 
 @dataclass(frozen=True, slots=True)

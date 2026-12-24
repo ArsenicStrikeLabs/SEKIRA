@@ -427,6 +427,14 @@ async def test_lag_queries_and_analytics_read_models(
     )
     assert neighbors.status_code == 200
     assert len(neighbors.json()["nodes"]) >= 3
+    subgraph = await api_client.post(
+        f"/api/v1/engagements/{engagement_id}/graph/subgraph",
+        headers=ORIGIN,
+        json={"node_ids": [entry_id, host_id], "depth": 2, "limit": 2},
+    )
+    assert subgraph.status_code == 200, subgraph.text
+    assert len(subgraph.json()["nodes"]) <= 2
+    assert len(subgraph.json()["edges"]) <= 2
 
     finding = await api_client.post(
         f"/api/v1/engagements/{engagement_id}/findings",
@@ -725,7 +733,6 @@ async def test_executor_repair_retry_recovers_invalid_response(
                     "title": "Repair objective",
                     "target_stage": "reconnaissance",
                     "risk_level": "low",
-                    "status": "active",
                 },
             )
             assert objective.status_code == 201, objective.text
@@ -767,3 +774,44 @@ async def test_executor_repair_retry_recovers_invalid_response(
             assert decisions.status_code == 200
             assert len(decisions.json()) == 1
             assert decisions.json()[0]["outcome"] == "final"
+
+
+@pytest.mark.asyncio
+async def test_objective_draft_to_active_syncs_lag(
+    api_client: httpx.AsyncClient,
+    database: Database,
+    settings: Settings,
+    create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
+) -> None:
+    admin = await create_account(email="adr0008-objective-sync@example.com", roles=["admin"])
+    await _login(api_client, admin)
+    created = await _create_ready_engagement(api_client, name="Objective Sync")
+    engagement_id = created["engagement_id"]
+    objective_response = await api_client.post(
+        f"/api/v1/engagements/{engagement_id}/objectives",
+        headers=ORIGIN,
+        json={
+            "title": "Draft sync objective",
+            "target_stage": "reconnaissance",
+            "risk_level": "low",
+        },
+    )
+    assert objective_response.status_code == 201, objective_response.text
+    assert objective_response.json()["status"] == "draft"
+    objective_id = uuid.UUID(objective_response.json()["id"])
+
+    from sekira.models import Objective
+    from sekira.objectives import create_run_for_objective
+
+    async with database.sessionmaker() as session:
+        objective = await session.get(Objective, objective_id)
+        assert objective is not None
+        run = await create_run_for_objective(session, objective=objective, settings=settings)
+        assert run.objective_id == objective_id
+        await session.commit()
+
+    graph = await api_client.get(f"/api/v1/engagements/{engagement_id}/graph?kind=objective")
+    assert graph.status_code == 200
+    node = next(item for item in graph.json()["nodes"] if item["kind"] == "objective")
+    assert node["properties"]["objective_id"] == str(objective_id)
+    assert node["properties"]["status"] == "active"

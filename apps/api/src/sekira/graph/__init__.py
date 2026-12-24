@@ -1724,65 +1724,90 @@ async def graph_neighbors(
 
     if depth < 1 or depth > 3:
         raise AppError("validation_error", "depth must be between 1 and 3", status_code=422)
-    start_node = await load_node(db, node_id, engagement_id=engagement_id)
-    all_nodes = list(
-        (
-            await db.execute(
-                select(GraphNode).where(
-                    GraphNode.engagement_id == engagement_id,
-                    GraphNode.scope_status != "out_of_scope",
-                )
-            )
-        ).scalars()
-    )
-    allowed_by_id = {node.id: node for node in all_nodes}
-    if start_node.scope_status == "out_of_scope" or node_id not in allowed_by_id:
-        return {"nodes": [], "edges": []}
     limit = max(1, min(limit, 200))
-    visited = {node_id}
-    frontier = {node_id}
+    start_node = await load_node(db, node_id, engagement_id=engagement_id)
+    if start_node.scope_status == "out_of_scope":
+        return {"nodes": [], "edges": []}
+    edge_limit = max(limit * 4, 100)
+    visited: dict[uuid.UUID, GraphNode] = {start_node.id: start_node}
+    frontier: set[uuid.UUID] = {start_node.id}
     for _ in range(depth):
         if not frontier or len(visited) >= limit:
             break
         edges = list(
             (
                 await db.execute(
-                    select(GraphEdge).where(
+                    select(GraphEdge)
+                    .where(
                         GraphEdge.engagement_id == engagement_id,
                         GraphEdge.status != GraphEdgeStatus.STALE.value,
                         GraphEdge.scope_status != "out_of_scope",
                         (GraphEdge.src_node_id.in_(frontier))
                         | (GraphEdge.dst_node_id.in_(frontier)),
                     )
+                    .order_by(
+                        GraphEdge.confidence.desc(),
+                        GraphEdge.first_seen.asc(),
+                        GraphEdge.id.asc(),
+                    )
+                    .limit(edge_limit)
+                )
+            ).scalars()
+        )
+        candidate_ids: set[uuid.UUID] = set()
+        for edge in edges:
+            for endpoint in (edge.src_node_id, edge.dst_node_id):
+                if endpoint not in visited:
+                    candidate_ids.add(endpoint)
+        remaining = limit - len(visited)
+        if not candidate_ids or remaining <= 0:
+            break
+        next_nodes = list(
+            (
+                await db.execute(
+                    select(GraphNode)
+                    .where(
+                        GraphNode.engagement_id == engagement_id,
+                        GraphNode.id.in_(candidate_ids),
+                        GraphNode.scope_status != "out_of_scope",
+                    )
+                    .order_by(
+                        GraphNode.confidence.desc(),
+                        GraphNode.last_seen.desc(),
+                        GraphNode.id.asc(),
+                    )
+                    .limit(remaining)
                 )
             ).scalars()
         )
         next_frontier: set[uuid.UUID] = set()
-        for edge in edges:
-            if edge.src_node_id not in allowed_by_id or edge.dst_node_id not in allowed_by_id:
-                continue
-            for endpoint in (edge.src_node_id, edge.dst_node_id):
-                if endpoint not in visited and len(visited) < limit:
-                    visited.add(endpoint)
-                    next_frontier.add(endpoint)
+        for node in next_nodes:
+            visited[node.id] = node
+            next_frontier.add(node.id)
         frontier = next_frontier
-    node_ids = visited
-    nodes = [allowed_by_id[id_] for id_ in node_ids if id_ in allowed_by_id]
+    node_ids = set(visited)
     edges = list(
         (
             await db.execute(
-                select(GraphEdge).where(
+                select(GraphEdge)
+                .where(
                     GraphEdge.engagement_id == engagement_id,
                     GraphEdge.status != GraphEdgeStatus.STALE.value,
                     GraphEdge.scope_status != "out_of_scope",
                     GraphEdge.src_node_id.in_(node_ids),
                     GraphEdge.dst_node_id.in_(node_ids),
                 )
+                .order_by(
+                    GraphEdge.confidence.desc(),
+                    GraphEdge.first_seen.asc(),
+                    GraphEdge.id.asc(),
+                )
+                .limit(edge_limit)
             )
         ).scalars()
     )
     return {
-        "nodes": [_serialize_node(node) for node in nodes],
+        "nodes": [_serialize_node(node) for node in visited.values()],
         "edges": [_serialize_edge(edge) for edge in edges],
     }
 
@@ -1799,21 +1824,33 @@ async def graph_subgraph(
 
     if not node_ids:
         return {"nodes": [], "edges": []}
+    limit = max(1, min(limit, 200))
     merged_nodes: dict[str, Any] = {}
     merged_edges: dict[str, Any] = {}
     for node_id in node_ids[:20]:
+        remaining = limit - len(merged_nodes)
+        if remaining <= 0:
+            break
+        node_limit = remaining + (1 if str(node_id) in merged_nodes else 0)
         result = await graph_neighbors(
             db,
             engagement_id=engagement_id,
             node_id=node_id,
             depth=depth,
-            limit=limit,
+            limit=node_limit,
         )
         for node in result["nodes"]:
+            if len(merged_nodes) >= limit and node["id"] not in merged_nodes:
+                break
             merged_nodes[node["id"]] = node
         for edge in result["edges"]:
+            if len(merged_edges) >= limit and edge["id"] not in merged_edges:
+                break
             merged_edges[edge["id"]] = edge
-    return {"nodes": list(merged_nodes.values()), "edges": list(merged_edges.values())}
+    return {
+        "nodes": list(merged_nodes.values())[:limit],
+        "edges": list(merged_edges.values())[:limit],
+    }
 
 
 async def sync_objective_node(
