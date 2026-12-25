@@ -15,7 +15,18 @@ async function login(page: import("@playwright/test").Page, email: string, secre
   await page.getByLabel("Authenticator code").fill(totpCode(secret));
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/\/$/);
-  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+  const meResponse = await page.request.get("/api/v1/me");
+  expect(meResponse.ok()).toBeTruthy();
+  const me = (await meResponse.json()) as { nickname: string };
+
+  const welcome = page.getByRole("dialog", { name: /Welcome back/ });
+  await expect(welcome).toBeVisible();
+  await welcome.getByRole("button", { name: "Enter workspace" }).click();
+
+  await expect(page.getByRole("navigation", { name: "Primary navigation" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Dashboard", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Account menu" })).toContainText(me.nickname);
+  await expect(page.getByText(email)).toHaveCount(0);
 }
 
 test("login page renders local auth form", async ({ page }) => {
@@ -35,6 +46,7 @@ test("anonymous visitors are redirected to the login page", async ({ page }) => 
 
 test("real login creates an authenticated session", async ({ page }) => {
   await login(page, ADMIN_EMAIL, ADMIN_SECRET);
+  await expect(page.getByText("Administration")).toBeVisible();
   await page.goto("/unknown-route");
   await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
   const users = await page.request.get("/api/v1/users");
@@ -43,8 +55,10 @@ test("real login creates an authenticated session", async ({ page }) => {
   expect(me.status()).toBe(200);
 });
 
-test("viewer role is denied admin API access", async ({ page }) => {
+test("viewer role is denied admin API access and admin navigation", async ({ page }) => {
   await login(page, VIEWER_EMAIL, VIEWER_SECRET);
+  await expect(page.getByText("Administration")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Kill switch" })).toHaveCount(0);
   const users = await page.request.get("/api/v1/users");
   expect(users.status()).toBe(403);
 });

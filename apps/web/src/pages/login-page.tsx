@@ -33,6 +33,11 @@ export function LoginPage() {
     mutationFn: (values: LoginFormValues) => login(values),
     onSuccess: (data) => {
       queryClient.setQueryData(meQueryKey, data.user);
+      try {
+        window.sessionStorage.setItem("sekira:login-welcome", "1");
+      } catch {
+        // Session storage can be unavailable in restricted browser contexts.
+      }
       void router.navigate({ to: "/" });
     },
   });

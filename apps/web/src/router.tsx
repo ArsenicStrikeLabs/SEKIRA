@@ -1,14 +1,16 @@
-import type { QueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   createRootRouteWithContext,
   createRoute,
   createRouter,
   isRedirect,
-  Link,
   Outlet,
   redirect,
+  useRouter,
+  type ErrorComponentProps,
 } from "@tanstack/react-router";
 
+import { AppShell } from "@/components/layout/app-shell";
 import { Button } from "@/components/ui/button";
 import { meQueryOptions } from "@/lib/queries";
 import { LoginPage } from "@/pages/login-page";
@@ -54,9 +56,24 @@ const loginRoute = createRoute({
   component: LoginPage,
 });
 
-const routeTree = rootRoute.addChildren([loginRoute]);
+const dashboardRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  component: AppShell,
+});
 
-function ErrorPage({ error }: { error: unknown }) {
+const routeTree = rootRoute.addChildren([loginRoute, dashboardRoute]);
+
+export function ErrorPage({ error, reset }: ErrorComponentProps) {
+  const router = useRouter();
+  const queryClient = useQueryClient();
+
+  function handleRetry() {
+    reset();
+    queryClient.resetQueries();
+    void router.navigate({ to: "/" }).then(() => router.invalidate());
+  }
+
   return (
     <main className="flex min-h-screen items-center justify-center p-6">
       <div className="max-w-md space-y-4 text-center">
@@ -69,8 +86,8 @@ function ErrorPage({ error }: { error: unknown }) {
         <p className="text-[12px] text-[var(--sub)]">
           {error instanceof Error ? error.message : "Unexpected application error."}
         </p>
-        <Button asChild>
-          <Link to="/">Try again</Link>
+        <Button type="button" onClick={handleRetry}>
+          Try again
         </Button>
       </div>
     </main>

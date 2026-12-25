@@ -57,4 +57,36 @@ describe("LoginForm", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("invalid email");
     expect(screen.getByRole("button", { name: /authenticating/i })).toBeDisabled();
   });
+
+  it("walks Enter focus through missing fields before submitting", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(<LoginForm onSubmit={onSubmit} />);
+
+    const email = screen.getByLabelText("Email");
+    const password = screen.getByLabelText("Password");
+    const totp = screen.getByLabelText("Authenticator code");
+
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(email).toHaveFocus();
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.change(email, { target: { value: "operator@example.com" } });
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(password).toHaveFocus();
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.change(password, { target: { value: "correct-horse-battery" } });
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(totp).toHaveFocus();
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.change(totp, { target: { value: "123456" } });
+    fireEvent.keyDown(window, { key: "Enter" });
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit).toHaveBeenCalledWith({
+      email: "operator@example.com",
+      password: "correct-horse-battery",
+      totpCode: "123456",
+    });
+  });
 });
