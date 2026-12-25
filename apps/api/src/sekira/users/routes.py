@@ -49,6 +49,7 @@ async def post_user(
         db,
         settings,
         email=str(payload.email),
+        nickname=payload.nickname,
         password=payload.password.get_secret_value(),
         roles=payload.roles,
     )
@@ -59,7 +60,11 @@ async def post_user(
         actor_id=context.user.id,
         subject_type="user",
         subject_id=str(created.user.id),
-        attrs={"email": created.user.email, "roles": sorted(r.name for r in created.user.roles)},
+        attrs={
+            "email": created.user.email,
+            "nickname": created.user.nickname,
+            "roles": sorted(r.name for r in created.user.roles),
+        },
         ip=client_ip(request),
     )
     await db.commit()
@@ -85,6 +90,7 @@ async def patch_user(
         db,
         user,
         actor_id=context.user.id,
+        nickname=payload.nickname,
         is_active=payload.is_active,
         roles=payload.roles,
     )
@@ -96,6 +102,7 @@ async def patch_user(
         subject_type="user",
         subject_id=str(updated.id),
         attrs={
+            "nickname": updated.nickname,
             "is_active": updated.is_active,
             "roles": sorted(role.name for role in updated.roles),
         },

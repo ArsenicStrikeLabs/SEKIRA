@@ -27,6 +27,7 @@ class UserOut(BaseModel):
 
     id: uuid.UUID
     email: str
+    nickname: str
     roles: list[str]
     is_active: bool
     created_at: datetime
@@ -36,18 +37,38 @@ class UserOut(BaseModel):
         return cls(
             id=user.id,
             email=user.email,
+            nickname=user.nickname,
             roles=sorted(role.name for role in user.roles),
             is_active=user.is_active,
             created_at=user.created_at,
         )
 
 
+def _normalize_nickname_field(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError("nickname must not be blank")
+    if any(character.isspace() for character in normalized):
+        raise ValueError("nickname must not contain spaces")
+    return normalized
+
+
 class CreateUserRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     email: EmailStr
+    nickname: str = Field(min_length=1, max_length=256)
     password: SecretStr = Field(min_length=1, max_length=128)
     roles: list[Role] = Field(min_length=1)
+
+    @field_validator("nickname")
+    @classmethod
+    def _clean_nickname(cls, nickname: str) -> str:
+        normalized = _normalize_nickname_field(nickname)
+        assert normalized is not None
+        return normalized
 
     @field_validator("roles")
     @classmethod
@@ -71,8 +92,14 @@ class UserTotpResetResponse(BaseModel):
 class UpdateUserRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    nickname: str | None = Field(default=None, min_length=1, max_length=256)
     is_active: bool | None = None
     roles: list[Role] | None = None
+
+    @field_validator("nickname")
+    @classmethod
+    def _clean_nickname(cls, nickname: str | None) -> str | None:
+        return _normalize_nickname_field(nickname)
 
     @field_validator("roles")
     @classmethod
@@ -86,6 +113,6 @@ class UpdateUserRequest(BaseModel):
 
     @model_validator(mode="after")
     def _at_least_one_field(self) -> Self:
-        if self.is_active is None and self.roles is None:
+        if self.nickname is None and self.is_active is None and self.roles is None:
             raise ValueError("at least one field must be provided")
         return self

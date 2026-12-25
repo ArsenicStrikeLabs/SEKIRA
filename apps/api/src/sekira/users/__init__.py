@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from email_validator import EmailNotValidError, validate_email
 from sekira_core.roles import Role, normalize_roles
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -49,6 +49,19 @@ def validate_email_address(email: str) -> str:
     return normalize_email(normalized)
 
 
+def normalize_nickname(nickname: str) -> str:
+    normalized = nickname.strip()
+    if not normalized:
+        raise AppError("validation_error", "nickname is required", status_code=422)
+    if any(character.isspace() for character in normalized):
+        raise AppError("validation_error", "nickname must not contain spaces", status_code=422)
+    if len(normalized) > 256:
+        raise AppError(
+            "validation_error", "nickname must be at most 256 characters", status_code=422
+        )
+    return normalized
+
+
 async def _roles_by_name(db: AsyncSession, roles: frozenset[Role]) -> list[RoleModel]:
     result = await db.execute(select(RoleModel).where(RoleModel.name.in_([r.value for r in roles])))
     records = list(result.scalars())
@@ -68,10 +81,12 @@ async def create_user(
     settings: Settings,
     *,
     email: str,
+    nickname: str,
     password: str,
     roles: list[str] | list[Role],
 ) -> CreatedUser:
     normalized_email = validate_email_address(email)
+    normalized_nickname = normalize_nickname(nickname)
     try:
         role_set = normalize_roles(roles)
     except ValueError as exc:
@@ -86,11 +101,17 @@ async def create_user(
     existing = await db.execute(select(User.id).where(User.email == normalized_email))
     if existing.scalar_one_or_none() is not None:
         raise AppError("conflict", "email already registered", status_code=409)
+    existing_nickname = await db.execute(
+        select(User.id).where(func.lower(User.nickname) == normalized_nickname.lower())
+    )
+    if existing_nickname.scalar_one_or_none() is not None:
+        raise AppError("conflict", "nickname already registered", status_code=409)
 
     secret = generate_totp_secret()
     user = User(
         id=uuid.uuid4(),
         email=normalized_email,
+        nickname=normalized_nickname,
         password_hash=hash_password(password),
         totp_secret_enc=encrypt_totp_secret(secret, settings.totp_encryption_key),
         is_active=True,
@@ -100,7 +121,7 @@ async def create_user(
     try:
         await db.flush()
     except IntegrityError as exc:
-        raise AppError("conflict", "email already registered", status_code=409) from exc
+        raise AppError("conflict", "email or nickname already registered", status_code=409) from exc
     return CreatedUser(
         user=user,
         totp_secret=secret,
@@ -125,6 +146,7 @@ async def update_user(
     user: User,
     *,
     actor_id: uuid.UUID,
+    nickname: str | None = None,
     is_active: bool | None = None,
     roles: list[str] | list[Role] | None = None,
 ) -> User:
@@ -142,6 +164,17 @@ async def update_user(
     if locked is None:
         raise AppError("not_found", "user not found", status_code=404)
     user = locked
+
+    normalized_nickname = normalize_nickname(nickname) if nickname is not None else None
+    if normalized_nickname is not None:
+        duplicate_nickname = await db.execute(
+            select(User.id).where(
+                func.lower(User.nickname) == normalized_nickname.lower(),
+                User.id != user.id,
+            )
+        )
+        if duplicate_nickname.scalar_one_or_none() is not None:
+            raise AppError("conflict", "nickname already registered", status_code=409)
 
     if user.id == actor_id and is_active is False:
         raise AppError("conflict", "you cannot deactivate your own account", status_code=409)
@@ -184,6 +217,8 @@ async def update_user(
                 status_code=409,
             )
 
+    if normalized_nickname is not None:
+        user.nickname = normalized_nickname
     if is_active is not None:
         user.is_active = is_active
     if role_set is not None:
