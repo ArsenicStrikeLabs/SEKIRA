@@ -15,10 +15,17 @@ async function login(page: import("@playwright/test").Page, email: string, secre
   await page.getByLabel("Authenticator code").fill(totpCode(secret));
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/\/$/);
+  const meResponse = await page.request.get("/api/v1/me");
+  expect(meResponse.ok()).toBeTruthy();
+  const me = (await meResponse.json()) as { nickname: string };
+
+  const welcome = page.getByRole("dialog", { name: /Welcome back/ });
+  await expect(welcome).toBeVisible();
+  await welcome.getByRole("button", { name: "Enter workspace" }).click();
+
   await expect(page.getByRole("navigation", { name: "Primary navigation" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Dashboard", exact: true })).toBeVisible();
-  const expectedName = email === ADMIN_EMAIL ? "Administrator" : "Viewer";
-  await expect(page.getByRole("button", { name: "Account menu" })).toContainText(expectedName);
+  await expect(page.getByRole("button", { name: "Account menu" })).toContainText(me.nickname);
   await expect(page.getByText(email)).toHaveCount(0);
 }
 
