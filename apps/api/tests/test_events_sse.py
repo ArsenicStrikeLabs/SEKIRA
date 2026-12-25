@@ -415,6 +415,7 @@ async def test_resource_changed_is_engagement_scoped_and_anonymized(
                     headers=ORIGIN,
                     json={
                         "email": "rc-new-viewer@example.com",
+                        "nickname": "RCNewViewer",
                         "password": "another-long-password",
                         "roles": ["viewer"],
                     },

@@ -130,7 +130,7 @@ migrate:
 	cd apps/api && ../../.venv/bin/alembic upgrade head
 
 seed-admin:
-	.venv/bin/sekira create-user --email "$${SEKIRA_ADMIN_EMAIL:-admin@example.com}" --role admin
+	.venv/bin/sekira create-user --email "$${SEKIRA_ADMIN_EMAIL:-admin@example.com}" --nickname "$${SEKIRA_ADMIN_NICKNAME:-SEKIRAAdmin}" --role admin
 
 dev-api:
 	cd apps/api && ../../.venv/bin/alembic upgrade head && ../../.venv/bin/uvicorn sekira.main:app --reload --host 0.0.0.0 --port 8000

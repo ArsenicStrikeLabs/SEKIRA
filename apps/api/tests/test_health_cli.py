@@ -105,6 +105,8 @@ async def test_cli_create_user_list_and_check(database: Database, settings: Sett
         "create-user",
         "--email",
         "cli.operator@example.com",
+        "--nickname",
+        "CLI_Operator",
         "--password",
         "correct-horse-battery",
         "--role",
@@ -113,6 +115,7 @@ async def test_cli_create_user_list_and_check(database: Database, settings: Sett
     assert created.returncode == 0, created.stderr
     payload = json.loads(created.stdout)
     assert payload["email"] == "cli.operator@example.com"
+    assert payload["nickname"] == "CLI_Operator"
     assert payload["roles"] == ["operator"]
     assert payload["totp_secret"]
     assert payload["otpauth_uri"].startswith("otpauth://totp/")
@@ -149,6 +152,7 @@ async def test_cli_create_user_list_and_check(database: Database, settings: Sett
     assert listed.returncode == 0, listed.stderr
     listed_payload: list[dict[str, Any]] = json.loads(listed.stdout)
     assert [user["email"] for user in listed_payload] == ["cli.operator@example.com"]
+    assert listed_payload[0]["nickname"] == "CLI_Operator"
     assert "totp_secret" not in listed_payload[0]
 
     checked = _run_cli("check")

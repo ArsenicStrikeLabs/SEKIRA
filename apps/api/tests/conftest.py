@@ -204,12 +204,16 @@ def create_account(
         email: str = "admin@example.com",
         password: str = "correct-horse-battery",
         roles: list[str] | None = None,
+        nickname: str | None = None,
     ) -> CreatedUser:
+        local_part = email.split("@", 1)[0]
+        resolved_nickname = nickname or local_part
         async with database.sessionmaker() as session:
             created = await create_user(
                 session,
                 settings,
                 email=email,
+                nickname=resolved_nickname,
                 password=password,
                 roles=roles or ["admin"],
             )

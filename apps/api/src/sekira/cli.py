@@ -24,6 +24,12 @@ from sekira.errors import AppError
 from sekira.users import create_user, list_users, reencrypt_totp_secrets
 
 
+def _default_nickname(email: str) -> str:
+    local = email.split("@", 1)[0].strip()
+    compact = "".join(local.split())
+    return compact or "user"
+
+
 async def _create_user(args: argparse.Namespace) -> int:
     settings = get_settings()
     password = args.password
@@ -40,6 +46,7 @@ async def _create_user(args: argparse.Namespace) -> int:
                 session,
                 settings,
                 email=args.email,
+                nickname=args.nickname or _default_nickname(args.email),
                 password=password,
                 roles=args.role,
             )
@@ -47,6 +54,7 @@ async def _create_user(args: argparse.Namespace) -> int:
             output = {
                 "id": str(created.user.id),
                 "email": created.user.email,
+                "nickname": created.user.nickname,
                 "roles": sorted(role.name for role in created.user.roles),
                 "totp_secret": created.totp_secret,
                 "otpauth_uri": created.otpauth_uri,
@@ -81,6 +89,7 @@ async def _list_users() -> int:
                 {
                     "id": str(user.id),
                     "email": user.email,
+                    "nickname": user.nickname,
                     "roles": sorted(role.name for role in user.roles),
                     "is_active": user.is_active,
                     "created_at": user.created_at.isoformat(),
@@ -135,6 +144,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     create = subparsers.add_parser("create-user", help="create a local operator account")
     create.add_argument("--email", required=True)
+    create.add_argument(
+        "--nickname",
+        default=None,
+        help="unique nickname shown in the console, no spaces (defaults to the email local part)",
+    )
     create.add_argument(
         "--role",
         action="append",

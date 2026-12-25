@@ -95,6 +95,7 @@ class User(Base):
         UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
     )
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
+    nickname: Mapped[str] = mapped_column(String(256), nullable=False)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
     totp_secret_enc: Mapped[str] = mapped_column(Text, nullable=False)
     last_totp_step: Mapped[int | None] = mapped_column(BigInteger(), nullable=True)

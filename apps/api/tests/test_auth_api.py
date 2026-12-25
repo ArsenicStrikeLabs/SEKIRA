@@ -57,6 +57,7 @@ async def test_login_me_refresh_and_logout_cookie_flow(
     assert response.status_code == 200
     payload = response.json()
     assert payload["user"]["email"] == "admin@example.com"
+    assert payload["user"]["nickname"] == "admin"
     assert payload["user"]["roles"] == ["admin"]
     cookie = _cookie_attrs(response)
     assert "httponly" in cookie
@@ -67,6 +68,7 @@ async def test_login_me_refresh_and_logout_cookie_flow(
     me = await api_client.get("/api/v1/me")
     assert me.status_code == 200
     assert me.json()["email"] == "admin@example.com"
+    assert me.json()["nickname"] == "admin"
     assert me.headers["cache-control"] == "no-store"
     assert me.headers["x-sekira-authenticated"] == "1"
 
@@ -200,12 +202,14 @@ async def test_rbac_admin_only_user_management_and_totp_provisioning(
         "/api/v1/users",
         json={
             "email": "new.operator@example.com",
+            "nickname": "NewOperator",
             "password": "another-long-password",
             "roles": ["operator"],
         },
     )
     assert created.status_code == 201, created.text
     payload = created.json()
+    assert payload["user"]["nickname"] == "NewOperator"
     assert payload["user"]["roles"] == ["operator"]
     assert payload["totp_secret"]
     assert payload["otpauth_uri"].startswith("otpauth://totp/")
@@ -225,6 +229,11 @@ async def test_rbac_admin_only_user_management_and_totp_provisioning(
     # Switch back to the admin and exercise the update path.
     assert (await _login(api_client, admin, step_offset=1)).status_code == 200
     viewer_id = viewer.user.id
+    renamed = await api_client.patch(
+        f"/api/v1/users/{viewer_id}", json={"nickname": "RenamedViewer"}
+    )
+    assert renamed.status_code == 200
+    assert renamed.json()["nickname"] == "RenamedViewer"
     promoted = await api_client.patch(f"/api/v1/users/{viewer_id}", json={"roles": ["operator"]})
     assert promoted.status_code == 200
     assert promoted.json()["roles"] == ["operator"]
@@ -258,6 +267,7 @@ async def test_user_input_validation_and_conflicts(
         "/api/v1/users",
         json={
             "email": "admin@example.com",
+            "nickname": "Duplicate",
             "password": "another-long-password",
             "roles": ["viewer"],
         },
@@ -265,9 +275,61 @@ async def test_user_input_validation_and_conflicts(
     assert duplicate.status_code == 409
     assert duplicate.json()["error"]["code"] == "conflict"
 
+    duplicate_nickname = await api_client.post(
+        "/api/v1/users",
+        json={
+            "email": "duplicate.nick@example.com",
+            "nickname": "ADMIN",
+            "password": "another-long-password",
+            "roles": ["viewer"],
+        },
+    )
+    assert duplicate_nickname.status_code == 409
+    assert duplicate_nickname.json()["error"]["code"] == "conflict"
+
+    missing_nickname = await api_client.post(
+        "/api/v1/users",
+        json={
+            "email": "noname@example.com",
+            "password": "another-long-password",
+            "roles": ["viewer"],
+        },
+    )
+    assert missing_nickname.status_code == 422
+    assert missing_nickname.json()["error"]["code"] == "validation_error"
+
+    blank_nickname = await api_client.post(
+        "/api/v1/users",
+        json={
+            "email": "blankname@example.com",
+            "nickname": "   ",
+            "password": "another-long-password",
+            "roles": ["viewer"],
+        },
+    )
+    assert blank_nickname.status_code == 422
+    assert blank_nickname.json()["error"]["code"] == "validation_error"
+
+    spaced_nickname = await api_client.post(
+        "/api/v1/users",
+        json={
+            "email": "spaced@example.com",
+            "nickname": "No Spaces",
+            "password": "another-long-password",
+            "roles": ["viewer"],
+        },
+    )
+    assert spaced_nickname.status_code == 422
+    assert spaced_nickname.json()["error"]["code"] == "validation_error"
+
     weak = await api_client.post(
         "/api/v1/users",
-        json={"email": "weak@example.com", "password": "short", "roles": ["viewer"]},
+        json={
+            "email": "weak@example.com",
+            "nickname": "WeakUser",
+            "password": "short",
+            "roles": ["viewer"],
+        },
     )
     assert weak.status_code == 422
     assert weak.json()["error"]["code"] == "validation_error"
@@ -276,6 +338,7 @@ async def test_user_input_validation_and_conflicts(
         "/api/v1/users",
         json={
             "email": "badrole@example.com",
+            "nickname": "BadRole",
             "password": "another-long-password",
             "roles": ["root"],
         },
@@ -283,13 +346,19 @@ async def test_user_input_validation_and_conflicts(
     assert bad_role.status_code == 422
     bad_email = await api_client.post(
         "/api/v1/users",
-        json={"email": "not-an-email", "password": "another-long-password", "roles": ["viewer"]},
+        json={
+            "email": "not-an-email",
+            "nickname": "BadEmail",
+            "password": "another-long-password",
+            "roles": ["viewer"],
+        },
     )
     assert bad_email.status_code == 422
     extra = await api_client.post(
         "/api/v1/users",
         json={
             "email": "extra@example.com",
+            "nickname": "Extra",
             "password": "another-long-password",
             "roles": ["viewer"],
             "is_active": True,
