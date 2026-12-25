@@ -24,6 +24,18 @@ export function LoginForm({ onSubmit, error, pending = false }: LoginFormProps) 
   const [totpCode, setTotpCode] = useState("");
   const [toastError, setToastError] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const emailInputRef = useRef<HTMLInputElement | null>(null);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
+  const totpInputRef = useRef<HTMLInputElement | null>(null);
+  const emailValueRef = useRef(email);
+  const passwordValueRef = useRef(password);
+  const totpValueRef = useRef(totpCode);
+  const pendingRef = useRef(pending);
+  emailValueRef.current = email;
+  passwordValueRef.current = password;
+  totpValueRef.current = totpCode;
+  pendingRef.current = pending;
 
   function presentToast(message: string) {
     if (toastTimer.current !== null) {
@@ -53,6 +65,44 @@ export function LoginForm({ onSubmit, error, pending = false }: LoginFormProps) 
     [],
   );
 
+  useEffect(() => {
+    function handleEnterKey(event: KeyboardEvent) {
+      if (
+        event.key !== "Enter" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.repeat ||
+        pendingRef.current
+      ) {
+        return;
+      }
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        target.closest("button, a, textarea, [contenteditable='true']")
+      ) {
+        return;
+      }
+      event.preventDefault();
+      if (!emailValueRef.current.trim()) {
+        emailInputRef.current?.focus();
+        return;
+      }
+      if (!passwordValueRef.current) {
+        passwordInputRef.current?.focus();
+        return;
+      }
+      if (!totpValueRef.current.replace(/\s+/g, "")) {
+        totpInputRef.current?.focus();
+        return;
+      }
+      formRef.current?.requestSubmit();
+    }
+
+    window.addEventListener("keydown", handleEnterKey);
+    return () => window.removeEventListener("keydown", handleEnterKey);
+  }, []);
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const normalizedTotp = totpCode.replace(/\s+/g, "");
@@ -74,15 +124,21 @@ export function LoginForm({ onSubmit, error, pending = false }: LoginFormProps) 
 
   return (
     <>
-      <form onSubmit={handleSubmit} noValidate className="space-y-4" aria-label="Sign in">
+      <form
+        ref={formRef}
+        onSubmit={handleSubmit}
+        noValidate
+        className="space-y-4"
+        aria-label="Sign in"
+      >
       <div className="space-y-1.5">
         <Label htmlFor="email">Email</Label>
         <Input
+          ref={emailInputRef}
           id="email"
           name="email"
           type="email"
           autoComplete="username"
-          autoFocus
           placeholder="name@company.com"
           value={email}
           onChange={(event) => setEmail(event.target.value)}
@@ -95,6 +151,7 @@ export function LoginForm({ onSubmit, error, pending = false }: LoginFormProps) 
         <Label htmlFor="password">Password</Label>
         <div className="relative">
           <Input
+            ref={passwordInputRef}
             id="password"
             name="password"
             type={showPassword ? "text" : "password"}
@@ -132,6 +189,7 @@ export function LoginForm({ onSubmit, error, pending = false }: LoginFormProps) 
           </span>
         </div>
         <Input
+          ref={totpInputRef}
           id="totp"
           name="totp"
           inputMode="numeric"

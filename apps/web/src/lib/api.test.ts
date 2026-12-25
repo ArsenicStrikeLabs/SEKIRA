@@ -20,6 +20,7 @@ describe("apiFetch", () => {
         user: {
           id: "3b1b0b0e-0000-0000-0000-000000000000",
           email: "operator@example.com",
+          nickname: "operator",
           roles: ["operator"],
           is_active: true,
           created_at: "2026-12-18T10:00:00Z",

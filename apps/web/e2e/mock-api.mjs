@@ -14,12 +14,14 @@ const accounts = {
   "admin@example.com": {
     id: "11111111-1111-4111-8111-111111111111",
     email: "admin@example.com",
+    nickname: "Administrator",
     roles: ["admin"],
     secret: adminSecret,
   },
   "viewer@example.com": {
     id: "22222222-2222-4222-8222-222222222222",
     email: "viewer@example.com",
+    nickname: "Viewer",
     roles: ["viewer"],
     secret: viewerSecret,
   },
@@ -83,6 +85,7 @@ function userOut(account) {
   return {
     id: account.id,
     email: account.email,
+    nickname: account.nickname,
     roles: account.roles,
     is_active: true,
     created_at: "2026-12-18T10:00:00Z",
