@@ -1315,9 +1315,7 @@ async def test_engagement_name_unique_and_member_candidates(
     assert renamed.status_code == 409, renamed.text
     assert renamed.json()["error"]["message"] == "engagement name already exists"
 
-    candidates = await api_client.get(
-        f"/api/v1/engagements/{engagement['id']}/member-candidates"
-    )
+    candidates = await api_client.get(f"/api/v1/engagements/{engagement['id']}/member-candidates")
     assert candidates.status_code == 200, candidates.text
     items = {item["email"]: item for item in candidates.json()}
     assert candidate.user.email in items
@@ -1341,7 +1339,5 @@ async def test_engagement_name_unique_and_member_candidates(
 
     await _logout(api_client)
     await _login(api_client, viewer)
-    forbidden = await api_client.get(
-        f"/api/v1/engagements/{engagement['id']}/member-candidates"
-    )
+    forbidden = await api_client.get(f"/api/v1/engagements/{engagement['id']}/member-candidates")
     assert forbidden.status_code == 403

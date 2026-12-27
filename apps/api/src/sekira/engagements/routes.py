@@ -325,9 +325,7 @@ def _sync_member_stream_scope(
 
     broadcaster = getattr(request.app.state, "broadcaster", None)
     if broadcaster is not None:
-        broadcaster.update_user_engagement_membership(
-            user_id, engagement_id, is_member=is_member
-        )
+        broadcaster.update_user_engagement_membership(user_id, engagement_id, is_member=is_member)
 
 
 @router.get("/{engagement_id}/members", response_model=list[EngagementMemberOut])

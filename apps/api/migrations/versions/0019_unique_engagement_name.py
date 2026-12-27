@@ -41,9 +41,7 @@ def upgrade() -> None:
           AND ranked.duplicate_rank > 1
         """
     )
-    op.execute(
-        "CREATE UNIQUE INDEX uq_engagements_name_lower ON engagements (lower(name))"
-    )
+    op.execute("CREATE UNIQUE INDEX uq_engagements_name_lower ON engagements (lower(name))")
 
 
 def downgrade() -> None:
