@@ -48,7 +48,7 @@ async def _create_user(args: argparse.Namespace) -> int:
                 email=args.email,
                 nickname=args.nickname or _default_nickname(args.email),
                 password=password,
-                roles=args.role,
+                roles=[args.role],
             )
             await session.commit()
             output = {
@@ -151,10 +151,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     create.add_argument(
         "--role",
-        action="append",
         choices=ROLE_VALUES,
         default=None,
-        help="role to assign (repeatable; defaults to admin)",
+        help="role to assign (defaults to admin)",
     )
     create.add_argument("--password", default=None, help="password (prompted when omitted)")
     create.set_defaults(handler=_create_user)
@@ -176,7 +175,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "create-user" and args.role is None:
-        args.role = ["admin"]
+        args.role = "admin"
     try:
         return int(asyncio.run(args.handler(args)))
     except AppError as exc:

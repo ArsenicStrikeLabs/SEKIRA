@@ -1213,3 +1213,135 @@ async def test_openbao_secret_store_kv_v2_request_shapes(
     empty = OpenBaoSecretStore(addr="http://openbao.test:8200")
     with pytest.raises(SecretStoreError, match="token is not configured"):
         await empty.read_secret("openbao://kv/sekira/llm/demo")
+
+
+@pytest.mark.asyncio
+async def test_budget_defaults_endpoint_reads_runtime_config_and_engagement_caps(
+    api_client: httpx.AsyncClient,
+    app: Any,
+    create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
+) -> None:
+    admin = await create_account(email="budget-config@example.com", roles=["admin"])
+    await _login(api_client, admin)
+    engagement = await _create_engagement(api_client, name="Budget Config")
+    engagement_id = engagement["id"]
+
+    initial = await api_client.get(f"/api/v1/engagements/{engagement_id}/budget-defaults")
+    assert initial.status_code == 200, initial.text
+    assert initial.json()["defaults"] == {
+        "max_iterations": 120,
+        "max_tokens": 2_000_000,
+        "max_cost_usd": 25.0,
+        "max_tool_calls": 250,
+        "max_duration_seconds": 14_400,
+    }
+    assert initial.json()["limits"] == {
+        "max_iterations": 2_000,
+        "max_tokens": 50_000_000,
+        "max_cost_usd": 5_000.0,
+        "max_tool_calls": 10_000,
+        "max_duration_seconds": 604_800,
+    }
+
+    original_settings = app.state.settings
+    app.state.settings = original_settings.model_copy(
+        update={
+            "agent_default_max_iterations": 42,
+            "agent_default_max_tokens": 12_345,
+            "agent_default_max_cost_usd": 4.5,
+            "agent_default_max_tool_calls": 21,
+            "agent_default_max_duration_seconds": 900,
+        }
+    )
+    try:
+        configured = await api_client.get(f"/api/v1/engagements/{engagement_id}/budget-defaults")
+        assert configured.status_code == 200, configured.text
+        assert configured.json()["defaults"] == {
+            "max_iterations": 42,
+            "max_tokens": 12_345,
+            "max_cost_usd": 4.5,
+            "max_tool_calls": 21,
+            "max_duration_seconds": 900,
+        }
+
+        updated = await api_client.patch(
+            f"/api/v1/engagements/{engagement_id}",
+            headers=ORIGIN,
+            json={"settings": {"budget": {"max_iterations": 15, "max_tokens": 6_000}}},
+        )
+        assert updated.status_code == 200, updated.text
+        capped = await api_client.get(f"/api/v1/engagements/{engagement_id}/budget-defaults")
+        assert capped.status_code == 200, capped.text
+        assert capped.json()["defaults"] == {
+            "max_iterations": 15,
+            "max_tokens": 6_000,
+            "max_cost_usd": 4.5,
+            "max_tool_calls": 21,
+            "max_duration_seconds": 900,
+        }
+    finally:
+        app.state.settings = original_settings
+
+
+@pytest.mark.asyncio
+async def test_engagement_name_unique_and_member_candidates(
+    api_client: httpx.AsyncClient,
+    create_account: Callable[..., Coroutine[Any, Any, CreatedUser]],
+) -> None:
+    admin = await create_account(email="admin-uniq@example.com", roles=["admin"])
+    viewer = await create_account(email="viewer-uniq@example.com", roles=["viewer"])
+    candidate = await create_account(
+        email="candidate-uniq@example.com",
+        nickname="CandidateUniq",
+        roles=["viewer"],
+    )
+    await _login(api_client, admin)
+    engagement = await _create_engagement(api_client, name="Unique Name")
+
+    duplicate = await api_client.post(
+        "/api/v1/engagements",
+        headers=ORIGIN,
+        json={"name": " unique name "},
+    )
+    assert duplicate.status_code == 409, duplicate.text
+    assert duplicate.json()["error"]["message"] == "engagement name already exists"
+
+    other = await _create_engagement(api_client, name="Other Name")
+    renamed = await api_client.patch(
+        f"/api/v1/engagements/{other['id']}",
+        headers=ORIGIN,
+        json={"name": "UNIQUE NAME"},
+    )
+    assert renamed.status_code == 409, renamed.text
+    assert renamed.json()["error"]["message"] == "engagement name already exists"
+
+    candidates = await api_client.get(
+        f"/api/v1/engagements/{engagement['id']}/member-candidates"
+    )
+    assert candidates.status_code == 200, candidates.text
+    items = {item["email"]: item for item in candidates.json()}
+    assert candidate.user.email in items
+    assert items[candidate.user.email]["nickname"] == "CandidateUniq"
+    assert items[candidate.user.email]["roles"] == ["viewer"]
+    assert admin.user.email not in items
+
+    added = await api_client.post(
+        f"/api/v1/engagements/{engagement['id']}/members",
+        headers=ORIGIN,
+        json={"email": candidate.user.email, "role": "viewer"},
+    )
+    assert added.status_code == 201, added.text
+    assert added.json()["nickname"] == "CandidateUniq"
+
+    candidates_after = await api_client.get(
+        f"/api/v1/engagements/{engagement['id']}/member-candidates"
+    )
+    assert candidates_after.status_code == 200
+    assert all(item["email"] != candidate.user.email for item in candidates_after.json())
+
+    await _logout(api_client)
+    await _login(api_client, viewer)
+    forbidden = await api_client.get(
+        f"/api/v1/engagements/{engagement['id']}/member-candidates"
+    )
+    assert forbidden.status_code == 403

@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from uuid import UUID
 
 import asyncpg
@@ -157,6 +157,27 @@ class EventBroadcaster:
 
     def unsubscribe(self, subscription: Subscription) -> None:
         self._subscriptions.discard(subscription)
+
+    def update_user_engagement_membership(
+        self,
+        user_id: UUID,
+        engagement_id: UUID,
+        *,
+        is_member: bool,
+    ) -> None:
+        """Keep already-open ``/me/stream`` scopes in sync with membership changes."""
+
+        for subscription in list(self._subscriptions):
+            if subscription.user_id != user_id or subscription.scope.engagement_id is not None:
+                continue
+            current = set(subscription.scope.engagement_ids)
+            if is_member:
+                current.add(engagement_id)
+            else:
+                current.discard(engagement_id)
+            next_ids = frozenset(current)
+            if next_ids != subscription.scope.engagement_ids:
+                subscription.scope = replace(subscription.scope, engagement_ids=next_ids)
 
     async def _listen_loop(self) -> None:
         backoff = 1.0
