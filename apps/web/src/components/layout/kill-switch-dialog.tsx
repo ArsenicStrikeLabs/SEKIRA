@@ -103,15 +103,15 @@ export function KillSwitchDialog({
         aria-modal="true"
         aria-labelledby="kill-switch-title"
         aria-describedby="kill-switch-description"
-        className="w-full max-w-[450px] overflow-hidden rounded-[12px] border border-[var(--red-border)] bg-[var(--panel)] shadow-2xl shadow-black/60"
+        className="w-full max-w-[450px] overflow-hidden rounded-[12px] border border-[var(--red-l2)] bg-[var(--panel)] shadow-2xl shadow-black/60"
       >
         <div className="flex items-start justify-between gap-3 border-b border-[var(--line)] px-4 py-3.5">
           <div className="flex items-start gap-3">
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-[8px] border border-[var(--red-border)] bg-[var(--red-dim)]">
-              <ShieldAlert className="size-4 text-[var(--red-text)]" aria-hidden="true" />
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-[8px] border border-[var(--red-l2)] bg-[var(--red-l3)]">
+              <ShieldAlert className="size-4 text-[var(--red-l1)]" aria-hidden="true" />
             </div>
             <div>
-              <p className="mono text-[9.5px] uppercase tracking-[0.18em] text-[var(--red-text)]">
+              <p className="mono text-[9.5px] uppercase tracking-[0.18em] text-[var(--red-l1)]">
                 Emergency control
               </p>
               <h2 id="kill-switch-title" className="mt-1 text-[15px] font-semibold tracking-tight">
@@ -139,7 +139,7 @@ export function KillSwitchDialog({
           ) : (
             <div
               id="kill-switch-description"
-              className="rounded-[7px] border border-[var(--amber)]/40 bg-[var(--status-warn-bg)] px-3 py-2.5 text-[11.5px] leading-relaxed text-[var(--status-warn-fg)]"
+              className="rounded-[7px] border border-[var(--warning-l1)]/40 bg-[var(--warning-l3)] px-3 py-2.5 text-[11.5px] leading-relaxed text-[var(--warning-l1)]"
             >
               No engagement is selected. Choose an engagement from the topbar before activating
               the kill switch.
@@ -151,7 +151,7 @@ export function KillSwitchDialog({
               {CONSEQUENCES.map((item) => (
                 <li key={item} className="flex items-start gap-2">
                   <span
-                    className="mt-1.5 size-1 shrink-0 rounded-full bg-[var(--red)]"
+                    className="mt-1.5 size-1 shrink-0 rounded-full bg-[var(--red-l1)]"
                     aria-hidden="true"
                   />
                   <span>{item}</span>
@@ -161,7 +161,7 @@ export function KillSwitchDialog({
           )}
 
           {alreadyActive && engagement ? (
-            <p className="rounded-[7px] border border-[var(--red-border)] bg-[var(--red-dim)] px-3 py-2 text-[11.5px] text-[var(--red-text)]">
+            <p className="rounded-[7px] border border-[var(--red-l2)] bg-[var(--red-l3)] px-3 py-2 text-[11.5px] text-[var(--red-l1)]">
               Kill switch is already active for this engagement.
             </p>
           ) : null}
@@ -173,7 +173,7 @@ export function KillSwitchDialog({
                 checked={acknowledged}
                 disabled={pending}
                 onChange={(event) => setAcknowledged(event.target.checked)}
-                className="mt-0.5 size-3.5 shrink-0 accent-[var(--red)]"
+                className="mt-0.5 size-3.5 shrink-0 accent-[var(--red-l1)]"
               />
               <span>I understand this action immediately stops all active operations.</span>
             </label>
@@ -182,7 +182,7 @@ export function KillSwitchDialog({
           {error ? (
             <p
               role="alert"
-              className="rounded-[7px] border border-[var(--red-border)] bg-[var(--red-dim)] px-3 py-2 text-[11.5px] text-[var(--red-text)]"
+              className="rounded-[7px] border border-[var(--red-l2)] bg-[var(--red-l3)] px-3 py-2 text-[11.5px] text-[var(--red-l1)]"
             >
               {error}
             </p>
@@ -195,7 +195,7 @@ export function KillSwitchDialog({
             type="button"
             disabled={pending}
             onClick={() => onCancelRef.current()}
-            className="inline-flex h-7 items-center justify-center rounded-[6px] border border-[var(--line)] bg-transparent px-2.5 text-[11.5px] font-semibold text-[var(--text)] transition-colors hover:bg-[var(--panel3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--red-border)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg)] disabled:pointer-events-none disabled:opacity-50"
+            className="inline-flex h-7 items-center justify-center rounded-[6px] border border-[var(--line)] bg-transparent px-2.5 text-[11.5px] font-semibold text-[var(--text)] transition-colors hover:bg-[var(--panel3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--red-l2)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg)] disabled:pointer-events-none disabled:opacity-50"
           >
             Cancel
           </button>
@@ -204,7 +204,7 @@ export function KillSwitchDialog({
             size="sm"
             disabled={!canConfirm}
             onClick={onConfirm}
-            className="bg-[var(--red)] text-white hover:brightness-110"
+            className="bg-[var(--red-l1)] text-white hover:brightness-110"
           >
             <Power className="size-3.5" aria-hidden="true" />
             {pending ? "Activating…" : "Activate Kill Switch"}

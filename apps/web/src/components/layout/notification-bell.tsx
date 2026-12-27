@@ -41,10 +41,10 @@ const KIND_LABEL: Record<NotificationKind, string> = {
 };
 
 const TONE_CLASS: Record<NotificationTone, string> = {
-  info: "border-[var(--blue)]/30 bg-[var(--blue)]/10 text-[var(--blue)]",
-  success: "border-[var(--green)]/30 bg-[var(--status-ok-bg)] text-[var(--green)]",
-  warning: "border-[var(--amber)]/40 bg-[var(--status-warn-bg)] text-[var(--amber)]",
-  danger: "border-[var(--red-border)] bg-[var(--red-dim)] text-[var(--red-text)]",
+  info: "border-[var(--info-l1)]/30 bg-[var(--info-l1)]/10 text-[var(--info-l1)]",
+  success: "border-[var(--success-l1)]/30 bg-[var(--success-l3)] text-[var(--success-l1)]",
+  warning: "border-[var(--warning-l1)]/40 bg-[var(--warning-l3)] text-[var(--warning-l1)]",
+  danger: "border-[var(--red-l2)] bg-[var(--red-l3)] text-[var(--red-l1)]",
 };
 
 function relativeTime(timestamp: string): string {
@@ -146,7 +146,7 @@ export function NotificationBell({
           <Bell className="size-4" aria-hidden="true" />
         )}
         {unreadCount > 0 ? (
-          <span className="mono absolute -right-0.5 -top-0.5 flex min-w-[15px] items-center justify-center rounded-full bg-[var(--red)] px-1 text-[9px] font-bold leading-[15px] text-white">
+          <span className="mono absolute -right-0.5 -top-0.5 flex min-w-[15px] items-center justify-center rounded-full bg-[var(--red-l1)] px-1 text-[9px] font-bold leading-[15px] text-white">
             {badgeLabel}
           </span>
         ) : null}
@@ -160,7 +160,7 @@ export function NotificationBell({
         >
           <div className="flex items-center justify-between gap-2 border-b border-[var(--line)] px-3 py-2.5">
             <div className="flex min-w-0 items-center gap-2">
-              <Bell className="size-3.5 text-[var(--red-text)]" aria-hidden="true" />
+              <Bell className="size-3.5 text-[var(--red-l1)]" aria-hidden="true" />
               <h2 className="text-[12px] font-semibold text-[var(--text)]">Notifications</h2>
               <span className="mono rounded-[4px] border border-[var(--line)] bg-[var(--panel2)] px-1.5 py-0.5 text-[9px] uppercase tracking-[0.1em] text-[var(--faint)]">
                 {unreadCount} unread
@@ -181,7 +181,7 @@ export function NotificationBell({
                 <button
                   type="button"
                   onClick={clearNotifications}
-                  className="flex h-6 items-center rounded-[5px] px-1.5 text-[10px] text-[var(--faint)] transition-colors hover:bg-[var(--red-dim)] hover:text-[var(--red-text)]"
+                  className="flex h-6 items-center rounded-[5px] px-1.5 text-[10px] text-[var(--faint)] transition-colors hover:bg-[var(--red-l3)] hover:text-[var(--red-l1)]"
                 >
                   Clear
                 </button>
@@ -216,7 +216,7 @@ export function NotificationBell({
                         "flex w-full items-start gap-2.5 rounded-[7px] px-2.5 py-2 text-left transition-colors",
                         notification.read
                           ? "hover:bg-[var(--panel2)]"
-                          : "bg-[var(--red-dim)]/35 hover:bg-[var(--red-dim)]/55",
+                          : "bg-[var(--red-l3)]/35 hover:bg-[var(--red-l3)]/55",
                       )}
                     >
                       <span
@@ -241,7 +241,7 @@ export function NotificationBell({
                           </span>
                           {!notification.read ? (
                             <span
-                              className="mt-1 size-1.5 shrink-0 rounded-full bg-[var(--red)]"
+                              className="mt-1 size-1.5 shrink-0 rounded-full bg-[var(--red-l1)]"
                               aria-label="Unread"
                             />
                           ) : null}

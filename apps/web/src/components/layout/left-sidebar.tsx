@@ -38,7 +38,7 @@ export function LeftSidebar({
                 </p>
                 {section.requiresEngagement && selectedEngagement ? (
                   <span
-                    className="size-1.5 shrink-0 rounded-full bg-[var(--red)]"
+                    className="size-1.5 shrink-0 rounded-full bg-[var(--red-l1)]"
                     title="Engagement scoped"
                     aria-label="Engagement scoped"
                   />
@@ -70,7 +70,7 @@ export function LeftSidebar({
                         className={cn(
                           "group flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12px] transition-colors",
                           active
-                            ? "bg-[var(--red-dim)] text-[var(--red-text)] ring-1 ring-inset ring-[var(--red-border)]"
+                            ? "bg-[var(--red-l3)] text-[var(--red-l1)] ring-1 ring-inset ring-[var(--red-l2)]"
                             : "text-[var(--sub)] hover:bg-[var(--panel2)] hover:text-[var(--text)]",
                         )}
                       >
@@ -78,7 +78,7 @@ export function LeftSidebar({
                           className={cn(
                             "size-3.5 shrink-0",
                             active
-                              ? "text-[var(--red-text)]"
+                              ? "text-[var(--red-l1)]"
                               : "text-[var(--faint)] group-hover:text-[var(--sub)]",
                           )}
                           aria-hidden="true"

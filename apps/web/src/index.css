@@ -26,11 +26,30 @@
   --color-panel: var(--panel);
   --color-panel2: var(--panel2);
   --color-line: var(--line);
-  --color-red: var(--red);
-  --color-red-dim: var(--red-dim);
-  --color-red-border: var(--red-border);
-  --color-green: var(--green);
-  --color-amber: var(--amber);
+  --color-danger-l1: var(--danger-l1);
+  --color-danger-l2: var(--danger-l2);
+  --color-danger-l3: var(--danger-l3);
+  --color-warning-l1: var(--warning-l1);
+  --color-warning-l2: var(--warning-l2);
+  --color-warning-l3: var(--warning-l3);
+  --color-caution-l1: var(--caution-l1);
+  --color-caution-l2: var(--caution-l2);
+  --color-caution-l3: var(--caution-l3);
+  --color-success-l1: var(--success-l1);
+  --color-success-l2: var(--success-l2);
+  --color-success-l3: var(--success-l3);
+  --color-info-l1: var(--info-l1);
+  --color-info-l2: var(--info-l2);
+  --color-info-l3: var(--info-l3);
+  --color-special-l1: var(--special-l1);
+  --color-special-l2: var(--special-l2);
+  --color-special-l3: var(--special-l3);
+  --color-light-l1: var(--light-l1);
+  --color-light-l2: var(--light-l2);
+  --color-light-l3: var(--light-l3);
+  --color-red-l1: var(--red-l1);
+  --color-red-l2: var(--red-l2);
+  --color-red-l3: var(--red-l3);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -108,6 +127,7 @@
     background-color: var(--panel2) !important;
     background-image: none !important;
     filter: none !important;
+    border-color: var(--red-l1) !important;
     box-shadow: 0 0 0 1000px var(--panel2) inset !important;
     transition: background-color 9999s ease-out 0s;
   }
@@ -119,6 +139,7 @@
     background-color: var(--panel2) !important;
     background-image: none !important;
     filter: none !important;
+    border-color: var(--red-l1) !important;
     box-shadow: 0 0 0 1000px var(--panel2) inset !important;
     transition: background-color 9999s ease-out 0s;
   }
@@ -131,10 +152,12 @@
     -webkit-text-fill-color: var(--text) !important;
     caret-color: var(--text);
     background-color: var(--panel2) !important;
+    border-color: var(--red-l1) !important;
     -webkit-box-shadow: 0 0 0 1000px var(--panel2) inset !important;
     box-shadow: 0 0 0 1000px var(--panel2) inset !important;
     transition: background-color 9999s ease-out 0s;
   }
+
 }
 
 @layer components {

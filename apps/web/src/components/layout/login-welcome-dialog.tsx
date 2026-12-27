@@ -56,7 +56,7 @@ export function LoginWelcomeDialog({ open, user, onClose }: LoginWelcomeDialogPr
         role="dialog"
         aria-modal="true"
         aria-labelledby="login-welcome-title"
-        className="relative w-full max-w-[420px] overflow-hidden rounded-[12px] border border-[var(--red-border)] bg-[var(--panel)] shadow-2xl shadow-black/60"
+        className="relative w-full max-w-[420px] overflow-hidden rounded-[12px] border border-[var(--red-l2)] bg-[var(--panel)] shadow-2xl shadow-black/60"
       >
         <button
           type="button"
@@ -68,13 +68,13 @@ export function LoginWelcomeDialog({ open, user, onClose }: LoginWelcomeDialogPr
         </button>
 
         <div className="px-5 pb-4 pt-6 text-center">
-          <div className="relative mx-auto flex size-12 items-center justify-center rounded-[12px] border border-[var(--red-border)] bg-[var(--red-dim)]">
-            <Sparkles className="size-5 text-[var(--red-text)]" aria-hidden="true" />
-            <span className="absolute -bottom-1 -right-1 flex size-5 items-center justify-center rounded-full border border-[var(--panel)] bg-[var(--status-ok-bg)]">
-              <CheckCircle2 className="size-3.5 text-[var(--green)]" aria-hidden="true" />
+          <div className="relative mx-auto flex size-12 items-center justify-center rounded-[12px] border border-[var(--red-l2)] bg-[var(--red-l3)]">
+            <Sparkles className="size-5 text-[var(--red-l1)]" aria-hidden="true" />
+            <span className="absolute -bottom-1 -right-1 flex size-5 items-center justify-center rounded-full border border-[var(--panel)] bg-[var(--success-l3)]">
+              <CheckCircle2 className="size-3.5 text-[var(--success-l1)]" aria-hidden="true" />
             </span>
           </div>
-          <p className="mono mt-4 text-[9.5px] uppercase tracking-[0.2em] text-[var(--red-text)]">
+          <p className="mono mt-4 text-[9.5px] uppercase tracking-[0.2em] text-[var(--red-l1)]">
             Login successful
           </p>
           <h2
@@ -100,7 +100,7 @@ export function LoginWelcomeDialog({ open, user, onClose }: LoginWelcomeDialogPr
           <button
             ref={enterButtonRef}
             type="button"
-            className="inline-flex h-8 w-full items-center justify-center rounded-[7px] bg-[var(--red)] px-3 text-[12.5px] font-semibold text-white transition-colors hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--red-border)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg)]"
+            className="inline-flex h-8 w-full items-center justify-center rounded-[7px] bg-[var(--red-l1)] px-3 text-[12.5px] font-semibold text-white transition-colors hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--red-l2)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg)]"
             onClick={() => onCloseRef.current()}
           >
             Enter workspace

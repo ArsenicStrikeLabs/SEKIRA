@@ -25,13 +25,13 @@ export function DonateButton({ className }: { className?: string }) {
           setConfirmOpen(true);
         }}
         className={cn(
-          "inline-flex h-9 items-center gap-2 rounded-[8px] border border-[var(--red-border)] bg-[var(--red-dim)] px-3 text-[12px] font-semibold text-[var(--red-text)] transition-colors hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--red-border)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg)]",
+          "inline-flex h-9 items-center gap-2 rounded-[8px] border border-[var(--red-l2)] bg-[var(--red-l3)] px-3 text-[12px] font-semibold text-[var(--red-l1)] transition-colors hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--red-l2)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg)]",
           className,
         )}
       >
         <HeartHandshake className="size-4 shrink-0" aria-hidden="true" />
         <span>Donate on Ko-fi</span>
-        <span className="mono rounded-[4px] border border-[var(--red-border)]/70 bg-[var(--panel)]/50 px-1.5 py-0.5 text-[9.5px] font-medium tracking-[0.04em] text-[var(--sub)]">
+        <span className="mono rounded-[4px] border border-[var(--red-l2)]/70 bg-[var(--panel)]/50 px-1.5 py-0.5 text-[9.5px] font-medium tracking-[0.04em] text-[var(--sub)]">
           @arsenicstrike
         </span>
         <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />

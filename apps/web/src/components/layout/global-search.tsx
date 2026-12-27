@@ -39,7 +39,7 @@ function HighlightMatch({ text, query }: { text: string; query: string }): React
     tokenSet.has(part.toLowerCase()) ? (
       <mark
         key={`${part}-${index}`}
-        className="rounded-[3px] bg-[var(--red-dim)] px-0.5 text-[var(--red-text)]"
+        className="rounded-[3px] bg-[var(--red-l3)] px-0.5 text-[var(--red-l1)]"
       >
         {part}
       </mark>
@@ -82,14 +82,14 @@ function ResultRow({
       onClick={onSelect}
       className={cn(
         "flex w-full items-center gap-2.5 rounded-[6px] px-2.5 py-2 text-left transition-colors",
-        highlighted ? "bg-[var(--red-dim)] text-[var(--text)]" : "hover:bg-[var(--panel2)]",
+        highlighted ? "bg-[var(--red-l3)] text-[var(--text)]" : "hover:bg-[var(--panel2)]",
       )}
     >
       <span
         className={cn(
           "flex size-7 shrink-0 items-center justify-center rounded-[6px] border",
           highlighted
-            ? "border-[var(--red-border)] bg-[var(--panel)] text-[var(--red-text)]"
+            ? "border-[var(--red-l2)] bg-[var(--panel)] text-[var(--red-l1)]"
             : "border-[var(--line)] bg-[var(--panel2)] text-[var(--faint)]",
         )}
       >
@@ -111,7 +111,7 @@ function ResultRow({
         <ChevronRight
           className={cn(
             "size-3.5 shrink-0",
-            highlighted ? "text-[var(--red-text)]" : "text-[var(--faint)]",
+            highlighted ? "text-[var(--red-l1)]" : "text-[var(--faint)]",
           )}
           aria-hidden="true"
         />
@@ -250,8 +250,8 @@ export function GlobalSearch({
         className={cn(
           "relative flex h-8 w-full items-center gap-2 rounded-[6px] border bg-[var(--panel2)] pl-2.5 pr-2 text-[12px] text-[var(--sub)] transition-colors",
           open
-            ? "border-[var(--red-border)] text-[var(--text)]"
-            : "border-[var(--line)] focus-within:border-[var(--red-border)] focus-within:text-[var(--text)]",
+            ? "border-[var(--red-l2)] text-[var(--text)]"
+            : "border-[var(--line)] focus-within:border-[var(--red-l2)] focus-within:text-[var(--text)]",
         )}
       >
         <Search className="size-3.5 shrink-0 text-[var(--faint)]" aria-hidden="true" />
