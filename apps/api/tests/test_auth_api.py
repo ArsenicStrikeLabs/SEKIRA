@@ -344,6 +344,23 @@ async def test_user_input_validation_and_conflicts(
         },
     )
     assert bad_role.status_code == 422
+    multi_role = await api_client.post(
+        "/api/v1/users",
+        json={
+            "email": "multi@example.com",
+            "nickname": "MultiRole",
+            "password": "another-long-password",
+            "roles": ["admin", "viewer"],
+        },
+    )
+    assert multi_role.status_code == 422
+    assert "exactly one role" in multi_role.text
+    multi_role_update = await api_client.patch(
+        f"/api/v1/users/{admin.user.id}",
+        json={"roles": ["admin", "viewer"]},
+    )
+    assert multi_role_update.status_code == 422
+    assert "exactly one role" in multi_role_update.text
     bad_email = await api_client.post(
         "/api/v1/users",
         json={

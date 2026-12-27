@@ -106,15 +106,15 @@ export function ConfirmDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
-        className="w-full max-w-[430px] overflow-hidden rounded-[12px] border border-[var(--red-border)] bg-[var(--panel)] shadow-2xl shadow-black/60"
+        className="w-full max-w-[430px] overflow-hidden rounded-[12px] border border-[var(--red-l2)] bg-[var(--panel)] shadow-2xl shadow-black/60"
       >
         <div className="flex items-start justify-between gap-3 border-b border-[var(--line)] px-4 py-3.5">
           <div className="flex items-start gap-3">
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-[8px] border border-[var(--red-border)] bg-[var(--red-dim)]">
-              <Icon className="size-4 text-[var(--red-text)]" aria-hidden="true" />
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-[8px] border border-[var(--red-l2)] bg-[var(--red-l3)]">
+              <Icon className="size-4 text-[var(--red-l1)]" aria-hidden="true" />
             </div>
             <div>
-              <p className="mono text-[9.5px] uppercase tracking-[0.18em] text-[var(--red-text)]">
+              <p className="mono text-[9.5px] uppercase tracking-[0.18em] text-[var(--red-l1)]">
                 {eyebrow}
               </p>
               <h2 id={titleId} className="mt-1 text-[15px] font-semibold tracking-tight">
@@ -144,7 +144,7 @@ export function ConfirmDialog({
           {error ? (
             <p
               role="alert"
-              className="rounded-[7px] border border-[var(--red-border)] bg-[var(--red-dim)] px-3 py-2 text-[11.5px] text-[var(--red-text)]"
+              className="rounded-[7px] border border-[var(--red-l2)] bg-[var(--red-l3)] px-3 py-2 text-[11.5px] text-[var(--red-l1)]"
             >
               {error}
             </p>
@@ -157,7 +157,7 @@ export function ConfirmDialog({
             type="button"
             disabled={pending}
             onClick={() => onCancelRef.current()}
-            className="inline-flex h-7 items-center justify-center rounded-[6px] border border-[var(--line)] bg-transparent px-2.5 text-[11.5px] font-semibold text-[var(--text)] transition-colors hover:bg-[var(--panel3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--red-border)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg)] disabled:pointer-events-none disabled:opacity-50"
+            className="inline-flex h-7 items-center justify-center rounded-[6px] border border-[var(--line)] bg-transparent px-2.5 text-[11.5px] font-semibold text-[var(--text)] transition-colors hover:bg-[var(--panel3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--red-l2)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg)] disabled:pointer-events-none disabled:opacity-50"
           >
             {cancelLabel}
           </button>
@@ -165,7 +165,7 @@ export function ConfirmDialog({
             type="button"
             disabled={pending}
             onClick={onConfirm}
-            className="inline-flex h-7 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] bg-[var(--red)] px-2.5 text-[11.5px] font-semibold text-white transition-colors hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--red-border)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg)] disabled:pointer-events-none disabled:opacity-50"
+            className="inline-flex h-7 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] bg-[var(--red-l1)] px-2.5 text-[11.5px] font-semibold text-white transition-colors hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--red-l2)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg)] disabled:pointer-events-none disabled:opacity-50"
           >
             {ConfirmIcon ? <ConfirmIcon className="size-3.5" aria-hidden="true" /> : null}
             {pending ? (pendingLabel ?? confirmLabel) : confirmLabel}

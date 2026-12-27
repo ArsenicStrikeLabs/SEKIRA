@@ -36,7 +36,7 @@ function RailPanel({ title, icon: Icon, badge, children }: RailPanelProps) {
     <section className="overflow-hidden rounded-[8px] border border-[var(--line)] bg-[var(--panel)]">
       <header className="flex items-center justify-between gap-2 border-b border-[var(--line)] px-2.5 py-2">
         <div className="flex min-w-0 items-center gap-1.5">
-          <Icon className="size-3.5 shrink-0 text-[var(--red-text)]" aria-hidden="true" />
+          <Icon className="size-3.5 shrink-0 text-[var(--red-l1)]" aria-hidden="true" />
           <h2 className="truncate text-[11.5px] font-semibold text-[var(--text)]">{title}</h2>
         </div>
         {badge ? (
@@ -123,7 +123,7 @@ export function RightSidebar({ roles, capabilities, selectedEngagement }: RightS
                 </span>
               </div>
               {selectedEngagement.kill_switched_at ? (
-                <p className="rounded-[5px] border border-[var(--red-border)] bg-[var(--red-dim)] px-2 py-1 text-[10.5px] text-[var(--red-text)]">
+                <p className="rounded-[5px] border border-[var(--red-l2)] bg-[var(--red-l3)] px-2 py-1 text-[10.5px] text-[var(--red-l1)]">
                   Kill switch active
                 </p>
               ) : null}
@@ -155,14 +155,14 @@ export function RightSidebar({ roles, capabilities, selectedEngagement }: RightS
                     className={cn(
                       "flex w-full items-center gap-2 rounded-[6px] border px-2 py-1.5 text-left text-[11.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-45",
                       danger
-                        ? "border-[var(--red-border)] bg-[var(--red-dim)] font-semibold text-[var(--red-text)] hover:brightness-110"
+                        ? "border-[var(--red-l2)] bg-[var(--red-l3)] font-semibold text-[var(--red-l1)] hover:brightness-110"
                         : "border-transparent text-[var(--sub)] hover:border-[var(--line)] hover:bg-[var(--panel2)] hover:text-[var(--text)]",
                     )}
                   >
                     <Icon
                       className={cn(
                         "size-3.5 shrink-0",
-                        danger ? "text-[var(--red-text)]" : "text-[var(--faint)]",
+                        danger ? "text-[var(--red-l1)]" : "text-[var(--faint)]",
                       )}
                       aria-hidden="true"
                     />

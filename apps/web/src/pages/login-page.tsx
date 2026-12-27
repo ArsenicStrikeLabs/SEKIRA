@@ -54,7 +54,7 @@ export function LoginPage() {
           className="pointer-events-none absolute inset-0 opacity-80"
           style={{
             background:
-              "radial-gradient(circle at 12% 12%, color-mix(in srgb, var(--red) 18%, transparent), transparent 36%), radial-gradient(circle at 88% 82%, color-mix(in srgb, var(--blue) 10%, transparent), transparent 40%)",
+              "radial-gradient(circle at 12% 12%, color-mix(in srgb, var(--red-l1) 18%, transparent), transparent 36%), radial-gradient(circle at 88% 82%, color-mix(in srgb, var(--info-l1) 10%, transparent), transparent 40%)",
           }}
           aria-hidden="true"
         />
@@ -83,7 +83,7 @@ export function LoginPage() {
           <div className="mt-16 max-w-xl">
             <h1 className="text-[34px] font-bold leading-tight tracking-tight text-[var(--text)] xl:text-[42px]">
               Agentic offensive security framework
-              <span className="text-[var(--red-text)]"> for adversary simulation.</span>
+              <span className="text-[var(--red-l1)]"> for adversary simulation.</span>
             </h1>
             <p className="mt-4 max-w-lg text-[13px] leading-relaxed text-[var(--sub)]">
               Plan and execute authorized adversary simulations with backward kill-chain reasoning,
@@ -98,7 +98,7 @@ export function LoginPage() {
             return (
               <div key={item.title} className="flex items-start gap-3 px-1 py-1.5">
                 <Icon
-                  className="mt-0.5 size-4 shrink-0 text-[var(--red-text)]"
+                  className="mt-0.5 size-4 shrink-0 text-[var(--red-l1)]"
                   aria-hidden="true"
                 />
                 <div>
@@ -130,7 +130,7 @@ export function LoginPage() {
 
           <Card className="shadow-2xl shadow-black/20">
             <CardHeader className="space-y-1.5">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--red-text)]">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--red-l1)]">
                 Secure access
               </p>
               <CardTitle className="text-[17px]">Sign in to SEKIRA</CardTitle>

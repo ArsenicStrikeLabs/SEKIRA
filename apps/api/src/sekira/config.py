@@ -71,12 +71,12 @@ class RuntimeConfigMixin(BaseModel):
     openbao_token_file: str = ""
     openbao_timeout_seconds: float = 5.0
 
-    # Agent runtime budgets and observation bounds.
-    agent_default_max_iterations: int = 6
-    agent_default_max_tokens: int = 20_000
-    agent_default_max_cost_usd: float = 1.0
-    agent_default_max_tool_calls: int = 10
-    agent_default_max_duration_seconds: int = 300
+    # Long-horizon offensive-simulation run budgets and observation bounds.
+    agent_default_max_iterations: int = 120
+    agent_default_max_tokens: int = 2_000_000
+    agent_default_max_cost_usd: float = 25.0
+    agent_default_max_tool_calls: int = 250
+    agent_default_max_duration_seconds: int = 14_400
     agent_max_observation_chars: int = 4_000
     agent_observation_history_limit: int = 8
     agent_invalid_response_retries: int = 1
@@ -84,7 +84,7 @@ class RuntimeConfigMixin(BaseModel):
     agent_htn_enabled: bool = True
     agent_htn_max_replans: int = 1
     agent_ast_enabled: bool = True
-    # 1 keeps the legacy 20k-token budget safe; enable 2-5 with larger budgets.
+    # Best-of-N multiplies token spend; keep at 1 unless a larger budget is configured.
     agent_ast_bon_candidates: int = 1
 
     # Execution plane sandbox and network isolation.

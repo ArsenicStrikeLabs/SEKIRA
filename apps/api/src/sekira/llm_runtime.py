@@ -29,12 +29,12 @@ from sekira.observability import record_llm_call as record_llm_metric
 from sekira.secrets import SecretStore, SecretStoreError
 
 # Hard upper bounds for per-run budgets. These mirror the API schema limits
-# and prevent callers from requesting effectively unbounded runs.
-MAX_BUDGET_ITERATIONS = 100
-MAX_BUDGET_TOKENS = 1_000_000
-MAX_BUDGET_COST_USD = 1_000.0
-MAX_BUDGET_TOOL_CALLS = 1_000
-MAX_BUDGET_DURATION_SECONDS = 86_400
+# and keep long-horizon adversary-simulation runs bounded.
+MAX_BUDGET_ITERATIONS = 2_000
+MAX_BUDGET_TOKENS = 50_000_000
+MAX_BUDGET_COST_USD = 5_000.0
+MAX_BUDGET_TOOL_CALLS = 10_000
+MAX_BUDGET_DURATION_SECONDS = 604_800
 
 
 class LLMGenerationParams(BaseModel):
@@ -80,11 +80,11 @@ class AgentRuntimeSettings(Protocol):
 class RunBudget:
     """Per-run limits stored in ``agent_runs.budget``."""
 
-    max_iterations: int = 6
-    max_tokens: int = 20_000
-    max_cost_usd: float = 1.0
-    max_tool_calls: int = 10
-    max_duration_seconds: int = 300
+    max_iterations: int = 120
+    max_tokens: int = 2_000_000
+    max_cost_usd: float = 25.0
+    max_tool_calls: int = 250
+    max_duration_seconds: int = 14_400
 
     @classmethod
     def from_mapping(

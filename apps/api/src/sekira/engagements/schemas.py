@@ -130,8 +130,16 @@ class EngagementMemberOut(BaseModel):
     engagement_id: uuid.UUID
     user_id: uuid.UUID
     email: str
+    nickname: str
     role: str
     created_at: datetime
+
+
+class EngagementMemberCandidateOut(BaseModel):
+    id: uuid.UUID
+    email: str
+    nickname: str
+    roles: list[str]
 
 
 class CompanyCreateRequest(BaseModel):

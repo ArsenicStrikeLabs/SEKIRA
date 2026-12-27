@@ -36,6 +36,7 @@ from sekira.engagements import (
     delete_scope_rule,
     delete_target_asset,
     get_engagement_member,
+    list_engagement_member_candidates,
     list_engagement_members,
     list_engagements,
     remove_engagement_member,
@@ -50,6 +51,7 @@ from sekira.engagements.schemas import (
     CompanyOut,
     CompanyUpdateRequest,
     EngagementCreateRequest,
+    EngagementMemberCandidateOut,
     EngagementMemberCreateRequest,
     EngagementMemberOut,
     EngagementMemberUpdateRequest,
@@ -84,10 +86,13 @@ from sekira.models import (
     TargetAsset,
     User,
 )
-from sekira.objectives import create_objective
+from sekira.objectives import create_objective, resolve_default_run_budget
 from sekira.objectives.schemas import (
+    BudgetConfigOut,
     ObjectiveCreateRequest,
     ObjectiveOut,
+    RunBudgetLimitsOut,
+    RunBudgetValuesOut,
 )
 from sekira.stats import (
     StatsFilters,
@@ -207,6 +212,7 @@ async def post_engagement(
         ip=client_ip(request),
     )
     await db.commit()
+    _sync_member_stream_scope(request, context.user.id, engagement.id, is_member=True)
     access = EngagementAccess(
         engagement=engagement,
         membership_role="owner",
@@ -308,6 +314,20 @@ def _require_member_manager(access: Any) -> None:
         )
 
 
+def _sync_member_stream_scope(
+    request: Request,
+    user_id: uuid.UUID,
+    engagement_id: uuid.UUID,
+    *,
+    is_member: bool,
+) -> None:
+    """Update open SSE subscription scopes immediately after membership changes."""
+
+    broadcaster = getattr(request.app.state, "broadcaster", None)
+    if broadcaster is not None:
+        broadcaster.update_user_engagement_membership(user_id, engagement_id, is_member=is_member)
+
+
 @router.get("/{engagement_id}/members", response_model=list[EngagementMemberOut])
 async def get_engagement_members(
     engagement_id: uuid.UUID,
@@ -321,10 +341,34 @@ async def get_engagement_members(
             engagement_id=member.engagement_id,
             user_id=member.user_id,
             email=email,
+            nickname=nickname,
             role=member.role,
             created_at=member.created_at,
         )
-        for member, email in rows
+        for member, email, nickname in rows
+    ]
+
+
+@router.get(
+    "/{engagement_id}/member-candidates",
+    response_model=list[EngagementMemberCandidateOut],
+)
+async def get_engagement_member_candidates(
+    engagement_id: uuid.UUID,
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> list[EngagementMemberCandidateOut]:
+    access = await require_engagement_write(db, engagement_id, context)
+    _require_member_manager(access)
+    candidates = await list_engagement_member_candidates(db, engagement_id)
+    return [
+        EngagementMemberCandidateOut(
+            id=user.id,
+            email=user.email,
+            nickname=user.nickname,
+            roles=sorted(role.name for role in user.roles),
+        )
+        for user in candidates
     ]
 
 
@@ -342,7 +386,7 @@ async def post_engagement_member(
 ) -> EngagementMemberOut:
     access = await require_engagement_write(db, engagement_id, context)
     _require_member_manager(access)
-    member, email = await add_engagement_member(
+    member, email, nickname = await add_engagement_member(
         db,
         engagement_id=engagement_id,
         email=payload.email,
@@ -360,10 +404,12 @@ async def post_engagement_member(
         ip=client_ip(request),
     )
     await db.commit()
+    _sync_member_stream_scope(request, member.user_id, engagement_id, is_member=True)
     return EngagementMemberOut(
         engagement_id=member.engagement_id,
         user_id=member.user_id,
         email=email,
+        nickname=nickname,
         role=member.role,
         created_at=member.created_at,
     )
@@ -383,7 +429,9 @@ async def patch_engagement_member(
     member = await get_engagement_member(db, engagement_id, user_id)
     previous_role = member.role
     updated = await update_engagement_member_role(db, member=member, role=payload.role)
-    user_email = (await db.execute(select(User.email).where(User.id == user_id))).scalar_one()
+    user_email, user_nickname = (
+        await db.execute(select(User.email, User.nickname).where(User.id == user_id))
+    ).one()
     await write_audit_log(
         db,
         action="engagement.member.update",
@@ -400,6 +448,7 @@ async def patch_engagement_member(
         engagement_id=updated.engagement_id,
         user_id=updated.user_id,
         email=user_email,
+        nickname=user_nickname,
         role=updated.role,
         created_at=updated.created_at,
     )
@@ -429,6 +478,7 @@ async def delete_engagement_member(
     )
     await remove_engagement_member(db, member=member)
     await db.commit()
+    _sync_member_stream_scope(request, user_id, engagement_id, is_member=False)
 
 
 # --- SSE stream -------------------------------------------------------------
@@ -831,6 +881,21 @@ async def remove_scope_rule(
 
 
 # --- Objectives -------------------------------------------------------------
+
+
+@router.get("/{engagement_id}/budget-defaults", response_model=BudgetConfigOut)
+async def get_budget_defaults(
+    engagement_id: uuid.UUID,
+    context: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> BudgetConfigOut:
+    access = await require_engagement_read(db, engagement_id, context)
+    defaults = resolve_default_run_budget(engagement=access.engagement, settings=settings)
+    return BudgetConfigOut(
+        defaults=RunBudgetValuesOut(**defaults.to_dict()),
+        limits=RunBudgetLimitsOut.from_constants(),
+    )
 
 
 @router.get("/{engagement_id}/objectives", response_model=list[ObjectiveOut])

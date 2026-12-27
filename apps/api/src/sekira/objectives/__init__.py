@@ -211,6 +211,16 @@ def _resolve_budget_with_engagement_caps(
     return resolved
 
 
+def resolve_default_run_budget(*, engagement: Engagement, settings: Settings) -> RunBudget:
+    """Resolve effective default run budget from process config and engagement caps."""
+
+    return _resolve_budget_with_engagement_caps(
+        engagement=engagement,
+        settings=settings,
+        requested=None,
+    )
+
+
 async def publish_objective_updated(
     db: AsyncSession, objective: Objective, *, progress: float
 ) -> None:

@@ -72,9 +72,9 @@ class CreateUserRequest(BaseModel):
 
     @field_validator("roles")
     @classmethod
-    def _unique_roles(cls, roles: list[Role]) -> list[Role]:
-        if len(set(roles)) != len(roles):
-            raise ValueError("roles must not contain duplicates")
+    def _single_role(cls, roles: list[Role]) -> list[Role]:
+        if len(roles) != 1:
+            raise ValueError("exactly one role is required")
         return roles
 
 
@@ -103,12 +103,9 @@ class UpdateUserRequest(BaseModel):
 
     @field_validator("roles")
     @classmethod
-    def _unique_roles(cls, roles: list[Role] | None) -> list[Role] | None:
-        if roles is not None:
-            if not roles:
-                raise ValueError("roles must not be empty")
-            if len(set(roles)) != len(roles):
-                raise ValueError("roles must not contain duplicates")
+    def _single_role(cls, roles: list[Role] | None) -> list[Role] | None:
+        if roles is not None and len(roles) != 1:
+            raise ValueError("exactly one role is required")
         return roles
 
     @model_validator(mode="after")

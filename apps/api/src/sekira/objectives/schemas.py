@@ -139,6 +139,49 @@ class RunBudgetRequest(BaseModel):
     max_duration_seconds: int | None = Field(default=None, ge=1, le=MAX_BUDGET_DURATION_SECONDS)
 
 
+class RunBudgetValuesOut(BaseModel):
+    """A concrete run budget (resolved defaults or engagement caps)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_iterations: int
+    max_tokens: int
+    max_cost_usd: float
+    max_tool_calls: int
+    max_duration_seconds: int
+
+
+class RunBudgetLimitsOut(BaseModel):
+    """Hard upper bounds accepted by run budget requests."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_iterations: int
+    max_tokens: int
+    max_cost_usd: float
+    max_tool_calls: int
+    max_duration_seconds: int
+
+    @classmethod
+    def from_constants(cls) -> Self:
+        return cls(
+            max_iterations=MAX_BUDGET_ITERATIONS,
+            max_tokens=MAX_BUDGET_TOKENS,
+            max_cost_usd=MAX_BUDGET_COST_USD,
+            max_tool_calls=MAX_BUDGET_TOOL_CALLS,
+            max_duration_seconds=MAX_BUDGET_DURATION_SECONDS,
+        )
+
+
+class BudgetConfigOut(BaseModel):
+    """Resolved default budget plus the limits it must respect."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    defaults: RunBudgetValuesOut
+    limits: RunBudgetLimitsOut
+
+
 class ExecuteObjectiveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

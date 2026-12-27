@@ -91,8 +91,8 @@ async def create_user(
         role_set = normalize_roles(roles)
     except ValueError as exc:
         raise AppError("validation_error", str(exc), status_code=422) from exc
-    if not role_set:
-        raise AppError("validation_error", "at least one role is required", status_code=422)
+    if len(role_set) != 1:
+        raise AppError("validation_error", "exactly one role is required", status_code=422)
     try:
         validate_password_strength(password)
     except ValueError as exc:
@@ -184,8 +184,8 @@ async def update_user(
             role_set = normalize_roles(roles)
         except ValueError as exc:
             raise AppError("validation_error", str(exc), status_code=422) from exc
-        if not role_set:
-            raise AppError("validation_error", "at least one role is required", status_code=422)
+        if len(role_set) != 1:
+            raise AppError("validation_error", "exactly one role is required", status_code=422)
         if user.id == actor_id and Role.ADMIN not in role_set:
             raise AppError("conflict", "you cannot remove your own admin role", status_code=409)
 

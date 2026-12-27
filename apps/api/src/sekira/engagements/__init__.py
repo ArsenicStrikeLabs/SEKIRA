@@ -13,9 +13,10 @@ from sekira_core.domain import (
     TargetAssetKind,
     TargetAssetStatus,
 )
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from sekira.auth import AuthContext, normalize_email
 from sekira.errors import AppError
@@ -158,6 +159,27 @@ def _validate_asset_state(
         )
 
 
+async def _ensure_unique_engagement_name(
+    db: AsyncSession,
+    name: str,
+    *,
+    exclude_id: uuid.UUID | None = None,
+) -> None:
+    """Reject duplicate engagement names case-insensitively."""
+
+    query = select(Engagement.id).where(func.lower(Engagement.name) == name.lower())
+    if exclude_id is not None:
+        query = query.where(Engagement.id != exclude_id)
+    existing = (await db.execute(query)).scalar_one_or_none()
+    if existing is not None:
+        raise AppError("conflict", "engagement name already exists", status_code=409)
+
+
+def _raise_if_duplicate_name(exc: IntegrityError) -> None:
+    if "uq_engagements_name_lower" in str(getattr(exc, "orig", exc)):
+        raise AppError("conflict", "engagement name already exists", status_code=409) from exc
+
+
 async def create_engagement(
     db: AsyncSession,
     *,
@@ -173,6 +195,7 @@ async def create_engagement(
     """Create an engagement and enroll its creator as owner."""
 
     normalized_name = _clean_required(name, "name", max_length=256)
+    await _ensure_unique_engagement_name(db, normalized_name)
     normalized_client = _clean_optional(client_name, max_length=256)
     normalized_status = _validate_enum(status, EngagementStatus, "status")
     starts_at = normalize_utc_datetime(starts_at, "starts_at")
@@ -199,7 +222,11 @@ async def create_engagement(
             role="owner",
         )
     )
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        _raise_if_duplicate_name(exc)
+        raise
     return engagement
 
 
@@ -220,7 +247,9 @@ async def update_engagement(
     settings: dict[str, Any] | None = None,
 ) -> Engagement:
     if name is not None:
-        engagement.name = _clean_required(name, "name", max_length=256)
+        normalized_name = _clean_required(name, "name", max_length=256)
+        await _ensure_unique_engagement_name(db, normalized_name, exclude_id=engagement.id)
+        engagement.name = normalized_name
     if client_name_provided:
         engagement.client_name = _clean_optional(client_name, max_length=256)
     if status is not None:
@@ -235,7 +264,11 @@ async def update_engagement(
     if settings is not None:
         engagement.settings = _validate_settings(settings)
     engagement.updated_at = datetime.now(UTC)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        _raise_if_duplicate_name(exc)
+        raise
     return engagement
 
 
@@ -273,16 +306,33 @@ async def _owner_count(db: AsyncSession, engagement_id: uuid.UUID) -> int:
 
 async def list_engagement_members(
     db: AsyncSession, engagement_id: uuid.UUID
-) -> list[tuple[EngagementMember, str]]:
+) -> list[tuple[EngagementMember, str, str]]:
     rows = (
         await db.execute(
-            select(EngagementMember, User.email)
+            select(EngagementMember, User.email, User.nickname)
             .join(User, User.id == EngagementMember.user_id)
             .where(EngagementMember.engagement_id == engagement_id)
             .order_by(User.email.asc())
         )
     ).all()
-    return [(member, email) for member, email in rows]
+    return [(member, email, nickname) for member, email, nickname in rows]
+
+
+async def list_engagement_member_candidates(
+    db: AsyncSession, engagement_id: uuid.UUID
+) -> list[User]:
+    """List active users that are not yet members of the engagement."""
+
+    existing_members = select(EngagementMember.user_id).where(
+        EngagementMember.engagement_id == engagement_id
+    )
+    result = await db.execute(
+        select(User)
+        .options(selectinload(User.roles))
+        .where(User.is_active.is_(True), User.id.not_in(existing_members))
+        .order_by(func.lower(User.nickname), User.email.asc())
+    )
+    return list(result.scalars())
 
 
 async def get_engagement_member(
@@ -307,7 +357,7 @@ async def add_engagement_member(
     engagement_id: uuid.UUID,
     email: str,
     role: str,
-) -> tuple[EngagementMember, str]:
+) -> tuple[EngagementMember, str, str]:
     normalized_role = _validate_member_role(role)
     normalized_email = normalize_email(email)
     user = (
@@ -332,7 +382,7 @@ async def add_engagement_member(
     )
     db.add(member)
     await db.flush()
-    return member, user.email
+    return member, user.email, user.nickname
 
 
 async def update_engagement_member_role(

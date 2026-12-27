@@ -91,11 +91,11 @@ function Notice({
       className={cn(
         "rounded-[7px] border px-3 py-2.5 text-[11.5px] leading-relaxed",
         tone === "success" &&
-          "border-[var(--green)]/30 bg-[var(--status-ok-bg)] text-[var(--status-ok-fg)]",
+          "border-[var(--success-l1)]/30 bg-[var(--success-l3)] text-[var(--success-l1)]",
         tone === "error" &&
-          "border-[var(--red-border)] bg-[var(--red-dim)] text-[var(--red-text)]",
+          "border-[var(--red-l2)] bg-[var(--red-l3)] text-[var(--red-l1)]",
         tone === "warning" &&
-          "border-[var(--amber)]/40 bg-[var(--status-warn-bg)] text-[var(--status-warn-fg)]",
+          "border-[var(--warning-l1)]/40 bg-[var(--warning-l3)] text-[var(--warning-l1)]",
         tone === "info" && "border-[var(--line)] bg-[var(--panel2)] text-[var(--sub)]",
       )}
     >
@@ -184,7 +184,7 @@ function CopyField({ label, value }: { label: string; value: string }) {
           className="flex h-7 shrink-0 items-center gap-1 rounded-[5px] border border-[var(--line)] bg-[var(--panel)] px-2 text-[10.5px] text-[var(--sub)] transition-colors hover:border-[var(--line-strong)] hover:text-[var(--text)]"
         >
           {copied ? (
-            <CheckCircle2 className="size-3 text-[var(--green)]" aria-hidden="true" />
+            <CheckCircle2 className="size-3 text-[var(--success-l1)]" aria-hidden="true" />
           ) : (
             <Copy className="size-3" aria-hidden="true" />
           )}
@@ -199,7 +199,7 @@ function ProfileSection({ user }: { user: User }) {
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-3 rounded-[9px] border border-[var(--line)] bg-[var(--panel2)] px-3.5 py-3">
-        <div className="flex size-11 shrink-0 items-center justify-center rounded-[9px] border border-[var(--red-border)] bg-[var(--red-dim)] text-[13px] font-bold text-[var(--red-text)]">
+        <div className="flex size-11 shrink-0 items-center justify-center rounded-[9px] border border-[var(--red-l2)] bg-[var(--red-l3)] text-[13px] font-bold text-[var(--red-l1)]">
           {initialsFor(user.nickname, user.email)}
         </div>
         <div className="min-w-0">
@@ -226,7 +226,7 @@ function ProfileSection({ user }: { user: User }) {
               user.roles.map((role) => (
                 <span
                   key={role}
-                  className="mono rounded-[4px] border border-[var(--red-border)] bg-[var(--red-dim)] px-1.5 py-0.5 text-[9.5px] uppercase tracking-[0.1em] text-[var(--red-text)]"
+                  className="mono rounded-[4px] border border-[var(--red-l2)] bg-[var(--red-l3)] px-1.5 py-0.5 text-[9.5px] uppercase tracking-[0.1em] text-[var(--red-l1)]"
                 >
                   {role}
                 </span>
@@ -242,11 +242,11 @@ function ProfileSection({ user }: { user: User }) {
             <span
               className={cn(
                 "size-1.5 rounded-full",
-                user.is_active ? "bg-[var(--green)]" : "bg-[var(--red)]",
+                user.is_active ? "bg-[var(--success-l1)]" : "bg-[var(--red-l1)]",
               )}
               aria-hidden="true"
             />
-            <span className={user.is_active ? "text-[var(--text)]" : "text-[var(--red-text)]"}>
+            <span className={user.is_active ? "text-[var(--text)]" : "text-[var(--red-l1)]"}>
               {user.is_active ? "Active" : "Inactive"}
             </span>
           </dd>
@@ -534,7 +534,7 @@ function SessionsSection() {
                 className={cn(
                   "rounded-[8px] border px-3 py-2.5",
                   session.is_current
-                    ? "border-[var(--green)]/30 bg-[var(--panel2)]"
+                    ? "border-[var(--success-l1)]/30 bg-[var(--panel2)]"
                     : "border-[var(--line)] bg-[var(--panel)]",
                 )}
               >
@@ -555,7 +555,7 @@ function SessionsSection() {
                           {session.user_agent ?? "Unknown device"}
                         </p>
                         {session.is_current ? (
-                          <span className="mono rounded-[4px] border border-[var(--green)]/30 bg-[var(--status-ok-bg)] px-1.5 py-0.5 text-[9px] uppercase tracking-[0.1em] text-[var(--green)]">
+                          <span className="mono rounded-[4px] border border-[var(--success-l1)]/30 bg-[var(--success-l3)] px-1.5 py-0.5 text-[9px] uppercase tracking-[0.1em] text-[var(--success-l1)]">
                             current
                           </span>
                         ) : null}
@@ -582,7 +582,7 @@ function SessionsSection() {
                     size="sm"
                     disabled={isRevoking}
                     onClick={() => revokeMutation.mutate(session)}
-                    className="shrink-0 hover:border-[var(--red-border)] hover:bg-[var(--red-dim)] hover:text-[var(--red-text)]"
+                    className="shrink-0 hover:border-[var(--red-l2)] hover:bg-[var(--red-l3)] hover:text-[var(--red-l1)]"
                   >
                     {isRevoking ? (
                       <Loader2 className="size-3 animate-spin" aria-hidden="true" />
@@ -679,11 +679,11 @@ export function AccountSecurityDialog({ open, user, onClose }: AccountSecurityDi
       >
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--line)] px-4 py-3.5">
           <div className="flex items-start gap-3">
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-[8px] border border-[var(--red-border)] bg-[var(--red-dim)]">
-              <ShieldCheck className="size-4 text-[var(--red-text)]" aria-hidden="true" />
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-[8px] border border-[var(--red-l2)] bg-[var(--red-l3)]">
+              <ShieldCheck className="size-4 text-[var(--red-l1)]" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <p className="mono text-[9.5px] uppercase tracking-[0.18em] text-[var(--red-text)]">
+              <p className="mono text-[9.5px] uppercase tracking-[0.18em] text-[var(--red-l1)]">
                 Account
               </p>
               <h2
@@ -728,7 +728,7 @@ export function AccountSecurityDialog({ open, user, onClose }: AccountSecurityDi
                 className={cn(
                   "flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] px-2.5 text-[11.5px] font-medium transition-colors",
                   active
-                    ? "bg-[var(--red-dim)] text-[var(--red-text)] ring-1 ring-inset ring-[var(--red-border)]"
+                    ? "bg-[var(--red-l3)] text-[var(--red-l1)] ring-1 ring-inset ring-[var(--red-l2)]"
                     : "text-[var(--sub)] hover:bg-[var(--panel3)] hover:text-[var(--text)]",
                 )}
               >

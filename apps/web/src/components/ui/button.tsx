@@ -5,19 +5,19 @@ import type * as React from "react";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] text-[12.5px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--red-border)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg)] disabled:pointer-events-none disabled:opacity-50",
+  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] text-[12.5px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--red-l2)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg)] disabled:pointer-events-none disabled:opacity-50",
   {
     variants: {
       variant: {
-        default: "bg-[var(--red)] text-white hover:brightness-110",
+        default: "bg-[var(--red-l1)] text-white hover:brightness-110",
         destructive:
-          "border border-[var(--red-border)] bg-[var(--red-dim)] text-[var(--red-text)] hover:brightness-110",
+          "border border-[var(--red-l2)] bg-[var(--red-l3)] text-[var(--red-l1)] hover:brightness-110",
         outline:
           "border border-[var(--line)] bg-transparent text-[var(--text)] hover:bg-[var(--panel3)]",
         secondary:
           "border border-[var(--line)] bg-[var(--panel2)] text-[var(--text)] hover:bg-[var(--panel3)]",
         ghost: "text-[var(--sub)] hover:bg-[var(--panel3)] hover:text-[var(--text)]",
-        link: "text-[var(--red-text)] underline-offset-4 hover:underline",
+        link: "text-[var(--red-l1)] underline-offset-4 hover:underline",
       },
       size: {
         default: "h-8 px-3 py-1.5",

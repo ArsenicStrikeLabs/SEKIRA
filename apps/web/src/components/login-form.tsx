@@ -217,14 +217,14 @@ export function LoginForm({ onSubmit, error, pending = false }: LoginFormProps) 
       {toastError ? (
         <div
           role="alert"
-          className="sekira-toast fixed right-4 top-4 z-[100] flex w-[min(360px,calc(100vw-2rem))] items-start gap-2.5 rounded-[10px] border border-[var(--red-border)] bg-[var(--red-dim)] px-3.5 py-3 text-[12px] leading-relaxed text-[var(--red-text)] shadow-2xl shadow-black/50"
+          className="sekira-toast fixed right-4 top-4 z-[100] flex w-[min(360px,calc(100vw-2rem))] items-start gap-2.5 rounded-[10px] border border-[var(--red-l2)] bg-[var(--red-l3)] px-3.5 py-3 text-[12px] leading-relaxed text-[var(--red-l1)] shadow-2xl shadow-black/50"
         >
           <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span className="min-w-0 flex-1">{toastError}</span>
           <button
             type="button"
             aria-label="Dismiss error"
-            className="flex size-5 shrink-0 items-center justify-center rounded-[4px] text-[var(--red-text)]/70 transition-colors hover:bg-black/20 hover:text-[var(--red-text)]"
+            className="flex size-5 shrink-0 items-center justify-center rounded-[4px] text-[var(--red-l1)]/70 transition-colors hover:bg-black/20 hover:text-[var(--red-l1)]"
             onClick={() => {
               if (toastTimer.current !== null) {
                 window.clearTimeout(toastTimer.current);

@@ -114,8 +114,8 @@ export function Topbar({
 
         <span className="mx-1 h-5 w-px bg-[var(--line)]" aria-hidden="true" />
 
-        <label className="relative flex h-8 min-w-[150px] max-w-[200px] items-center gap-1.5 rounded-[6px] border border-[var(--line)] bg-[var(--panel2)] pl-2 pr-6 text-[12px] text-[var(--text)] transition-colors focus-within:border-[var(--red-border)]">
-          <FolderKanban className="size-3.5 shrink-0 text-[var(--red-text)]" aria-hidden="true" />
+        <label className="relative flex h-8 min-w-[150px] max-w-[200px] items-center gap-1.5 rounded-[6px] border border-[var(--line)] bg-[var(--panel2)] pl-2 pr-6 text-[12px] text-[var(--text)] transition-colors focus-within:border-[var(--red-l2)]">
+          <FolderKanban className="size-3.5 shrink-0 text-[var(--red-l1)]" aria-hidden="true" />
           <span className="sr-only">Engagement</span>
           <select
             aria-label="Active engagement"
@@ -196,7 +196,7 @@ export function Topbar({
                   {displayName}
                 </p>
                 <p className="mt-0.5 truncate text-[11px] text-[var(--sub)]">{user.email}</p>
-                <p className="mono mt-1 text-[10px] uppercase tracking-[0.12em] text-[var(--red-text)]">
+                <p className="mono mt-1 text-[10px] uppercase tracking-[0.12em] text-[var(--red-l1)]">
                   {roleLabel}
                 </p>
               </div>
@@ -224,7 +224,7 @@ export function Topbar({
                 >
                   <HeartHandshake className="size-3.5 shrink-0" aria-hidden="true" />
                   <span>Donate on Ko-fi</span>
-                  <span className="mono ml-auto rounded-[4px] border border-[var(--red-border)]/70 bg-[var(--red-dim)] px-1 py-0.5 text-[9px] text-[var(--sub)]">
+                  <span className="mono ml-auto rounded-[4px] border border-[var(--red-l2)]/70 bg-[var(--red-l3)] px-1 py-0.5 text-[9px] text-[var(--sub)]">
                     @arsenicstrike
                   </span>
                 </button>
@@ -239,7 +239,7 @@ export function Topbar({
                     logoutMutation.reset();
                     setSignOutConfirmOpen(true);
                   }}
-                  className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12px] text-[var(--red-text)] transition-colors hover:bg-[var(--red-dim)] disabled:cursor-not-allowed disabled:opacity-60"
+                  className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12px] text-[var(--red-l1)] transition-colors hover:bg-[var(--red-l3)] disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <LogOut className="size-3.5" aria-hidden="true" />
                   {logoutMutation.isPending ? "Signing out…" : "Sign out"}

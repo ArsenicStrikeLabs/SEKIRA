@@ -77,7 +77,7 @@ export function ErrorPage({ error, reset }: ErrorComponentProps) {
   return (
     <main className="flex min-h-screen items-center justify-center p-6">
       <div className="max-w-md space-y-4 text-center">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.25em] text-[var(--red-text)]">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.25em] text-[var(--red-l1)]">
           Error
         </p>
         <h1 className="text-[22px] font-semibold tracking-tight text-[var(--text)]">
