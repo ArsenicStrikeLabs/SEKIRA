@@ -11,7 +11,7 @@ dependencies = [
     "boto3>=1.35,<2",
     "cryptography==51.0.1",
     "email-validator>=2.2,<3",
-    "fastapi==0.168.3",
+    "fastapi==0.168.4",
     "httpx==0.29.0",
     "litellm>=1.0,<2",
     "pyjwt==2.15.1",
