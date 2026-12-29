@@ -515,7 +515,7 @@ services:
       - "13133"
 
   prometheus:
-    image: prom/prometheus:v3.1.0@sha256:da1630c5102817ed365a523448c766e417030a53ec3dfbe064d429df504e023e
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -589,7 +589,7 @@ services:
       - "3000"
 
   loki:
-    image: grafana/loki:3.4.2@sha256:776847cc648cf21d309560fb9fde98dc0454156be0ababf252bbfca07dadf8af
+    image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
     restart: unless-stopped
     read_only: true
     tmpfs:
